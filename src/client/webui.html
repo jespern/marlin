@@ -1942,6 +1942,7 @@ const slash_commands = [
   { name: '/permissions', usage: ' [full|default]', desc: 'full access or default approvals' },
   { name: '/compact', usage: '', desc: 'compact the current context' },
   { name: '/autocompact', usage: ' [300k|off|default]', desc: 'when Claude Code compacts this session' },
+  { name: '/runtime', usage: ' [12h|off|default]', desc: 'show or change this session’s guest runtime limit' },
   { name: '/plan', usage: ' [task|off|clear]', desc: 'enter Plan mode or manage its execution todo' },
   { name: '/rename', usage: ' <title>', desc: 'rename this session' },
   { name: '/archive', usage: '', desc: 'archive this session' },
@@ -2929,6 +2930,15 @@ async function slashCommand(raw) {
       const n = res.tokens, src = res.uses_default ? 'default' : 'this session';
       const shown = n === 0 ? 'off' : n % 1000000 === 0 ? n / 1000000 + 'm' : n % 1000 === 0 ? n / 1000 + 'k' : String(n);
       notice('autocompact: ' + shown + ' (' + src + ')' + (n === 0 ? ' — Claude Code compacts when its window is nearly full' : ''));
+    }
+  } else if (cmd === '/runtime') {
+    // The daemon checks the value and answers bad ones with its usage line.
+    r = await send(JSON.stringify({session_runtime: {sid, value: arg || null}}));
+    const res = r.session_runtime_result;
+    if (res) {
+      const ms = res.max_runtime_ms;
+      const shown = ms === 0 ? 'off' : ms % 3600000 === 0 ? ms / 3600000 + 'h' : ms % 60000 === 0 ? ms / 60000 + 'm' : Math.round(ms / 1000) + 's';
+      notice('guest runtime: ' + shown + ' (' + (res.uses_default ? 'default' : 'session override') + ') — measured from invocation start, excluding user waits');
     }
   } else if (cmd === '/sandbox') {
     const enable = arg === 'on' ? true : arg === 'off' ? false : !(cur && cur.sandboxed);
