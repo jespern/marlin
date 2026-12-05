@@ -40,19 +40,22 @@
     position:fixed; inset:0; z-index:-2; overflow:hidden;
     container-type:size; background:#000;
   }
+  /* Three 2752x1536 panels, ceiling to floor. Each overlaps the one above
+     by 18% of its height and fades in over it, so seams read as crossfades.
+     The stack is always at least two windows tall: on narrow screens it
+     grows wider than the window and is centred, cropping the sides. */
   .descent{
-    position:absolute; left:0; top:0; width:100%;
-    aspect-ratio:4 / 9; min-height:100cqh;
-    will-change:transform;
-    /* placeholder until the painted panels arrive: dusk, street, room, void */
-    background:
-      radial-gradient(ellipse 60% 6% at 50% 21%, rgba(232,165,75,.35), transparent 70%),
-      linear-gradient(to bottom,
-        #0b0612 0%, #241532 6%, #4a2a4a 12%, #8c4a3e 17%, #c88a5c 21%,
-        #3b2129 24%, #120c12 30%, #0d0b10 45%, #0a0e0c 58%, #0b0707 72%,
-        #060203 86%, #000 94%);
+    --w:max(100cqw, 136cqh);
+    position:absolute; top:0; left:50%; width:var(--w); margin-left:calc(var(--w) / -2);
+    will-change:transform; background:#090e14;
   }
-  .descent img{ display:block; width:100%; height:100%; object-fit:cover; object-position:center top; }
+  .descent img{
+    display:block; width:100%; height:auto; aspect-ratio:2752 / 1536;
+    margin-top:-10.05%; /* 18% of a panel's height, as a share of its width */
+    -webkit-mask-image:linear-gradient(to bottom, transparent, #000 18%);
+            mask-image:linear-gradient(to bottom, transparent, #000 18%);
+  }
+  .descent img:first-child{ margin-top:0; -webkit-mask-image:none; mask-image:none; }
   @keyframes descend{ to{ transform:translateY(calc(100cqh - 100%)); } }
   @supports (animation-timeline:scroll()){
     .descent{ animation:descend linear both; animation-timeline:scroll(root block); }
@@ -83,7 +86,13 @@
   .install p{ color:var(--ink); }
   .hero{
     min-height:100svh; display:flex; flex-direction:column; justify-content:center;
-    padding:12vh 0 8vh; text-align:center;
+    padding:12vh 0 8vh; text-align:center; position:relative;
+  }
+  /* a pool of shadow behind the hero, so the linework doesn't fight the type */
+  .hero::before{
+    content:""; position:absolute; z-index:-1; pointer-events:none;
+    inset:8vh -12vw 4vh;
+    background:radial-gradient(ellipse closest-side, rgba(2,3,6,.72), rgba(2,3,6,.45) 55%, transparent);
   }
   .kicker{ color:var(--dim); font-size:.8rem; letter-spacing:.3em; text-transform:uppercase; margin:0 0 1.5rem; }
   .kicker .live{ color:var(--blood); animation:pulse 2.4s ease-in-out infinite; }
@@ -157,11 +166,12 @@
   .starlist b{ font-weight:400; color:var(--ember); }
   code.inline{ color:var(--signal); }
 
-  footer{ text-align:center; color:var(--faint); font-size:.8rem; letter-spacing:.12em; }
+  footer{ text-align:center; color:var(--dim); font-size:.8rem; letter-spacing:.12em;
+    text-shadow:0 1px 2px #000, 0 0 12px #000, 0 0 24px rgba(0,0,0,.9); }
   footer nav{ margin:0 0 1.2rem; letter-spacing:.2em; text-transform:uppercase; }
-  footer nav a{ margin:0 .6rem; color:var(--dim); text-decoration:none; }
+  footer nav a{ margin:0 .6rem; color:var(--ink); text-decoration:none; }
   footer nav a:hover{ color:var(--ember); }
-  .eot{ color:var(--blood); margin-top:2rem; }
+  .eot{ color:#e0303a; margin-top:2rem; }
 
   @media (max-width:560px){
     body{ font-size:14px; }
@@ -176,7 +186,11 @@
 </style>
 </head>
 <body>
-<div class="wired" aria-hidden="true"><div class="descent" id="descent"></div></div>
+<div class="wired" aria-hidden="true"><div class="descent" id="descent">
+  <img src="assets/room-1-1376.webp" srcset="assets/room-1-1376.webp 1376w, assets/room-1-2752.webp 2752w" sizes="max(100vw, 136vh)" width="2752" height="1536" alt="" decoding="async" fetchpriority="high">
+  <img src="assets/room-2-1376.webp" srcset="assets/room-2-1376.webp 1376w, assets/room-2-2752.webp 2752w" sizes="max(100vw, 136vh)" width="2752" height="1536" alt="" decoding="async">
+  <img src="assets/room-3-1376.webp" srcset="assets/room-3-1376.webp 1376w, assets/room-3-2752.webp 2752w" sizes="max(100vw, 136vh)" width="2752" height="1536" alt="" decoding="async">
+</div></div>
 <div class="screen" aria-hidden="true"></div>
 
 <div class="page">
