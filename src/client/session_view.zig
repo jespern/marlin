@@ -66,6 +66,9 @@ pub const PlanItemOwned = struct {
     duration_ms: u64 = 0,
 };
 
+/// A queued mid-turn steering input shown pinned at the top of the viewport.
+pub const QueuedEntry = layout.QueuedEntry;
+
 pub fn hasUnfinishedPlan(items: anytype) bool {
     for (items) |item| if (item.status != .completed) return true;
     return false;
@@ -92,6 +95,8 @@ pub const SessionView = struct {
     /// received, so a sync sends only a change (App.syncDraft).
     draft_synced: std.ArrayList(u8) = .empty,
     blocks: std.ArrayList(RenderBlock) = .empty,
+    /// Live queued inputs pinned at the top of the viewport until delivered.
+    queued: std.ArrayList(QueuedEntry) = .empty,
     delta: std.ArrayList(u8) = .empty,
     reasoning_delta: std.ArrayList(u8) = .empty,
     /// Latest unfinished durable plan revision while it is pinned above the
@@ -226,6 +231,8 @@ pub const SessionView = struct {
         self.attachments.deinit(gpa);
         for (self.blocks.items) |*rb| rb.deinit(gpa);
         self.blocks.deinit(gpa);
+        for (self.queued.items) |*item| item.deinit(gpa);
+        self.queued.deinit(gpa);
         for (self.history_backfill.items) |*rb| rb.deinit(gpa);
         self.history_backfill.deinit(gpa);
         self.delta.deinit(gpa);
@@ -239,6 +246,21 @@ pub const SessionView = struct {
         self.layout_cache.reset(gpa);
         self.tail_layout_cache.reset(gpa);
         self.stream_layout_cache.reset(gpa);
+    }
+
+    /// Drop queued entries that are not awaiting a local `.ok`/`.err` reply.
+    /// Used when returning to a cached tab (before `.sub` sends fresh truth)
+    /// and when an unpaused session becomes idle.
+    pub fn clearConfirmedQueued(self: *SessionView, gpa: std.mem.Allocator) void {
+        var i: usize = 0;
+        while (i < self.queued.items.len) {
+            if (self.queued.items[i].request_id != 0) {
+                i += 1;
+                continue;
+            }
+            self.queued.items[i].deinit(gpa);
+            _ = self.queued.orderedRemove(i);
+        }
     }
 
     pub fn replaceSkills(self: *SessionView, gpa: std.mem.Allocator, cwd: []const u8, skills: []const proto.SkillInfo) !void {

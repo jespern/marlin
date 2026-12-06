@@ -290,6 +290,7 @@ pub fn handle(self: *App, line: []u8) void {
                 view.turn_phase = .idle;
                 view.phase_started_ms = 0;
                 view.replaceGuestActivity(self.gpa, &.{}) catch {};
+                if (s.pause == .none) view.clearConfirmedQueued(self.gpa);
             }
             view.state = s.state;
             view.pause = s.pause;

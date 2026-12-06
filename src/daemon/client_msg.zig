@@ -1175,7 +1175,9 @@ fn handleInputAndApprovals(self: *Daemon, client: *Client, msg: proto.ClientMsg)
             const sent = for (session.steer_sent.items) |queued| {
                 if (queued.id == uq.id) break true;
             } else false;
+            const queue_empty = session.steer_queue.items.len == 0 and session.steer_sent.items.len == 0;
             session.steer_mutex.unlock(self.io);
+            if (queue_empty) session.interrupt_then_continue = false;
             if (sent) {
                 self.sendInputError(client, uq.request_id, "not_queued", "already sent: the agent reads it at its next step");
                 return;
@@ -1237,6 +1239,19 @@ fn handleInputAndApprovals(self: *Daemon, client: *Client, msg: proto.ClientMsg)
             const input_text = expanded orelse inp.text;
             const display_text: ?[]const u8 = if (expanded != null) inp.text else null;
             if (session.state == .running or session.state == .awaiting_approval) {
+                if (inp.immediate and input_text.len == 0 and inp.attachments.len == 0) {
+                    session.steer_mutex.lockUncancelable(self.io);
+                    const has_queued = session.steer_queue.items.len > 0 or session.steer_sent.items.len > 0;
+                    session.steer_mutex.unlock(self.io);
+                    if (!has_queued) {
+                        self.sendInputError(client, inp.request_id, "not_queued", "nothing queued to send now");
+                        return;
+                    }
+                    session.interrupt_then_continue = true;
+                    _ = self.cancelSessionTree(session.id);
+                    self.sendTo(client, .{ .ok = .{ .request_id = inp.request_id } });
+                    return;
+                }
                 // Approval is a parked phase of the same turn. Input stays
                 // a steer for that turn; it must never create a competitor.
                 const owned = self.prepareSteerInput(session.model, input_text, display_text, inp.attachments) catch |err| {
@@ -1244,7 +1259,7 @@ fn handleInputAndApprovals(self: *Daemon, client: *Client, msg: proto.ClientMsg)
                     return;
                 };
                 session.steer_mutex.lockUncancelable(self.io);
-                if (!session.steer_accepting) {
+                if (!session.steer_accepting and !inp.immediate) {
                     session.steer_mutex.unlock(self.io);
                     owned.deinit(self.gpa);
                     self.sendInputError(
@@ -1255,7 +1270,12 @@ fn handleInputAndApprovals(self: *Daemon, client: *Client, msg: proto.ClientMsg)
                     );
                     return;
                 }
-                session.steer_queue.append(self.gpa, .{ .id = ids.next(self.io), .input = owned }) catch {
+                const entry: proto.QueuedInput = .{ .id = ids.next(self.io), .input = owned };
+                const append_res = if (inp.immediate)
+                    session.steer_queue.insert(self.gpa, 0, entry)
+                else
+                    session.steer_queue.append(self.gpa, entry);
+                append_res catch {
                     session.steer_mutex.unlock(self.io);
                     owned.deinit(self.gpa);
                     self.sendInputError(client, inp.request_id, "internal", "could not queue input");
@@ -1264,9 +1284,17 @@ fn handleInputAndApprovals(self: *Daemon, client: *Client, msg: proto.ClientMsg)
                 session.steer_mutex.unlock(self.io);
                 // A human spoke: any agent message chain starts over.
                 session.startAgentChain(0);
+                if (inp.immediate) {
+                    session.interrupt_then_continue = true;
+                    _ = self.cancelSessionTree(session.id);
+                }
                 self.sendTo(client, .{ .ok = .{ .request_id = inp.request_id } });
                 self.publishQueue(session);
                 self.releaseWaitsForInput(session.id, "the user");
+                return;
+            }
+            if (inp.immediate and input_text.len == 0 and inp.attachments.len == 0) {
+                self.sendInputError(client, inp.request_id, "not_queued", "nothing queued to send now");
                 return;
             }
             session.startAgentChain(0);

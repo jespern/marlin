@@ -6663,7 +6663,13 @@ test "slash skills send structured invocations as input or steering and the verb
         try std.testing.expectEqualStrings("some-skill", sent.input.skill.?.name);
         try std.testing.expectEqualStrings("check this change", sent.input.skill.?.arguments);
         try std.testing.expectEqual(@as(u64, 42), sent.input.sid);
-        try std.testing.expectEqual(if (state == .running) block.BlockKind.steer else block.BlockKind.user_msg, app.view.blocks.items[0].kind);
+        if (state == .running) {
+            try std.testing.expectEqual(@as(usize, 0), app.view.blocks.items.len);
+            try std.testing.expectEqual(@as(usize, 1), app.view.queued.items.len);
+            try std.testing.expectEqualStrings("/some-skill check this change", app.view.queued.items[0].text);
+        } else {
+            try std.testing.expectEqual(block.BlockKind.user_msg, app.view.blocks.items[0].kind);
+        }
         try std.testing.expectEqualStrings("/some-skill check this change", app.view.editor.history.items[0]);
         const expanded = "Skill: some-skill\nSource: /skills/some-skill/SKILL.md\n\nReal instructions";
         const durable = block.Block{
@@ -7200,8 +7206,8 @@ test "queued steering cards survive replay and reconcile each repeated delivery 
         .last_seq = 10,
     } };
     defer app.deinit();
-    app.pushInputEcho(.steer, "also check the docs", 1, null);
-    app.pushInputEcho(.steer, "also check the docs", 2, null);
+    app.pushQueuedEcho("also check the docs", "", 1, false);
+    app.pushQueuedEcho("also check the docs", "", 2, false);
     app.acknowledgeInput(1);
     app.acknowledgeInput(2);
 
@@ -7217,10 +7223,9 @@ test "queued steering cards survive replay and reconcile each repeated delivery 
     };
     try app.view.history_backfill.append(gpa, (try allocDurableRenderBlock(gpa, old)).?);
     app.finishReplacementHistoryPage(5, 10, false, false, 0);
-    try std.testing.expectEqual(@as(usize, 3), app.view.blocks.items.len);
+    try std.testing.expectEqual(@as(usize, 1), app.view.blocks.items.len);
     try std.testing.expect(!app.view.blocks.items[0].pending_echo);
-    try std.testing.expect(app.view.blocks.items[1].pending_echo);
-    try std.testing.expect(app.view.blocks.items[2].pending_echo);
+    try std.testing.expectEqual(@as(usize, 2), app.view.queued.items.len);
 
     var frame = std.heap.ArenaAllocator.init(gpa);
     defer frame.deinit();
@@ -7232,21 +7237,20 @@ test "queued steering cards survive replay and reconcile each repeated delivery 
             app.view.layout_epoch +%= 1;
             const lines = try layoutLines(frame.allocator(), &app, 80);
             var cards: usize = 0;
-            var queued: usize = 0;
             for (lines.items) |line| {
                 if (std.mem.eql(u8, line.text, " ↪ ")) {
                     cards += 1;
                     try std.testing.expect(line.fill_style != null);
                     try std.testing.expectEqualStrings("also check the docs", line.text2);
                 }
-                if (std.mem.eql(u8, line.text, "   Queued")) queued += 1;
             }
-            try std.testing.expectEqual(@as(usize, 3), cards);
-            try std.testing.expectEqual(@as(usize, 2), queued);
+            try std.testing.expectEqual(@as(usize, 1), cards);
+            const queued_lines = try layout_mod.layoutQueuedLines(frame.allocator(), app.view.queued.items, 80, 6);
+            try std.testing.expectEqualStrings("   2 queued", queued_lines.items[0].text);
         }
     }
 
-    // One delivery was persisted while the view was away: one pending copy
+    // One delivery was persisted while the view was away: one queued copy
     // remains. Historical repeats are still not mistaken for new delivery.
     try app.view.history_backfill.append(gpa, (try allocDurableRenderBlock(gpa, old)).?);
     var delivered = old;
@@ -7255,15 +7259,15 @@ test "queued steering cards survive replay and reconcile each repeated delivery 
     delivered.turn_id = 2;
     try app.view.history_backfill.append(gpa, (try allocDurableRenderBlock(gpa, delivered)).?);
     app.finishReplacementHistoryPage(5, 11, false, false, 0);
-    try std.testing.expectEqual(@as(usize, 3), app.view.blocks.items.len);
-    try std.testing.expect(!app.view.blocks.items[1].pending_echo);
-    try std.testing.expect(app.view.blocks.items[2].pending_echo);
+    try std.testing.expectEqual(@as(usize, 2), app.view.blocks.items.len);
+    try std.testing.expectEqual(@as(usize, 1), app.view.queued.items.len);
 
     // Intervening output must precede the second delivered input, as on replay.
     app.applyBlock(.{ .id = 12, .session_id = 7, .turn_id = 2, .seq = 12, .ts = 200, .body = .{ .reasoning = .{ .text = "Checking the docs now.", .commentary = true } } });
     delivered.id = 13;
     delivered.seq = 13;
     app.applyBlock(delivered);
+    try std.testing.expectEqual(@as(usize, 0), app.view.queued.items.len);
     try std.testing.expectEqual(@as(usize, 4), app.view.blocks.items.len);
     try std.testing.expectEqual(@as(u64, 12), app.view.blocks.items[2].seq);
     try std.testing.expectEqual(@as(u64, 13), app.view.blocks.items[3].seq);
@@ -7576,39 +7580,42 @@ test "the daemon's queue shows as Queued cards, and Up takes the newest back" {
         }
         fn ids(a: *App, buf: []u64) []u64 {
             var n: usize = 0;
-            for (a.view.blocks.items) |rendered| if (rendered.pending_echo) {
-                buf[n] = rendered.queue_id;
+            for (a.view.queued.items) |entry| {
+                buf[n] = entry.id;
                 n += 1;
-            };
+            }
             return buf[0..n];
         }
     };
     var buf: [8]u64 = undefined;
 
+    // Seed editor history so we verify Up never falls through to recall a duplicate.
+    app.view.editor.pushHistory("earlier prompt");
+
     // Our own send, acknowledged; then the queue listing it and the phone's.
-    app.pushInputEcho(.steer, "also check the docs", 55, null);
+    app.pushQueuedEcho("also check the docs", "", 55, false);
     app.handleDaemonLine(try proto.encode(gpa, proto.DaemonMsg{ .ok = .{ .request_id = 55 } }));
     try Queue.set(&app, &.{
         .{ .id = 900, .input = .{ .text = "also check the docs" } },
         .{ .id = 901, .input = .{ .text = "from the phone" } },
     });
-    // One card each: the entry stands in for our echo.
+    // Queued entries stay out of durable scrollback blocks and render in the pinned queue.
+    try std.testing.expectEqual(@as(usize, 0), app.view.blocks.items.len);
     try std.testing.expectEqualSlices(u64, &.{ 900, 901 }, Queue.ids(&app, &buf));
     var frame = std.heap.ArenaAllocator.init(gpa);
     defer frame.deinit();
-    var queued: usize = 0;
-    for ((try layoutLines(frame.allocator(), &app, 80)).items) |line| {
-        if (std.mem.eql(u8, line.text, "   Queued")) queued += 1;
-    }
-    try std.testing.expectEqual(@as(usize, 2), queued);
+    const pinned_lines = try layout_mod.layoutQueuedLines(frame.allocator(), app.view.queued.items, 80, 6);
+    try std.testing.expect(pinned_lines.items.len >= 3);
+    try std.testing.expectEqualStrings("   2 queued", pinned_lines.items[0].text);
 
     // Up in the empty composer asks for the newest back; its ok fills the
-    // composer, and the next queue drops the card.
+    // composer and immediately removes the pinned entry.
     try handleKey(&app, .{ .codepoint = vaxis.Key.up });
     try std.testing.expect(std.mem.indexOf(u8, output.written(), "\"unqueue\":{\"sid\":7,\"id\":901") != null);
     const request_id = app.unqueue_pending.request_id;
     app.handleDaemonLine(try proto.encode(gpa, proto.DaemonMsg{ .ok = .{ .request_id = request_id } }));
     try std.testing.expectEqualStrings("from the phone", app.view.editor.text.items);
+    try std.testing.expectEqualSlices(u64, &.{900}, Queue.ids(&app, &buf));
     try Queue.set(&app, &.{.{ .id = 900, .input = .{ .text = "also check the docs" } }});
     try std.testing.expectEqualSlices(u64, &.{900}, Queue.ids(&app, &buf));
     // With text in the composer, Up is the composer's again.
@@ -7623,13 +7630,18 @@ test "the daemon's queue shows as Queued cards, and Up takes the newest back" {
     try std.testing.expectEqualStrings("already sent", app.notice.items);
     try std.testing.expectEqualStrings("", app.view.editor.text.items);
 
-    // Taken by the agent but not read yet: shown, but Up leaves it alone.
+    // Taken by the agent but not read yet: Up does NOT send unqueue and MUST
+    // NOT fall through to editor history (which would cause a duplicate send).
     try Queue.set(&app, &.{.{ .id = 900, .input = .{ .text = "also check the docs" }, .sent = true }});
-    try std.testing.expect(!app.takeBackQueued());
+    output.clearRetainingCapacity();
+    try handleKey(&app, .{ .codepoint = vaxis.Key.up });
+    try std.testing.expectEqual(@as(usize, 0), output.written().len);
+    try std.testing.expectEqualStrings("", app.view.editor.text.items);
+    try std.testing.expect(std.mem.indexOf(u8, app.notice.items, "already sent") != null);
     try std.testing.expectEqualSlices(u64, &.{900}, Queue.ids(&app, &buf));
 
-    // Delivered: the card becomes the message, and the emptied queue that
-    // follows leaves the message alone.
+    // Delivered: the durable steer lands in scrollback, the pinned queue
+    // dissipates immediately, and Up walks history again.
     app.handleDaemonLine(try proto.encode(gpa, proto.DaemonMsg{ .blk = .{ .sid = 7, .b = .{
         .id = 1,
         .session_id = 7,
@@ -7638,12 +7650,119 @@ test "the daemon's queue shows as Queued cards, and Up takes the newest back" {
         .ts = 100,
         .body = .{ .steer = .{ .text = "also check the docs" } },
     } } }));
+    try std.testing.expectEqual(@as(usize, 0), app.view.queued.items.len);
     try Queue.set(&app, &.{});
     try std.testing.expectEqual(@as(usize, 1), app.view.blocks.items.len);
     try std.testing.expect(!app.view.blocks.items[0].pending_echo);
-    try std.testing.expectEqual(@as(u64, 0), app.view.blocks.items[0].queue_id);
     // Nothing queued: Up walks history as before.
     try std.testing.expect(!app.takeBackQueued());
+}
+
+test "queued messages pin at top, dissipate on delivery, clear on tab switch, cancel with Ctrl+X, and send now with Ctrl+Enter" {
+    const gpa = std.testing.allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var environ = std.process.Environ.Map.init(gpa);
+    defer environ.deinit();
+    var output: Io.Writer.Allocating = .init(gpa);
+    defer output.deinit();
+    var conn: attach.Conn = undefined;
+    conn.gpa = gpa;
+    conn.writer = &output.writer;
+    var tty_out: Io.Writer.Allocating = .init(gpa);
+    defer tty_out.deinit();
+    var vx = try vaxis.init(threaded.io(), gpa, &environ, .{});
+    defer vx.deinit(gpa, &tty_out.writer);
+    try vx.resize(gpa, &tty_out.writer, .{ .rows = 24, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+
+    var app = App{
+        .gpa = gpa,
+        .io = threaded.io(),
+        .conn = &conn,
+        .term_cols = 80,
+        .view = .{ .sid = 1, .editor = Editor.init(gpa), .state = .running, .last_seq = 2 },
+    };
+    defer app.deinit();
+    try app.view.blocks.append(gpa, .{ .kind = .user_msg, .turn_id = 1, .seq = 1, .text = try gpa.dupe(u8, "original prompt"), .label = try gpa.dupe(u8, "") });
+    var i: usize = 0;
+    while (i < 16) : (i += 1) {
+        try app.view.blocks.append(gpa, .{
+            .kind = .reasoning,
+            .turn_id = 1,
+            .seq = i + 2,
+            .text = try std.fmt.allocPrint(gpa, "working step {d}", .{i}),
+            .label = try gpa.dupe(u8, ""),
+            .commentary = true,
+        });
+    }
+    app.view.last_seq = 17;
+
+    // 1. Submit while busy -> pinned at top (NOT appended into view.blocks scrollback).
+    const blocks_before = app.view.blocks.items.len;
+    app.submitInput("queued follow up");
+    try std.testing.expectEqual(blocks_before, app.view.blocks.items.len);
+    try std.testing.expectEqual(@as(usize, 1), app.view.queued.items.len);
+    app.handleDaemonLine(try proto.encode(gpa, proto.DaemonMsg{ .queued = .{
+        .sid = 1,
+        .items = &.{.{ .id = 501, .input = .{ .text = "queued follow up" } }},
+    } }));
+
+    var frame = std.heap.ArenaAllocator.init(gpa);
+    defer frame.deinit();
+    try draw(&app, &vx, frame.allocator());
+    // Both original prompt and queued message are pinned at the top.
+    try std.testing.expect(app.view.last_pinned_rows >= 7);
+    const win = vx.window();
+    var saw_pinned_prompt = false;
+    var saw_pinned_queued = false;
+    for (0..app.view.last_pinned_rows) |r| {
+        const y: u16 = @intCast(app.tabBarRows() + r);
+        const mark = win.readCell(1, y).?;
+        if (std.mem.eql(u8, mark.char.grapheme, "#")) saw_pinned_prompt = true;
+        if (std.mem.eql(u8, mark.char.grapheme, "↪")) saw_pinned_queued = true;
+    }
+    try std.testing.expect(saw_pinned_prompt);
+    try std.testing.expect(saw_pinned_queued);
+
+    // 4. Ctrl+X cancels the newest queued message without copying it to composer.
+    output.clearRetainingCapacity();
+    try handleKey(&app, .{ .codepoint = 'x', .mods = .{ .ctrl = true } });
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), "\"unqueue\":{\"sid\":1,\"id\":501") != null);
+    app.handleDaemonLine(try proto.encode(gpa, proto.DaemonMsg{ .ok = .{ .request_id = app.unqueue_pending.request_id } }));
+    try std.testing.expectEqual(@as(usize, 0), app.view.queued.items.len);
+    try std.testing.expectEqualStrings("", app.view.editor.text.items);
+    try std.testing.expectEqualStrings("cancelled queued message", app.notice.items);
+
+    // 2. Switching away to another tab and back clears stale queued entries
+    //    when the daemon sends no .queued snapshot (empty queue).
+    app.handleDaemonLine(try proto.encode(gpa, proto.DaemonMsg{ .queued = .{
+        .sid = 1,
+        .items = &.{.{ .id = 502, .input = .{ .text = "will finish while away" } }},
+    } }));
+    try std.testing.expectEqual(@as(usize, 1), app.view.queued.items.len);
+    try app.switchSession(2, true);
+    try app.switchSession(1, true);
+    try std.testing.expectEqual(@as(usize, 0), app.view.queued.items.len);
+
+    // 5a. Ctrl+Enter with text in composer sends immediate=true.
+    output.clearRetainingCapacity();
+    app.view.editor.insertSlice("stop and fix this now");
+    try handleKey(&app, .{ .codepoint = vaxis.Key.enter, .mods = .{ .ctrl = true } });
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), "\"immediate\":true") != null);
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), "\"text\":\"stop and fix this now\"") != null);
+    try std.testing.expectEqual(@as(usize, 1), app.view.queued.items.len);
+    try std.testing.expect(app.view.queued.items[0].immediate);
+
+    // 5b. Ctrl+Enter with empty composer flushes an already-queued message immediately.
+    app.handleDaemonLine(try proto.encode(gpa, proto.DaemonMsg{ .queued = .{
+        .sid = 1,
+        .items = &.{.{ .id = 503, .input = .{ .text = "waiting message" } }},
+    } }));
+    output.clearRetainingCapacity();
+    try handleKey(&app, .{ .codepoint = vaxis.Key.enter, .mods = .{ .ctrl = true } });
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), "\"immediate\":true") != null);
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), "\"text\":\"\"") != null);
+    try std.testing.expect(app.view.queued.items[0].immediate);
 }
 
 test "steering cards keep a uniform background and italic text across wrapped lines" {
@@ -7656,7 +7775,9 @@ test "steering cards keep a uniform background and italic text across wrapped li
         .state = .running,
     } };
     defer app.deinit();
-    app.pushInputEcho(.steer, "how is it looking here? Please check the next campaign too.", 1, null);
+    app.pushQueuedEcho("how is it looking here? Please check the next campaign too.", "", 1, false);
+    app.pushInputEcho(.steer, "how is it looking here? Please check the next campaign too.", 2, null);
+    app.view.blocks.items[0].pending_echo = false;
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     var screen = try vaxis.Screen.init(gpa, .{ .rows = 1, .cols = 32, .x_pixel = 0, .y_pixel = 0 });
@@ -7670,13 +7791,17 @@ test "steering cards keep a uniform background and italic text across wrapped li
         .height = 1,
         .screen = &screen,
     };
-    for ([_]bool{ true, false }) |pending| {
-        app.view.blocks.items[0].pending_echo = pending;
-        app.view.layout_epoch +%= 1;
-        const lines = try layoutLines(arena.allocator(), &app, 32);
+
+    // Check pinned queued lines (with Queued header) and durable steer block lines (without).
+    const queued_lines = try layout_mod.layoutQueuedLines(arena.allocator(), app.view.queued.items, 32, 8);
+    const block_lines = try layoutLines(arena.allocator(), &app, 32);
+    for ([_]struct { lines: []const render.Line, expect_queued: bool }{
+        .{ .lines = queued_lines.items, .expect_queued = true },
+        .{ .lines = block_lines.items, .expect_queued = false },
+    }) |case| {
         var text_rows: usize = 0;
         var saw_queued = false;
-        for (lines.items) |line| {
+        for (case.lines) |line| {
             const fill = line.fill_style orelse continue;
             win.fill(.{ .style = fill });
             _ = win.print(&.{
@@ -7699,7 +7824,7 @@ test "steering cards keep a uniform background and italic text across wrapped li
             if (std.mem.eql(u8, line.text, "   Queued")) saw_queued = true;
         }
         try std.testing.expect(text_rows > 1);
-        try std.testing.expectEqual(pending, saw_queued);
+        try std.testing.expectEqual(case.expect_queued, saw_queued);
     }
 }
 
@@ -7724,8 +7849,9 @@ test "sending a screenshot during a turn frees the composer for more steering" {
         try handleKey(&app, .{ .codepoint = vaxis.Key.enter });
         try std.testing.expect(app.view.editor.isEmpty());
         try std.testing.expectEqual(@as(usize, 0), app.view.attachments.items.len);
-        try std.testing.expectEqual(block.BlockKind.steer, app.view.blocks.items[0].kind);
-        try std.testing.expect(std.mem.indexOf(u8, app.view.blocks.items[0].label, "shot.png") != null);
+        try std.testing.expectEqual(@as(usize, 0), app.view.blocks.items.len);
+        try std.testing.expectEqual(@as(usize, 1), app.view.queued.items.len);
+        try std.testing.expect(std.mem.indexOf(u8, app.view.queued.items[0].label, "shot.png") != null);
         app.view.editor.insertSlice("also check the logs");
         try handleKey(&app, .{ .codepoint = vaxis.Key.enter });
         var arena = std.heap.ArenaAllocator.init(gpa);
@@ -7737,7 +7863,7 @@ test "sending a screenshot during a turn frees the composer for more steering" {
         try std.testing.expectEqualStrings("look here", first.input.text);
         try std.testing.expectEqualStrings("also check the logs", second.input.text);
         try std.testing.expectEqual(@as(usize, 0), second.input.attachments.len);
-        try std.testing.expectEqual(@as(usize, 2), app.view.blocks.items.len);
+        try std.testing.expectEqual(@as(usize, 2), app.view.queued.items.len);
     }
 }
 

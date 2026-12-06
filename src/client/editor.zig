@@ -122,6 +122,23 @@ pub fn clearHistory(self: *Editor) void {
     self.draft = null;
 }
 
+/// Drop the most recent history entry if it matches `entry` (used when
+/// pulling a queued message back into the composer so a subsequent Up does
+/// not recall a duplicate of it).
+pub fn removeLastMatchingHistory(self: *Editor, entry: []const u8) void {
+    if (self.history.items.len == 0) return;
+    const last_idx = self.history.items.len - 1;
+    if (!std.mem.eql(u8, self.history.items[last_idx], entry)) return;
+    const removed = self.history.pop().?;
+    self.history_bytes -= removed.len;
+    self.gpa.free(removed);
+    if (self.hist_idx) |idx| {
+        if (idx >= self.history.items.len) {
+            self.hist_idx = if (self.history.items.len == 0) null else self.history.items.len - 1;
+        }
+    }
+}
+
 fn histPrev(self: *Editor) void {
     if (self.history.items.len == 0) return;
     if (self.hist_idx == null) {

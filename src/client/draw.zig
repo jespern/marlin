@@ -270,7 +270,9 @@ pub const shortcut_help_rows = [_]ShortcutHelpRow{
     .{ .key = "arrows", .description = "scroll the view" },
     .{ .description = "GLOBAL", .heading = true },
     .{ .key = "Ctrl+R (insert)", .description = "fuzzy-search authored input history" },
-    .{ .key = "Enter while working", .description = "steer the active turn" },
+    .{ .key = "Enter while working", .description = "steer the active turn (queues while running)" },
+    .{ .key = "Ctrl+Enter while working", .description = "interrupt and send immediately (or flush queued)" },
+    .{ .key = "↑ / Ctrl+X (queued)", .description = "edit / cancel the newest queued message" },
     .{ .key = "Ctrl+N", .description = "create a new session" },
     .{ .key = "Ctrl+S", .description = "open the live session and process tree" },
     .{ .key = "Ctrl+W (empty)", .description = "archive the current session" },
@@ -959,12 +961,24 @@ pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
     // Include truncation and the separator in the budget. Recompute from
     // the live terminal height on every draw, including after a resize.
     // Also leave room for the answer when an expanded composer reduces view_h.
+    const has_queued = !shell_session and app.view.queued.items.len > 0;
     const pinned_budget = @min(@as(usize, 10), @min(h / 4, view_h / 2));
     const pin_prompt = app.view.scroll_up == 0 and prompt_range != null and
         pinned_budget >= 4 and ordinary_first >= prompt_range.?.start;
+    const total_pinned_budget = if (has_queued)
+        @min(@as(usize, 14), @min(h / 2, view_h / 2))
+    else
+        pinned_budget;
+
+    var prompt_rows: usize = 0;
+    var prompt_end_abs: usize = 0;
     if (pin_prompt) {
         const sticky_prompt = prompt_range.?;
-        const displayed_len = @min(sticky_prompt.len, pinned_budget - 1);
+        const max_prompt_rows = if (has_queued and total_pinned_budget > 4)
+            @min(pinned_budget - 1, total_pinned_budget - 4)
+        else
+            pinned_budget - 1;
+        const displayed_len = @min(sticky_prompt.len, max_prompt_rows);
         const truncated = displayed_len < sticky_prompt.len;
         const copied_len = displayed_len - @intFromBool(truncated);
         for (sticky_prompt.start..sticky_prompt.start + copied_len) |abs_line| {
@@ -988,22 +1002,41 @@ pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
             .abs_line = sticky_prompt.start + copied_len,
             .selectable = false,
         });
+        prompt_rows = displayed_len;
+        prompt_end_abs = sticky_prompt.start + sticky_prompt.len;
+    }
+
+    var queued_rows: usize = 0;
+    if (has_queued and total_pinned_budget > prompt_rows + 2) {
+        const queued_budget = total_pinned_budget - prompt_rows - 1;
+        const queued_lines = try layout_mod.layoutQueuedLines(arena, app.view.queued.items, w, queued_budget);
+        for (queued_lines.items) |ql| {
+            try visible.append(arena, .{ .line = ql, .abs_line = prompt_end_abs, .selectable = false });
+        }
+        queued_rows = queued_lines.items.len;
+    }
+
+    if (prompt_rows > 0 or queued_rows > 0) {
         // One blank, non-selectable row keeps the pinned surface visually
         // separate from the live scrollback immediately below it.
         try visible.append(arena, .{
             .line = .{ .text = "", .style = .{} },
-            .abs_line = sticky_prompt.start + sticky_prompt.len,
+            .abs_line = prompt_end_abs,
             .selectable = false,
         });
-        const pinned_rows = displayed_len + 1;
-        const body_capacity = view_h - pinned_rows;
-        const body_floor = sticky_prompt.start + sticky_prompt.len;
-        const body_first = @max(body_floor, total -| body_capacity);
+        const pinned_rows = prompt_rows + queued_rows + 1;
+        const body_capacity = view_h -| pinned_rows;
+        const body_first = if (pin_prompt)
+            @max(prompt_end_abs, total -| body_capacity)
+        else blk: {
+            const body_max_scroll = total -| body_capacity;
+            break :blk body_max_scroll -| @min(app.view.scroll_up, body_max_scroll);
+        };
         const body_end = @min(body_first + body_capacity, total);
         for (body_first..body_end) |abs_line| {
             try visible.append(arena, .{ .line = lines.at(abs_line), .abs_line = abs_line, .selectable = true });
         }
-        app.view.last_pinned_start = sticky_prompt.start;
+        app.view.last_pinned_start = if (pin_prompt) prompt_range.?.start else 0;
         app.view.last_pinned_rows = pinned_rows;
         app.view.last_body_first = body_first;
         app.view.last_body_rows = body_end - body_first;
@@ -1026,7 +1059,7 @@ pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
 
     // Empty-session welcome card: only when there is genuinely nothing to
     // show (fresh session, replay finished, no turn running).
-    if (total == 0 and !app.view.history_loading and app.view.state == .idle and !shell_session)
+    if (total == 0 and !has_queued and !app.view.history_loading and app.view.state == .idle and !shell_session)
         try drawWelcome(app, win, top_rows, view_h, arena);
 
     var hovered_timestamp: ?i64 = null;

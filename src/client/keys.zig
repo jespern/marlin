@@ -398,6 +398,12 @@ pub fn handleKey(app: *App, key: vaxis.Key) !void {
         return;
     }
 
+    // Cancel the newest queued message directly from either mode.
+    if (app.view.queued.items.len > 0 and key.matches('x', .{ .ctrl = true })) {
+        _ = app.cancelQueued();
+        return;
+    }
+
     // Question hotkeys: digits pick an option in both modes while the
     // composer is empty; typing anything else falls through to the composer,
     // whose submit becomes the free-text answer.
@@ -534,6 +540,15 @@ pub fn handleKey(app: *App, key: vaxis.Key) !void {
             if (key.matches(vaxis.Key.escape, .{})) {
                 app.mode = .normal; // draft survives: editor state untouched
                 app.view.sel_anchor = null;
+            } else if (isImmediateEnterKey(key)) {
+                if (app.inputBlockedDuringReconnect(ed.text.items)) return;
+                if (!ed.isEmpty() or app.view.attachments.items.len > 0) {
+                    const text = try ed.takeExpandedWithImages(app.view.attachments.items.len);
+                    defer app.gpa.free(text);
+                    app.submitInputImmediate(text);
+                } else if (app.view.queued.items.len > 0) {
+                    app.sendQueuedNow();
+                }
             } else if (isNewlineKey(key)) {
                 ed.insertNewline();
             } else if (isEnterKey(key)) {
@@ -561,6 +576,18 @@ pub fn handleKey(app: *App, key: vaxis.Key) !void {
         .normal => {
             if (app.copy_cursor != null) {
                 app.copyModeKey(key);
+                return;
+            }
+            if (isImmediateEnterKey(key)) {
+                const ed = &app.view.editor;
+                if (app.inputBlockedDuringReconnect(ed.text.items)) return;
+                if (!ed.isEmpty() or app.view.attachments.items.len > 0) {
+                    const text = try ed.takeExpandedWithImages(app.view.attachments.items.len);
+                    defer app.gpa.free(text);
+                    app.submitInputImmediate(text);
+                } else if (app.view.queued.items.len > 0) {
+                    app.sendQueuedNow();
+                }
                 return;
             }
             if (app.vim.pending_g) {
@@ -964,6 +991,11 @@ pub fn isEnterKey(key: vaxis.Key) bool {
     if (key.codepoint == vaxis.Key.enter or key.codepoint == '\n' or key.codepoint == vaxis.Key.kp_enter) return true;
     const text = key.text orelse return false;
     return std.mem.eql(u8, text, "\r") or std.mem.eql(u8, text, "\n");
+}
+
+pub fn isImmediateEnterKey(key: vaxis.Key) bool {
+    if (!key.mods.ctrl or key.mods.shift or key.mods.alt or key.mods.super or key.mods.hyper or key.mods.meta) return false;
+    return key.codepoint == vaxis.Key.enter or key.codepoint == '\n' or key.codepoint == vaxis.Key.kp_enter;
 }
 
 pub fn isNewlineKey(key: vaxis.Key) bool {

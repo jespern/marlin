@@ -610,6 +610,10 @@ pub const Session = struct {
     /// final-poll/turn-done gap. Compact and handover operations leave it off.
     steer_accepting: bool = false,
     steer_mutex: Io.Mutex = .init,
+    /// Set by `.input { .immediate = true }` while a turn is active. When the
+    /// interrupted turn finishes in `turn_done`, start the next turn directly
+    /// from the queued input instead of settling it as a dead steer note.
+    interrupt_then_continue: bool = false,
     /// Non-null only while a task child is running for a parked parent call.
     task_waiter: ?TaskWaiter = null,
     /// session_kill releases the in-memory object after its active turn has
@@ -2130,14 +2134,22 @@ pub const Daemon = struct {
                     };
                     if (!paused) session.pause_requested.store(false, .release);
                 }
-                const auto_continue = !paused and shouldAutoContinueRoundBudget(
+                const immediate_continue = session.interrupt_then_continue;
+                session.interrupt_then_continue = false;
+                const immediate_next: ?block.Input = if (immediate_continue and !paused and !checkpoint_failed and
+                    self.pending_reboot == null and !session.evict_when_idle)
+                    self.takeImmediateNextInput(session)
+                else
+                    null;
+                defer if (immediate_next) |input| input.deinit(self.gpa);
+                const auto_continue = immediate_next == null and !paused and shouldAutoContinueRoundBudget(
                     session.kind,
                     td.round_budget_reached,
                     td.interrupted,
                     td.err_text,
                     self.pending_reboot != null,
                 );
-                self.settleSteeringAfterTurn(session);
+                if (immediate_next == null) self.settleSteeringAfterTurn(session);
                 if (session.pending_guest_model) |guest| {
                     session.pending_guest_model = null;
                     self.store.setSessionModel(td.sid, guest) catch {};
@@ -2171,7 +2183,41 @@ pub const Daemon = struct {
                 defer if (continuation_error) |text| self.gpa.free(text);
                 var continuation_failed = false;
                 var continued = false;
-                if (auto_continue) {
+                if (immediate_next) |input| {
+                    self.startTurnJob(
+                        session,
+                        input.text,
+                        input.attachments,
+                        false,
+                        input.display_text,
+                        false,
+                        input.from,
+                    ) catch |err| {
+                        continuation_failed = true;
+                        continuation_error = std.fmt.allocPrint(
+                            self.gpa,
+                            "immediate follow-up failed to start: {t}",
+                            .{err},
+                        ) catch null;
+                        self.appendSessionNote(td.sid, continuation_error orelse "immediate follow-up failed to start");
+                        session.state = .err;
+                        self.store.setSessionStatus(td.sid, "err") catch {};
+                        self.broadcastStatusErr(td.sid, .err, continuation_error orelse "immediate follow-up failed to start");
+                    };
+                    continued = !continuation_failed and session.state == .running;
+                    if (continued) {
+                        self.publishQueue(session);
+                        const title_source = input.display_text orelse input.text;
+                        if (turnTitle(session.kind, session.title_state, title_source)) |title| {
+                            if (self.store.setSessionTitle(td.sid, title)) |_| {
+                                session.title_state = .auto;
+                                self.broadcastSessionUpsert(td.sid);
+                            } else |_| {}
+                        }
+                    } else {
+                        self.settleSteeringAfterTurn(session);
+                    }
+                } else if (auto_continue) {
                     self.startTurnWithOptions(session, round_checkpoint_prompt, &.{}, true) catch |err| {
                         continuation_failed = true;
                         continuation_error = std.fmt.allocPrint(
@@ -2194,7 +2240,7 @@ pub const Daemon = struct {
                 // Meta BEFORE status: clients treat idle/err as end-of-turn
                 // and stop reading, so usage must already be on the wire.
                 self.broadcastMeta(td.sid, td.tokens_in, td.tokens_out);
-                if (!auto_continue) self.broadcastStatusErr(
+                if (!auto_continue and immediate_next == null) self.broadcastStatusErr(
                     td.sid,
                     session.state,
                     if (session.state == .err) terminal_error else null,
@@ -3409,6 +3455,28 @@ pub const Daemon = struct {
         self.fanOutLine(sid, line);
     }
 
+    /// Pop the next queued input to launch an immediate follow-up turn after
+    /// an interrupt-and-send (`Ctrl+Enter`). Any additional queued items stay
+    /// in `steer_queue` so the new turn receives them in order.
+    pub fn takeImmediateNextInput(self: *Daemon, session: *Session) ?block.Input {
+        session.steer_mutex.lockUncancelable(self.io);
+        defer session.steer_mutex.unlock(self.io);
+        session.steer_accepting = false;
+        if (session.steer_sent.items.len > 0) {
+            const first = session.steer_sent.orderedRemove(0);
+            while (session.steer_sent.items.len > 0) {
+                var rest = session.steer_sent.pop().?;
+                rest.sent = false;
+                session.steer_queue.insert(self.gpa, 0, rest) catch rest.input.deinit(self.gpa);
+            }
+            return first.input;
+        }
+        if (session.steer_queue.items.len > 0) {
+            return session.steer_queue.orderedRemove(0).input;
+        }
+        return null;
+    }
+
     /// The successful turn path closes steering only after an atomic empty
     /// check, so this is normally a no-op. Errors and interrupts can end from
     /// deeper stack frames; retain any already-acknowledged input as durable
@@ -4411,7 +4479,7 @@ pub const Daemon = struct {
         const taken = take: {
             session.steer_mutex.lockUncancelable(self.io);
             defer session.steer_mutex.unlock(self.io);
-            if (session.pause_requested.load(.acquire) or session.steer_queue.items.len == 0) return null;
+            if (session.pause_requested.load(.acquire) or session.cancel.load(.acquire) or session.steer_queue.items.len == 0) return null;
             const queued = session.steer_queue.orderedRemove(0);
             if (dupeInput(self.gpa, queued.input)) |copy| {
                 session.steer_sent.append(self.gpa, .{ .id = queued.id, .input = copy, .sent = true }) catch copy.deinit(self.gpa);

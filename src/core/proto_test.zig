@@ -292,6 +292,23 @@ test "input attachments survive the remote-client wire" {
     try std.testing.expectEqual(@as(usize, 1), decoded.input.attachments.len);
     try std.testing.expectEqualStrings("shot.png", decoded.input.attachments[0].name);
     try std.testing.expectEqualStrings("iVBORw0KGgo=", decoded.input.attachments[0].data_base64);
+    try std.testing.expect(!decoded.input.immediate);
+}
+
+test "input immediate flag round trips and defaults to false" {
+    const gpa = std.testing.allocator;
+    const line = try encode(gpa, ClientMsg{ .input = .{
+        .sid = 7,
+        .text = "stop and check this",
+        .request_id = 12,
+        .immediate = true,
+    } });
+    defer gpa.free(line);
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const decoded = try decode(ClientMsg, arena_state.allocator(), line);
+    try std.testing.expect(decoded.input.immediate);
+    try std.testing.expectEqualStrings("stop and check this", decoded.input.text);
 }
 
 test "round trip: daemon block message with tool_result body" {

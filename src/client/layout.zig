@@ -399,11 +399,6 @@ pub const RenderBlock = struct {
     /// Non-null only for a new-turn echo whose optimistic running state must
     /// be restored if the daemon rejects that exact request.
     pending_prior_state: ?proto.SessionState = null,
-    /// An entry of the daemon's queue (proto `queued`), by its id; zero for
-    /// everything else. Shown as a pending echo until the turn takes it.
-    queue_id: u64 = 0,
-    /// A queue entry the agent has taken but not read yet: no longer Up's to take back.
-    queue_sent: bool = false,
 
     pub fn deinit(self: *RenderBlock, gpa: std.mem.Allocator) void {
         gpa.free(self.text);
@@ -420,6 +415,32 @@ pub const RenderBlock = struct {
 };
 
 pub const ImageRef = struct { hash: []u8 };
+
+/// A queued mid-turn steering input shown pinned at the top of the viewport
+/// until the agent consumes it (or the user edits/cancels it). Kept separate
+/// from durable `blocks` so queued messages never scroll away with output and
+/// dissipate cleanly once delivered.
+pub const QueuedEntry = struct {
+    /// Daemon queue id (`proto.QueuedInput.id`); 0 while awaiting daemon echo.
+    id: u64 = 0,
+    /// Client input request_id while awaiting `.ok`/`.err`; 0 once acked.
+    request_id: u64 = 0,
+    text: []u8,
+    label: []u8,
+    from_agent: bool = false,
+    /// Taken by the agent runtime but not yet read between steps.
+    sent: bool = false,
+    /// Sent with Ctrl+Enter (interrupting the active turn to run next).
+    immediate: bool = false,
+    /// Durable frontier when queued, so older replay blocks cannot consume it.
+    after_seq: u64 = 0,
+    timestamp_ms: i64 = 0,
+
+    pub fn deinit(self: *QueuedEntry, gpa: std.mem.Allocator) void {
+        gpa.free(self.text);
+        gpa.free(self.label);
+    }
+};
 
 /// The attachments that can be drawn inline, as owned refs.
 pub fn imageRefs(gpa: std.mem.Allocator, refs: []const block.MediaRef) ![]ImageRef {
@@ -758,6 +779,115 @@ pub fn wrapPromptCard(
     width: usize,
 ) !void {
     return wrapInputCard(arena, lines, text, width, false, "");
+}
+
+/// Format pinned queued messages for the top of the viewport. Bounded to
+/// `max_rows` so long queues never crowd out the live transcript below.
+pub fn layoutQueuedLines(
+    arena: std.mem.Allocator,
+    queued: []const QueuedEntry,
+    width: usize,
+    max_rows: usize,
+) !std.ArrayList(Line) {
+    var lines: std.ArrayList(Line) = .empty;
+    if (queued.len == 0 or max_rows < 2 or width < 12) return lines;
+
+    const body_width = width -| 4;
+    if (body_width < 8) return lines;
+
+    var has_cancellable = false;
+    var has_immediate = false;
+    for (queued) |item| {
+        if (!item.sent) has_cancellable = true;
+        if (item.immediate) has_immediate = true;
+    }
+
+    const header_prefix: []const u8 = if (has_immediate)
+        "   Sending now…"
+    else if (!has_cancellable)
+        "   " ++ sent_label
+    else if (queued.len == 1)
+        "   Queued"
+    else
+        try std.fmt.allocPrint(arena, "   {d} queued", .{queued.len});
+
+    const hint: []const u8 = if (!has_cancellable or has_immediate)
+        ""
+    else if (width >= 60)
+        "  ·  ↑ edit · Ctrl+X cancel · Ctrl+Enter send now"
+    else if (width >= 40)
+        "  ·  ↑ edit · Ctrl+X cancel"
+    else
+        "";
+
+    try lines.append(arena, .{
+        .text = header_prefix,
+        .style = Palette.prompt_hint,
+        .text2 = hint,
+        .style2 = Palette.prompt_hint_dim,
+        .fill_style = Palette.prompt_panel,
+    });
+
+    var body: std.ArrayList(Line) = .empty;
+    for (queued) |item| {
+        const display_text = if (item.from_agent and item.label.len > 0)
+            try std.fmt.allocPrint(arena, "{s}: {s}", .{ item.label, item.text })
+        else
+            item.text;
+        const first_prefix: []const u8 = if (item.sent and has_cancellable) " · " else " ↪ ";
+        const first_style = if (item.sent and has_cancellable) Palette.prompt_hint else Palette.steer;
+        if (std.mem.trim(u8, display_text, " \t\r\n").len == 0) {
+            try body.append(arena, .{
+                .text = first_prefix,
+                .style = first_style,
+                .text2 = if (item.label.len > 0) item.label else "(empty input)",
+                .style2 = Palette.steer_text,
+                .fill_style = Palette.prompt_panel,
+                .timestamp_ms = item.timestamp_ms,
+            });
+            continue;
+        }
+        var first = true;
+        var logical = std.mem.splitScalar(u8, display_text, '\n');
+        while (logical.next()) |raw_line| {
+            var rest = raw_line;
+            while (true) {
+                const take = render.promptRowEnd(rest, 0, body_width);
+                try body.append(arena, .{
+                    .text = if (first) first_prefix else "   ",
+                    .style = if (first) first_style else Palette.steer_text,
+                    .text2 = rest[0..take],
+                    .style2 = Palette.steer_text,
+                    .fill_style = Palette.prompt_panel,
+                    .timestamp_ms = item.timestamp_ms,
+                });
+                first = false;
+                rest = rest[take..];
+                if (rest.len == 0) break;
+            }
+        }
+    }
+
+    const body_budget = max_rows - 1;
+    if (body.items.len <= body_budget) {
+        try lines.appendSlice(arena, body.items);
+        if (lines.items.len < max_rows) {
+            try lines.append(arena, .{
+                .text = "",
+                .style = Palette.prompt_text,
+                .fill_style = Palette.prompt_panel,
+            });
+        }
+    } else {
+        const keep = body_budget -| 1;
+        try lines.appendSlice(arena, body.items[0..keep]);
+        try lines.append(arena, .{
+            .text = "   … more queued",
+            .style = Palette.prompt_hint,
+            .fill_style = Palette.prompt_panel,
+        });
+    }
+    return lines;
 }
 
 /// A queue entry the agent took but has not read (Claude Code reads its
@@ -2522,7 +2652,7 @@ pub fn layoutBlockRange(
                     try appendAgentMessage(alloc, lines, rb, transcript.show_tool_transcript, w);
                     continue;
                 }
-                try wrapInputCard(alloc, lines, rb.text, w, true, if (rb.queue_sent) sent_label else if (rb.pending_echo) "Queued" else "");
+                try wrapInputCard(alloc, lines, rb.text, w, true, "");
                 if (rb.label.len > 0)
                     try wrapPrefixed(alloc, lines, "  ", rb.label, Palette.status_model, w);
                 try appendImageRows(alloc, lines, rb, transcript, w);

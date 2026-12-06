@@ -437,6 +437,10 @@ pub const ClientMsg = union(enum) {
         skill: ?struct { name: []const u8, arguments: []const u8 = "" } = null,
         request_id: u64 = 0,
         attachments: []const AttachmentUpload = &.{},
+        /// Interrupt an active turn and immediately start a new turn with this
+        /// input (or with already-queued input when `text` and `attachments`
+        /// are empty).
+        immediate: bool = false,
     },
     approve: struct { sid: u64, approval_id: []const u8, decision: ApprovalAnswer },
     /// Answer to a parked question_request: the chosen option's text, or the

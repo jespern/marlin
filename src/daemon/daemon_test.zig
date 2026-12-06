@@ -780,6 +780,75 @@ test "a queued input a guest took but has not read shows as sent, not cancellabl
     try std.testing.expectEqual(@as(usize, 0), after[1].queued.items.len);
 }
 
+test "immediate input interrupts active turn and prepares next turn without settling as dead steer" {
+    const r = try ShellRig.create();
+    defer r.destroy();
+    const gpa = r.gpa;
+    defer {
+        for (r.session.steer_queue.items) |queued| queued.input.deinit(gpa);
+        r.session.steer_queue.deinit(gpa);
+        for (r.session.steer_sent.items) |queued| queued.input.deinit(gpa);
+        r.session.steer_sent.deinit(gpa);
+    }
+    r.session.state = .running;
+    r.session.steer_accepting = true;
+    try r.send(1, "{{\"sub\":{{\"sid\":7,\"tail_limit\":10}}}}", .{});
+    _ = try r.drain(1);
+
+    // Queue a normal steering message first.
+    try r.send(1, "{{\"input\":{{\"sid\":7,\"text\":\"later task\",\"request_id\":1}}}}", .{});
+    _ = try r.drain(1);
+    try std.testing.expectEqual(@as(usize, 1), r.session.steer_queue.items.len);
+    try std.testing.expect(!r.session.cancel.load(.acquire));
+    try std.testing.expect(!r.session.interrupt_then_continue);
+
+    // Immediate input with text prepends ahead of waiting items and interrupts.
+    try r.send(1, "{{\"input\":{{\"sid\":7,\"text\":\"urgent fix\",\"request_id\":2,\"immediate\":true}}}}", .{});
+    const msgs = try r.drain(1);
+    var saw_ok = false;
+    for (msgs) |m| if (m == .ok and m.ok.request_id == 2) {
+        saw_ok = true;
+    };
+    try std.testing.expect(saw_ok);
+    try std.testing.expect(r.session.cancel.load(.acquire));
+    try std.testing.expect(r.session.interrupt_then_continue);
+    try std.testing.expectEqual(@as(usize, 2), r.session.steer_queue.items.len);
+    try std.testing.expectEqualStrings("urgent fix", r.session.steer_queue.items[0].input.text);
+    try std.testing.expectEqualStrings("later task", r.session.steer_queue.items[1].input.text);
+
+    // Dying turn must not pop new steers once cancel is set.
+    try std.testing.expect(r.daemon.takeQueuedInput(&r.session) == null);
+
+    // turn_done's helper takes the urgent item for the next turn and leaves "later task" queued.
+    const next = r.daemon.takeImmediateNextInput(&r.session).?;
+    defer next.deinit(gpa);
+    try std.testing.expectEqualStrings("urgent fix", next.text);
+    try std.testing.expectEqual(@as(usize, 1), r.session.steer_queue.items.len);
+    try std.testing.expectEqualStrings("later task", r.session.steer_queue.items[0].input.text);
+
+    // Empty immediate input flushes already-queued input by interrupting.
+    r.session.cancel.store(false, .release);
+    r.session.interrupt_then_continue = false;
+    try r.send(1, "{{\"input\":{{\"sid\":7,\"text\":\"\",\"request_id\":3,\"immediate\":true}}}}", .{});
+    _ = try r.drain(1);
+    try std.testing.expect(r.session.cancel.load(.acquire));
+    try std.testing.expect(r.session.interrupt_then_continue);
+
+    // Cancelling the last queued item clears interrupt_then_continue.
+    const remaining_id = r.session.steer_queue.items[0].id;
+    try r.send(1, "{{\"unqueue\":{{\"sid\":7,\"id\":{d},\"request_id\":4}}}}", .{remaining_id});
+    _ = try r.drain(1);
+    try std.testing.expect(!r.session.interrupt_then_continue);
+
+    // Empty immediate input when nothing is queued returns an error.
+    try r.send(1, "{{\"input\":{{\"sid\":7,\"text\":\"\",\"request_id\":5,\"immediate\":true}}}}", .{});
+    var saw_err = false;
+    for (try r.drain(1)) |m| if (m == .err and m.err.request_id == 5) {
+        saw_err = true;
+    };
+    try std.testing.expect(saw_err);
+}
+
 // Case: attached from the MacBook, /voice set up the MacBook. Over --remote
 // the daemon's machine sets up and transcribes; the client only records.
 test "a remote client's voice is set up and transcribed on the daemon's machine" {

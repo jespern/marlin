@@ -253,7 +253,6 @@ pub fn reconcilePendingEcho(
             rendered.pending_echo = false;
             rendered.kind = kind;
             rendered.pending_request_id = 0;
-            rendered.queue_id = 0;
             rendered.pending_prior_state = null;
             rendered.seq = seq;
             rendered.turn_id = turn_id;
@@ -270,11 +269,11 @@ pub fn reconcilePendingEcho(
 }
 
 /// The daemon's queue, whole: its entries replace the ones shown before, and
-/// stand in for this client's own echoes of the sends they list. Echoes it
-/// does not list yet (still on their way) stay.
-pub fn replaceQueuedBlocks(
+/// stand in for this client's own optimistic sends they list. Optimistic sends
+/// not listed yet (still in flight) stay until acknowledged or rejected.
+pub fn replaceQueuedEntries(
     gpa: std.mem.Allocator,
-    blocks: *std.ArrayList(RenderBlock),
+    entries: *std.ArrayList(layout_mod.QueuedEntry),
     items: []const proto.QueuedInput,
     last_seq: u64,
     now_ms: i64,
@@ -282,38 +281,55 @@ pub fn replaceQueuedBlocks(
     const claimed = gpa.alloc(bool, items.len) catch return;
     defer gpa.free(claimed);
     @memset(claimed, false);
+    const item_immediate = gpa.alloc(bool, items.len) catch return;
+    defer gpa.free(item_immediate);
+    @memset(item_immediate, false);
+
     var i: usize = 0;
-    while (i < blocks.items.len) {
-        const rendered = &blocks.items[i];
-        const listed = rendered.queue_id != 0 or (rendered.pending_echo and rendered.kind == .steer and for (items, claimed) |item, *taken| {
-            if (!taken.* and std.mem.eql(u8, rendered.text, queuedText(item.input))) {
-                taken.* = true;
-                break true;
+    while (i < entries.items.len) {
+        const entry = &entries.items[i];
+        var listed = false;
+        if (entry.id != 0) {
+            listed = true;
+            if (entry.immediate) {
+                for (items, item_immediate) |item, *imm| {
+                    if (item.id == entry.id) {
+                        imm.* = true;
+                        break;
+                    }
+                }
             }
-        } else false);
+        } else {
+            for (items, claimed, item_immediate) |item, *taken, *imm| {
+                if (!taken.* and std.mem.eql(u8, entry.text, queuedText(item.input))) {
+                    taken.* = true;
+                    if (entry.immediate) imm.* = true;
+                    listed = true;
+                    break;
+                }
+            }
+        }
         if (!listed) {
             i += 1;
             continue;
         }
-        rendered.deinit(gpa);
-        _ = blocks.orderedRemove(i);
+        entry.deinit(gpa);
+        _ = entries.orderedRemove(i);
     }
-    for (items) |item| {
+    for (items, item_immediate) |item, imm| {
         const text = gpa.dupe(u8, queuedText(item.input)) catch return;
         const label = gpa.dupe(u8, item.input.from orelse "") catch {
             gpa.free(text);
             return;
         };
-        blocks.append(gpa, .{
-            .kind = .steer,
+        entries.append(gpa, .{
+            .id = item.id,
             .text = text,
             .label = label,
-            .status = .ok,
             .from_agent = item.input.from != null,
-            .pending_echo = true,
-            .pending_after_seq = last_seq,
-            .queue_id = item.id,
-            .queue_sent = item.sent,
+            .sent = item.sent,
+            .immediate = imm,
+            .after_seq = last_seq,
             .timestamp_ms = now_ms,
         }) catch {
             gpa.free(text);
@@ -333,13 +349,79 @@ fn queueHas(items: []const proto.QueuedInput, id: u64) bool {
     return false;
 }
 
-/// The newest queue entry shown, for Up to take back. One the agent already
-/// took (sent) cannot come back.
-pub fn newestQueued(blocks: []const RenderBlock) ?*const RenderBlock {
-    var i = blocks.len;
+/// The newest queued entry that can still be edited or cancelled. One the
+/// agent already took (`sent`) or that has no daemon id yet cannot be unqueued.
+pub fn newestCancellableQueued(entries: []const layout_mod.QueuedEntry) ?*const layout_mod.QueuedEntry {
+    var i = entries.len;
     while (i > 0) {
         i -= 1;
-        if (blocks[i].queue_id != 0 and !blocks[i].queue_sent) return &blocks[i];
+        if (entries[i].id != 0 and !entries[i].sent) return &entries[i];
+    }
+    return null;
+}
+
+fn hasOptimisticQueued(entries: []const layout_mod.QueuedEntry) bool {
+    for (entries) |entry| if (entry.id == 0) return true;
+    return false;
+}
+
+/// Drop at most one queued entry matching a newly delivered durable steer or
+/// user message so the pinned card dissipates immediately even before the
+/// follow-up `.queued` snapshot arrives. Only matches blocks newer than the
+/// entry's `after_seq` frontier so older replays cannot consume fresh input.
+fn consumeQueuedEntry(
+    gpa: std.mem.Allocator,
+    entries: *std.ArrayList(layout_mod.QueuedEntry),
+    text: []const u8,
+    seq: u64,
+) void {
+    // Prefer a sent entry, then an optimistic echo, then any matching entry.
+    for (entries.items, 0..) |*entry, i| {
+        if (entry.sent and seq > entry.after_seq and std.mem.eql(u8, entry.text, text)) {
+            entry.deinit(gpa);
+            _ = entries.orderedRemove(i);
+            return;
+        }
+    }
+    for (entries.items, 0..) |*entry, i| {
+        if (entry.id == 0 and seq > entry.after_seq and std.mem.eql(u8, entry.text, text)) {
+            entry.deinit(gpa);
+            _ = entries.orderedRemove(i);
+            return;
+        }
+    }
+    for (entries.items, 0..) |*entry, i| {
+        if (seq > entry.after_seq and std.mem.eql(u8, entry.text, text)) {
+            entry.deinit(gpa);
+            _ = entries.orderedRemove(i);
+            return;
+        }
+    }
+}
+
+fn acknowledgeInputInQueued(entries: []layout_mod.QueuedEntry, request_id: u64) bool {
+    for (entries) |*entry| {
+        if (entry.request_id != request_id) continue;
+        entry.request_id = 0;
+        return true;
+    }
+    return false;
+}
+
+fn rejectInputInQueued(
+    gpa: std.mem.Allocator,
+    entries: *std.ArrayList(layout_mod.QueuedEntry),
+    request_id: u64,
+) ?RejectedInput {
+    for (entries.items, 0..) |*entry, i| {
+        if (entry.request_id != request_id) continue;
+        const rejected = RejectedInput{
+            .prior_state = null,
+            .text = gpa.dupe(u8, entry.text) catch return null,
+        };
+        entry.deinit(gpa);
+        _ = entries.orderedRemove(i);
+        return rejected;
     }
     return null;
 }
@@ -848,8 +930,9 @@ pub const App = struct {
     handover_token: [64]u8 = undefined,
     handover_token_len: usize = 0,
     next_input_request_id: u64 = 1,
-    /// Up asked the daemon for this queue entry back; its ok fills the composer.
-    unqueue_pending: struct { request_id: u64 = 0, sid: u64 = 0, queue_id: u64 = 0 } = .{},
+    /// Up or Ctrl+X asked the daemon to remove this queue entry; when
+    /// `restore_to_editor` is true its `.ok` fills the composer for editing.
+    unqueue_pending: struct { request_id: u64 = 0, sid: u64 = 0, queue_id: u64 = 0, restore_to_editor: bool = true } = .{},
 
     pub fn deinit(self: *App) void {
         self.shell_images.deinit(self.gpa);
@@ -1495,6 +1578,10 @@ pub const App = struct {
         self.view.history_page_failed = false;
         self.view.sel_clear_after_copy = false;
         self.view.last_used = 0;
+        // Cached queued items may have been consumed while this tab was
+        // unsubscribed; `.sub` only sends `.queued` when the queue is still
+        // non-empty, so clear stale entries up front.
+        self.view.clearConfirmedQueued(self.gpa);
     }
 
     pub fn touchRecentSession(self: *App, sid: u64) void {
@@ -2220,55 +2307,128 @@ pub const App = struct {
         rendered.pending_prior_state = prior_state;
     }
 
+    pub fn pushQueuedEcho(
+        self: *App,
+        text: []const u8,
+        label: []const u8,
+        request_id: u64,
+        immediate: bool,
+    ) void {
+        const owned_text = self.gpa.dupe(u8, text) catch return;
+        const owned_label = self.gpa.dupe(u8, label) catch {
+            self.gpa.free(owned_text);
+            return;
+        };
+        const entry = layout_mod.QueuedEntry{
+            .id = 0,
+            .request_id = request_id,
+            .text = owned_text,
+            .label = owned_label,
+            .immediate = immediate,
+            .after_seq = self.view.last_seq,
+            .timestamp_ms = nowWallMs(self.io),
+        };
+        const res = if (immediate)
+            self.view.queued.insert(self.gpa, 0, entry)
+        else
+            self.view.queued.append(self.gpa, entry);
+        res catch {
+            self.gpa.free(owned_text);
+            self.gpa.free(owned_label);
+        };
+    }
+
     pub fn applyQueued(self: *App, sid: u64, items: []const proto.QueuedInput) void {
         const view = if (sid == self.view.sid) &self.view else self.saved_views.get(sid) orelse return;
-        replaceQueuedBlocks(self.gpa, &view.blocks, items, view.last_seq, nowWallMs(self.io));
-        view.layout_epoch +%= 1;
+        replaceQueuedEntries(self.gpa, &view.queued, items, view.last_seq, nowWallMs(self.io));
         // Its answer was lost (a reconnect) and the entry is gone: Up is free.
         if (self.unqueue_pending.sid == sid and !queueHas(items, self.unqueue_pending.queue_id))
             self.unqueue_pending = .{};
     }
 
-    /// Up in an empty composer: the newest queued input comes back into it,
-    /// to edit and send again or to drop. False when nothing is queued.
-    pub fn takeBackQueued(self: *App) bool {
-        const queued = newestQueued(self.view.blocks.items) orelse return false;
-        // One at a time: a second Up before the answer would ask again.
+    fn requestUnqueue(self: *App, restore_to_editor: bool) bool {
+        if (self.view.queued.items.len == 0) return false;
+        // One at a time: a second press before the answer would ask again.
         if (self.unqueue_pending.request_id != 0) return true;
+        const queued = newestCancellableQueued(self.view.queued.items) orelse {
+            if (hasOptimisticQueued(self.view.queued.items)) {
+                self.setNotice("waiting for daemon to confirm queued message…", .{});
+            } else if (restore_to_editor) {
+                self.setNotice("already sent to the agent (cannot edit)", .{});
+            } else {
+                self.setNotice("already sent to the agent (cannot cancel)", .{});
+            }
+            return true;
+        };
         const request_id = self.next_input_request_id;
         self.next_input_request_id +%= 1;
         if (self.next_input_request_id == 0) self.next_input_request_id = 1;
-        self.conn.send(.{ .unqueue = .{ .sid = self.view.sid, .id = queued.queue_id, .request_id = request_id } }) catch {
+        self.conn.send(.{ .unqueue = .{ .sid = self.view.sid, .id = queued.id, .request_id = request_id } }) catch {
             self.setNotice("could not reach the daemon", .{});
             return true;
         };
-        self.unqueue_pending = .{ .request_id = request_id, .sid = self.view.sid, .queue_id = queued.queue_id };
+        self.unqueue_pending = .{
+            .request_id = request_id,
+            .sid = self.view.sid,
+            .queue_id = queued.id,
+            .restore_to_editor = restore_to_editor,
+        };
         return true;
     }
 
-    /// The daemon gave the entry back. Its ok comes before the queue without
-    /// it, so the entry is still shown to take the text from.
+    /// Up in an empty composer: pull the newest cancellable queued message
+    /// back into the composer for editing. Returns true whenever the queue
+    /// has entries (so Up never falls through to editor history and causes
+    /// accidental duplicates); false only when nothing is queued.
+    pub fn takeBackQueued(self: *App) bool {
+        return self.requestUnqueue(true);
+    }
+
+    /// Ctrl+X: cancel the newest cancellable queued message without copying it
+    /// into the composer.
+    pub fn cancelQueued(self: *App) bool {
+        return self.requestUnqueue(false);
+    }
+
+    /// The daemon removed the queued entry. Restore it to the composer on Up
+    /// (stripping any matching duplicate at the top of editor history) or drop
+    /// it quietly on Ctrl+X, and remove the pinned entry immediately.
     pub fn tookBackQueued(self: *App) void {
         const pending = self.unqueue_pending;
         self.unqueue_pending = .{};
         const view = if (pending.sid == self.view.sid) &self.view else self.saved_views.get(pending.sid) orelse return;
-        for (view.blocks.items) |rendered| if (rendered.queue_id == pending.queue_id) {
-            view.editor.insertSlice(rendered.text);
+        for (view.queued.items, 0..) |*entry, i| if (entry.id == pending.queue_id) {
+            if (pending.restore_to_editor) {
+                view.editor.insertSlice(entry.text);
+                view.editor.removeLastMatchingHistory(entry.text);
+            } else {
+                self.setNotice("cancelled queued message", .{});
+            }
+            entry.deinit(self.gpa);
+            _ = view.queued.orderedRemove(i);
             break;
         };
     }
 
     pub fn acknowledgeInput(self: *App, request_id: u64) void {
         if (request_id == 0) return;
+        if (acknowledgeInputInQueued(self.view.queued.items, request_id)) return;
         if (acknowledgeInputInBlocks(self.view.blocks.items, request_id)) return;
         var it = self.saved_views.valueIterator();
         while (it.next()) |saved| {
+            if (acknowledgeInputInQueued(saved.*.queued.items, request_id)) return;
             if (acknowledgeInputInBlocks(saved.*.blocks.items, request_id)) return;
         }
     }
 
     pub fn rejectInput(self: *App, request_id: u64) void {
         if (request_id == 0) return;
+        if (rejectInputInQueued(self.gpa, &self.view.queued, request_id)) |rejected| {
+            defer self.gpa.free(rejected.text);
+            self.view.editor.pushHistory(rejected.text);
+            if (self.view.editor.isEmpty()) self.view.editor.insertSlice(rejected.text);
+            return;
+        }
         if (rejectInputInBlocks(self.gpa, &self.view.blocks, request_id)) |rejected| {
             defer self.gpa.free(rejected.text);
             self.view.editor.pushHistory(rejected.text);
@@ -2288,6 +2448,11 @@ pub const App = struct {
         }
         var it = self.saved_views.valueIterator();
         while (it.next()) |saved| {
+            if (rejectInputInQueued(self.gpa, &saved.*.queued, request_id)) |rejected| {
+                defer self.gpa.free(rejected.text);
+                saved.*.editor.pushHistory(rejected.text);
+                return;
+            }
             if (rejectInputInBlocks(self.gpa, &saved.*.blocks, request_id)) |rejected| {
                 defer self.gpa.free(rejected.text);
                 self.view.editor.pushHistory(rejected.text);
@@ -2379,7 +2544,9 @@ pub const App = struct {
                     else
                         null;
                     defer if (label) |owned| self.gpa.free(owned);
-                    const reconciled = reconcilePendingEcho(self.view.blocks.items, .user_msg, u.display_text orelse u.text, b.seq, b.turn_id, b.ts);
+                    const display_text = u.display_text orelse u.text;
+                    consumeQueuedEntry(self.gpa, &self.view.queued, display_text, b.seq);
+                    const reconciled = reconcilePendingEcho(self.view.blocks.items, .user_msg, display_text, b.seq, b.turn_id, b.ts);
                     if (reconciled) self.view.layout_epoch +%= 1;
                     if (reconciled) self.attachImagesBySeq(b);
                     if (!reconciled) {
@@ -2407,7 +2574,9 @@ pub const App = struct {
                 }
                 const label = if (s.attachments.len > 0) layout_mod.mediaLabel(self.gpa, s.attachments) catch null else null;
                 defer if (label) |owned| self.gpa.free(owned);
-                const reconciled = reconcilePendingEcho(self.view.blocks.items, .steer, s.display_text orelse s.text, b.seq, b.turn_id, b.ts);
+                const display_text = s.display_text orelse s.text;
+                consumeQueuedEntry(self.gpa, &self.view.queued, display_text, b.seq);
+                const reconciled = reconcilePendingEcho(self.view.blocks.items, .steer, display_text, b.seq, b.turn_id, b.ts);
                 if (reconciled) self.view.layout_epoch +%= 1;
                 if (reconciled) self.attachImagesBySeq(b);
                 if (!reconciled)
@@ -2603,8 +2772,10 @@ pub const App = struct {
             return;
         };
         for (self.view.history_backfill.items) |incoming| {
-            if (incoming.kind == .user_msg or incoming.kind == .steer)
+            if (incoming.kind == .user_msg or incoming.kind == .steer) {
+                consumeQueuedEntry(self.gpa, &self.view.queued, incoming.text, incoming.seq);
                 _ = reconcilePendingEcho(self.view.blocks.items, incoming.kind, incoming.text, incoming.seq, incoming.turn_id, incoming.timestamp_ms orelse 0);
+            }
         }
         var i: usize = 0;
         while (i < self.view.blocks.items.len) {
@@ -2635,6 +2806,39 @@ pub const App = struct {
     }
 
     pub fn submitInput(self: *App, text: []const u8) void {
+        self.submitInputWithOptions(text, false);
+    }
+
+    pub fn submitInputImmediate(self: *App, text: []const u8) void {
+        self.submitInputWithOptions(text, true);
+    }
+
+    /// Ctrl+Enter with an empty composer while messages are queued: interrupt
+    /// the active turn and immediately run the queued message.
+    pub fn sendQueuedNow(self: *App) void {
+        if (self.inputBlockedDuringReconnect("")) return;
+        if (self.view.queued.items.len == 0) return;
+        if (self.view.pause != .none) {
+            self.setNotice("session is {s}; use /resume before sending input", .{@tagName(self.view.pause)});
+            return;
+        }
+        const request_id = self.next_input_request_id;
+        self.next_input_request_id +%= 1;
+        if (self.next_input_request_id == 0) self.next_input_request_id = 1;
+        self.conn.send(.{ .input = .{
+            .sid = self.view.sid,
+            .text = "",
+            .request_id = request_id,
+            .immediate = true,
+        } }) catch |err| {
+            self.setNotice("send failed — daemon gone? ({t})", .{err});
+            return;
+        };
+        for (self.view.queued.items) |*entry| entry.immediate = true;
+        self.setNotice("interrupting turn to send queued message now…", .{});
+    }
+
+    fn submitInputWithOptions(self: *App, text: []const u8, immediate: bool) void {
         if (self.inputBlockedDuringReconnect(text)) return;
         // Sent (or run): the composer is empty now, and so is the kept draft.
         // Refused input stays in the composer and keeps its draft as is.
@@ -2699,6 +2903,7 @@ pub const App = struct {
             .skill = if (invocation) |skill| .{ .name = skill.name, .arguments = skill.arguments } else null,
             .request_id = request_id,
             .attachments = uploads,
+            .immediate = immediate and was_busy,
         } }) catch |err| {
             if (err == error.ProtocolLineTooLong)
                 self.setNotice("message exceeds the {d} MiB protocol limit", .{proto.max_line_bytes / (1024 * 1024)})
@@ -2709,8 +2914,11 @@ pub const App = struct {
         self.clearAttachments();
         if (invocation != null) self.view.editor.pushHistory(trimmed);
         if (was_busy) {
-            self.pushInputEchoLabel(.steer, trimmed, attachment_label orelse "", request_id, null);
-            self.setNotice("queued as steer for active turn", .{});
+            self.pushQueuedEcho(trimmed, attachment_label orelse "", request_id, immediate);
+            if (immediate)
+                self.setNotice("interrupting turn to send now…", .{})
+            else
+                self.setNotice("queued for active turn", .{});
         } else {
             // The composer becomes a scrollback card immediately. The turn
             // thread's persisted user_msg will reconcile this local echo.
