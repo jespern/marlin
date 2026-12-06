@@ -65,8 +65,8 @@ and Streamable HTTP servers are supported; SSE, WebSocket, and bundled
 (`.mcpb`) servers are refused at install. A configured server with the same
 name wins over a plugin's.
 
-These servers serve native Marlin sessions. Claude Code and Codex guests keep
-their own MCP configuration.
+These servers serve native Marlin sessions. Guest agents (Claude Code, Codex,
+Muse Code, and Antigravity) keep their own MCP configuration.
 
 ### Marlin as an MCP server
 
@@ -151,8 +151,9 @@ boundary strips and redacts them automatically.
 
 ## Guest runtime limits
 
-Use `/runtime 12h` in a session to allow an overnight Claude Code or Codex run,
-or `/runtime off` to disable its deadline. `/runtime` shows the current setting;
+Use `/runtime 12h` in a session (in the TUI or web companion) to allow an
+overnight guest run (Claude Code, Codex, Muse Code, or Antigravity), or
+`/runtime off` to disable its deadline. `/runtime` shows the current setting;
 `/runtime default` restores the configured default. Tab completes common values.
 The override persists with that session and applies immediately to a running guest.
 
@@ -204,9 +205,9 @@ listening socket and every running `!!` shell, moves each connected terminal
 and phone across, and exits only once each has arrived on the new one. A
 client that does not come back in time (a laptop asleep, a phone offline)
 stops being waited for after a minute; it reconnects normally when it returns.
-Claude Code and Codex turns keep running through it: their processes are
-not stopped, and the new daemon picks up where the old one left off. Native
-turns pause and resume.
+Claude Code, Codex, and Antigravity turns keep running through it: their
+processes are not stopped, and the new daemon picks up where the old one left
+off. Native turns and Muse turns pause and resume.
 
 ```toml
 [reboot]

@@ -95,7 +95,8 @@ credentials or predict expiry while a session is idle.
 Guest is a session regime, not a model. Kitchen-sink is chasing parity so
 a guest tab feels like a native tab. The guest boundary is frozen at:
 
-1. spawn the official binary (`claude -p` or `codex app-server`)
+1. spawn the official binary (`claude -p`, `codex app-server`, `muse serve`,
+   or `agy acp`)
 2. map its structured event stream → blocks. Claude Code partial text and
    thinking deltas feed the same ephemeral live channels as native providers;
    completed events remain the durable block truth. One event line can be far
@@ -197,7 +198,7 @@ The real hazard is **context continuity**, not mixing logs:
 - **guest→native:** Marlin's loop already derives the next request from
   the block log. Guest tool names become history; that is fine.
 - **native→guest:** the vendor agent does not read Marlin's store. `/model
-  claudecode/…` or `/model codex/default` starts a **native** handover turn before the regime
+  claudecode/…`, `/model codex/…`, `/model muse/…`, or `/model agy/…` starts a **native** handover turn before the regime
   flips: the current model writes a visible briefing (streamed into the
   transcript, persisted as a `[handover]` system_note). The TUI shows
   "switching to a guest model, generating handover summary…". On
@@ -413,12 +414,15 @@ mosh box -- marlin      # roaming
 The daemon listens on a **unix socket** (`$XDG_RUNTIME_DIR/marlin/daemon.sock`,
 mode 0600) — that is the only listener; the TCP listener with token auth is
 (v2) design that does not exist. The daemon owns a companion child process: a
-localhost-only HTTP/SSE bridge in front of the daemon socket (
-`src/client/web.zig`). It binds 127.0.0.1, has **no authentication** — anything
-reaching the port can drive marlin, including reboot/shutdown — and therefore
-requires the explicit `[web] enabled = true` (or `MARLIN_WEB=1`) opt-in.
+localhost-first HTTP/SSE/WebSocket bridge in front of the daemon socket
+(`src/client/web.zig`), enabled by default (`[web] enabled = false` or
+`/web disable` turns it off). Loopback stays tokenless (Host/Origin-checked,
+with interactive shells still requiring a paired device); external access
+through a reverse proxy requires one-time phone pairing, and `POST /mcp`
+requires scoped bearer tokens (`docs/MOBILE.md`, `docs/CONFIGURATION.md`).
 The companion starts and stops with the daemon. `/web` opens its operational
-tab (bounded access log and address); `marlin web` prints its status.
+tab (bounded access log, pairing controls, and address); `marlin web` prints
+its status.
 
 ### Self-hosting reboot (`/reboot`)
 

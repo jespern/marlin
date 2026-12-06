@@ -7,11 +7,11 @@ Day-to-day details of setup, sessions, and the status line. The
 
 Run `marlin` and the first screen asks where inference should run. Choose a
 native provider such as OpenRouter, Vercel AI Gateway, Anthropic, LiteLLM, or
-another OpenAI-compatible endpoint, or host an installed Codex or Claude Code
-agent as a guest. Native API keys are entered in a masked prompt and saved by
-the daemon in `~/.config/marlin/credentials` with mode 0600. Guest choices use
-the vendor CLI's existing login and tell you the exact login command when the
-daemon host is not authenticated.
+another OpenAI-compatible endpoint, or host an installed Claude Code, Codex,
+Muse Code, or Antigravity (`agy`) agent as a guest. Native API keys are entered
+in a masked prompt and saved by the daemon in `~/.config/marlin/credentials`
+with mode 0600. Guest choices use the vendor CLI's existing login and tell you
+the exact login command when the daemon host is not authenticated.
 
 The setup is daemon-owned, so it works the same over `marlin --remote`: keys,
 config, guest binaries, and login state are checked on the machine that will
@@ -33,10 +33,18 @@ default/favorite for guest sessions). If that model is unavailable, the recap
 uses an excerpt labeled “Last exchange”.
 `/cwd <path>` (or `/cd <path>`) changes its working directory while idle. Tab completes paths;
 Up/Down select directory matches, Tab inserts the selection, and Enter uses it.
-Without a selection, Enter uses the typed path. `Ctrl+S` opens the
-session switcher, and `/detach` closes the client while work
+Without a selection, Enter uses the typed path. `/group` arranges open tabs so
+sessions in the same Git repository (including worktrees) sit side by side, and
+`/move <n>` moves the current tab to a chosen position in the strip. `Ctrl+S`
+opens the session switcher, and `/detach` closes the client while work
 continues. `marlin --remote <host>` attaches through SSH, and `marlin discover` lists
 the marlins on your LAN over Bonjour with the `--remote` target for each.
+
+Standing preferences in `~/.config/marlin/profile.md` reach every agent (native
+or guest) fresh each turn. Clicking the status bar's `ctx %` gauge triggers
+`/compact`. Agents can also display PNG/JPEG files inline in the transcript via
+`show_image`; clicking an inline image (or tapping it on the phone) opens it
+full size.
 
 Agents can talk to each other across sessions, whatever model each runs:
 ask one to "check with the Codex session in ~/Work/api" and it can list the

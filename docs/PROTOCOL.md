@@ -44,15 +44,22 @@ policy that failed open. Both default false when decoding an older daemon.
 |---|---|---|
 | hello | proto_version, client_kind, lifecycle_events? | hello_ok or err |
 | web_status | — | web_status_result{enabled,state,url,logs}; bounded companion operational log |
+| web_control | enabled | ok/err; starts or stops the companion immediately (client persists `[web] enabled`) |
+| web_pair | — | web_status_result carrying a fresh 6-digit phone pairing code |
+| web_unpair | id | web_status_result; forgets paired device `id` and notifies web_devices_changed so open streams close |
 | presence | kind: terminal/phone, active, sid?, page_id? | ok or err |
-| session_create | cwd, model, effort?, title?, approvals?, request_id? | session_created{sid, request_id}; request_failed echoes request_id |
+| session_create | cwd, model, effort?, title?, approvals?, request_id?, cwd_from_sid? | session_created{sid, request_id}; request_failed echoes request_id |
 | session_list | include_archived? | session_list_result{sessions}; archived omitted by default |
 | input_history | sid?, limit? | input_history_result{sid,entries}; newest authored user/steer text within sid (up to 200); sid=0 explicitly requests global history (up to 1024) |
 | search | query, sid?, limit? | search_result{query,sid,hits}; sid=0 searches all sessions, capped at 200 results |
 | diagnostics | sid, turn_limit? | diagnostics_result; bounded provider/TTFT and local-preparation summary plus the latest turn waterfall |
-| model_list | — | model_list_result{models, pricing?}; merged OpenRouter and installed Codex app-server catalogs (cached ~1h), empty on total fetch failure so clients fall back to favorites |
+| cost_report | since_days? (default 7) | cost_report_result; compares Marlin guest spend against standalone vendor CLI logs on the daemon host |
+| session_recap | sid, seq | session_recap{sid,seq,text,generated,retry}; idle turn recap for scrollback |
+| session_git_status | sid | session_git_status{sid,cwd,branch,counts?}; cached local git branch and upstream ahead/behind counts |
+| model_list | — | model_list_result{models, pricing?}; merged OpenRouter and installed guest catalogs (cached ~1h), empty on total fetch failure so clients fall back to favorites |
 | otel_configure | endpoint?, traces_endpoint?, headers… | reconfigures OTLP export without a restart and persists it; err on failure |
 | otel_status | — | the exporter's current status (endpoint, pending outbox, last error) |
+| otel_enable | — | ok/err; resumes export from the saved endpoint/headers after `/otel off` |
 | otel_content | enabled | ok/err; toggles opt-in GenAI content capture on exported spans (requires an active exporter) |
 | setup_status | probe_guests? | setup_status_result with the daemon host's durable default and credential readiness; probe_guests opts into guest login checks that spawn vendor CLIs |
 | setup_apply | sid, model, provider_name?, base_url?, api_key_env?, credential?, replace_empty_session? | setup_result after daemon-host credential/config persistence and provider resolution; credential is never echoed |
@@ -71,6 +78,7 @@ policy that failed open. Both default false when decoding an older daemon.
 | session_draft | sid, text | no reply; keeps the session's unsent composer text in the store ("" clears it) so it outlives the client. The TUI sends it when a tab is parked, before it exits (detach, quit, reboot, `!`), and as "" on submit |
 | voice_status / voice_setup {engine,mode} / voice_setup_cancel / voice_set {enabled?,mode?} / voice_transcribe {request_id,audio_base64} | dictation for a `--remote` client (gated on hello_ok.voice): the daemon's machine holds the engine, model, and [voice]; the client only records. voice_status and voice_set reply voice_status_result; voice_setup streams voice_setup_progress then voice_setup_result; voice_transcribe replies voice_transcript (one clip at a time; a second gets err) |
 | session_runtime | sid, value? (duration, "off", or "default") | session_runtime_result{sid,max_runtime_ms,uses_default}; omit value to query; persists per session and updates running guest deadlines |
+| session_autocompact | sid, value? (tokens, "off", or "default") | session_autocompact_result{sid,tokens,uses_default}; omit value to query; per-session Claude Code auto-compact threshold |
 | session_set_plan_mode | sid, enabled | ok, or err{busy} mid-turn; persists collaboration mode with the session |
 | session_set_sandbox | sid, enabled | ok, or err when busy/unavailable, err{guest} on guest sessions |
 | session_set_network_filtering | sid, enabled | ok, or err when busy/no policy loaded, err{guest} on guest sessions |
@@ -86,8 +94,10 @@ policy that failed open. Both default false when decoding an older daemon.
 | plan_accept | sid, request_id? | ok/err; leaves Plan mode and starts a synthetic implementation turn from the latest proposal |
 | plugin | command{action, argument}, optional sid/cwd | plugin_result{ok, message}; async daemon worker; actions list, marketplace_add/update/remove, install, uninstall; sid resolves the session cwd, otherwise cwd resolves relative local Git sources |
 | mcp_list | — | mcp_list_result with per-server readiness, tool count, and discovery error |
-| mcp_add | name, cmd[] | mcp_list_result after atomically persisting config and rebuilding extensions; err{busy} while any turn is live |
+| mcp_add | name, cmd[] or url | mcp_list_result after atomically persisting config and rebuilding extensions; err{busy} while any turn is live |
 | mcp_remove | name | mcp_list_result after atomically persisting config and rebuilding extensions; err{busy} while any turn is live |
+| mcp_login | name, callback? | initiates or completes OAuth sign-in for a remote Streamable HTTP MCP server; posts sign-in URL/result via mcp_note |
+| mcp_logout | name | clears saved OAuth tokens for `name` and updates server status |
 | ui_set_tab_bar | enabled | ui_config_result{tab_bar, bell, stream_pacing, brief_replies, screensaver_after_ms, screensaver_effect} after daemon-serialized atomic persistence to config.toml |
 | ui_set_bell | enabled | ui_config_result with all UI preferences; `[ui] bell` — BEL on a non-focused approval |
 | ui_set_stream_pacing | enabled | ui_config_result with all UI preferences; `[ui] stream_pacing` — reveal a streaming reply row by row at 60 fps (default off: finished lines show at once) |
@@ -101,7 +111,9 @@ policy that failed open. Both default false when decoding an older daemon.
 | agent_tool | request_id, sid, caller?, name, args_json | agent_tool_result; a session's agent (sid) through the `cc_approve` bridge, or with sid 0 an assistant outside Marlin named `caller` (the MCP server), which also gets `attention`, `approve`, and `answer` |
 | attention_watch | — | no reply; then attention{seq} each time the attention log grows |
 | approve | sid, approval_id, decision | ok (first decision wins; stale ids ignored) |
+| question_answer | sid, question_id, answer | ok; resolves a parked question_request (empty answer dismisses) |
 | cc_approval | sid, tool, args_json | cc_approval_result — immediately when policy auto-allows/denies (read-only guest children deny writes outright), otherwise after a human answers the parked approval_request; sent by the `marlin cc_approve` bridge |
+| cc_question | sid, question, options_json | cc_question_result{sid,answer?}; forwarded by `marlin cc_approve` to park a guest `ask_user` prompt on Marlin's picker |
 | session_compact | sid | ok; runs L2 compaction on a turn-like lifecycle (running → idle), err{busy} mid-turn, err{guest} on guest sessions |
 | interrupt | sid, report? | ok, or interrupt_result with phase/elapsed diagnostics when report=true (cooperative cancel; also denies a pending approval) |
 | session_pause | sid?, all?, force? | persist pause intent for an active root and its children; ok acknowledges the request, status.pause advances from pausing to paused after workers stop |
@@ -110,7 +122,16 @@ policy that failed open. Both default false when decoding an older daemon.
 | handover_watch | — | no reply; this connection is moved across a graceful handover: it receives daemon_notice and daemon_handover{token}, then is closed |
 | handover_arrived | token | no reply; sent to the successor after resubscribing. The predecessor exits once every token it handed out has arrived (or `[reboot] handover_wait` passes) |
 | shutdown | — | optional daemon_stopping notice, ok, then clean teardown and connection close |
-| gc | expire_before_ms? | gc report (orphan blobs, expired blobs, bytes reclaimed); holds the store's connection mutex across its transaction |
+| gc | expire_before_ms? | gc_result (orphan blobs, expired blobs, bytes reclaimed); holds the store's connection mutex across its transaction |
+| shell_open | request_id?, sid?, cols, rows, cell_width?, cell_height?, theme?, command?, follow_size? | shell_opened then shell_snapshot; starts or attaches to session `sid`'s daemon-owned `!!` shell (gated on hello_ok.remote_shell) |
+| shell_attach | request_id?, shell_id, cols, rows, cell_width?, cell_height?, theme?, follow_size? | shell_opened then shell_snapshot; attaches to a running shell; `follow_size` tracks the shell's current size until this viewer types |
+| shell_theme | shell_id, theme | no reply; updates the shell's default terminal palette (OSC 4/10/11 replies) |
+| shell_detach | shell_id | ok; stops viewing while leaving the shell running |
+| shell_list | — | shell_list_result now and whenever the set of running shells or a title changes |
+| shell_input | shell_id, data_base64 | no reply; forwards keystrokes/pastes to the PTY (attached viewers only) |
+| shell_resize | shell_id, cols, rows, cell_width?, cell_height? | no reply; resizes the PTY and notifies `follow_size` viewers via shell_resized |
+| shell_ack | shell_id, bytes | no reply; flow-control ack for consumed shell_output bytes |
+| shell_close | shell_id | ok; hangs up the shell for all viewers |
 
 `session_create.approvals`: `"default"` (mutating tools ask) or `"auto"`
 (everything auto-approved — what `marlin run` uses; `--ask` opts back in).
@@ -217,6 +238,13 @@ flag is read at export time, so it covers everything still in the outbox.
 | voice_status_result {enabled,engine,mode,host,ffmpeg,engines} / voice_setup_progress {done,total} / voice_setup_result {ok,msg} / voice_transcript {request_id,text,err} | replies to the voice_* requests above; progress arrives as the model downloads, one message per percent |
 | search_result {query,sid,hits} | reply to search; each hit carries session/block identity, kind, location, timestamp, and an FTS-highlighted snippet |
 | diagnostics_result | reply to diagnostics; aggregate provider/TTFT, measured local-preparation, and legacy pre-provider percentiles/outliers; latest provider/tool waterfall includes setup, context-load/SQLite-wait rows/bytes/VM steps, assembly, and body serialization; contains no prompt or tool content |
+| cost_report_result | reply to cost_report; per-model guest usage/cache/cost breakdown plus costliest Marlin Claude Code sessions |
+| session_recap {sid,seq,text,generated,retry} | reply to session_recap |
+| session_git_status {sid,cwd,branch,counts?} | reply to session_git_status |
+| session_autocompact_result {sid,tokens,uses_default} | reply to session_autocompact |
+| web_devices_changed | broadcast to companion listeners when a phone is unpaired so open streams close immediately |
+| mcp_note {name,text,err?} | progress/URL/error note during `mcp_login` OAuth flow |
+| gc_result | reply to `gc` with orphan/expired counts and reclaimed bytes |
 | otel_status_result {enabled,content} | reply to `otel_status`, `otel_configure`, or `otel_content`; never includes endpoint headers |
 | session_upsert {session} | one added/restored/changed catalog row for an incremental session watcher |
 | session_skills {sid,cwd,skills:[{name,description}]} | completion catalog on subscription, cwd changes, successful plugin operations, and extension reload; only for clients opting in via sub.skill_catalog |
@@ -228,6 +256,8 @@ flag is read at export time, so it covers everything still in the outbox.
 | replay_done {sid, oldest_seq, newest_seq, has_older, has_newer, forward, plan_items, plan_pinned} | requested replay page finished; bounded clients page backward with `has_older` or forward with `has_newer`; the final page restores the latest plan only while it remains pinned |
 | status {sid, state, phase?, turn_ms?, phase_ms?, usage_credits?, guest_pid?} | session state change: idle/running/awaiting_approval/err/done; active-turn elapsed fields let reconnecting clients restore stable total/current-phase timers; `guest_pid` is the guest server process serving the session (Muse Code's `muse serve`), 0 once it exits; absent fields mean no update |
 | approval_request {sid, approval_id, call_id, tool, args_json} | a mutating tool call parked on the gate; answer with `approve` |
+| question_request {sid, question_id, question, options} | an interactive `ask_user` question parked on the question gate; answer with `question_answer` |
+| cc_question_result {sid, answer?} | reply to `cc_question` (null when dismissed) |
 | session_meta {sid, tokens_in, tokens_out, context_used, context_limit} | after each turn; ALWAYS sent before the closing status. context_* feed the status-bar gauge (0 = unmeasured) |
 | model_list_result {models, pricing} | reply to `model_list`; `pricing` optionally supplies input/output USD per million tokens and a tiered-rate flag keyed by model id |
 | setup_status_result | reply to `setup_status`; reports setup completion, default model/effort, native credential presence, and guest install/login state on the daemon host |
@@ -235,6 +265,13 @@ flag is read at export time, so it covers everything still in the outbox.
 | interrupt_result {sid, active, already_requested, request_count, pending_ms, phase_ms, phase} | opt-in cancellation acknowledgement; reports the current starting/context/provider/approval/tool/child/compaction/finishing phase and its age; repeated interrupts also report elapsed cancellation time |
 | ok {request_id?} | generic ack; non-zero for a correlated input reply |
 | err {code, msg, request_id?} | bad_msg, no_hello, version, no_session, busy, archived, bad_approval, approval_pending, reboot_pending, handover, restarting (a request reached a daemon mid-handover), line_too_long, response_too_large; non-zero for a correlated input rejection |
+| shell_opened {shell_id, request_id?, command?} | reply to `shell_open` / `shell_attach` |
+| shell_snapshot {shell_id, data_base64} | full libghostty-vt terminal snapshot sent on attach or catch-up |
+| shell_output {shell_id, data_base64} | live PTY output chunk; acknowledge with `shell_ack` |
+| shell_signal {sid, shell_id, kind, title, body, progress, percent?} | BEL, OSC 9/777 notification, or OSC 9;4 progress from any running shell (sent to session watchers) |
+| shell_resized {shell_id, cols, rows} | geometry update sent to `follow_size` viewers when another viewer resizes the shell |
+| shell_exited {shell_id, code?, signal?} | shell process terminated (code and signal are null when inherited across a handover) |
+| shell_list_result {shells} | reply to `shell_list` and push updates when running shells or their titles change |
 
 Each entry in `session_list_result.sessions` includes `sid`, `title`, `cwd`,
 `model`, `effort`, persisted `status`, `created_at`, whether the session is

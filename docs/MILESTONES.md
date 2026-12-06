@@ -3,43 +3,61 @@
 ```
 marlin/
 ├── build.zig
-├── build.zig.zon              # deps: libvaxis, regex, libghostty-vt; vendored SQLite for releases
+├── build.zig.zon              # deps: libvaxis, regex, libghostty-vt, z2d; vendored SQLite for releases
 ├── src/
 │   ├── main.zig               # entry; test import block (every file must be reachable)
-│   ├── cli.zig                # arg parse → daemon | attach | run | ls | top | ... | --remote
+│   ├── cli.zig                # arg parse → daemon | attach | run | ls | top | watch | ... | --remote
+│   ├── asset_store.zig        # on-demand downloaded assets (JetBrains Mono for screenshots)
 │   │
 │   ├── core/                  # shared by daemon & client; no I/O policy here
 │   │   ├── block.zig          # BlockKind, Block, serialization (json)
 │   │   ├── proto.zig          # wire message types, encode/decode, versioning
-│   │   ├── guest.zig          # guest namespace (claudecode/, codex/) parsing
+│   │   ├── guest.zig          # guest namespace (claudecode/, codex/, muse/, agy/) parsing
 │   │   ├── config.zig         # TOML load, defaults, validation, surgical edits
 │   │   ├── config_toml.zig    # the focused TOML decoder
+│   │   ├── cost.zig           # guest cost report types and aggregation
 │   │   ├── credentials.zig    # 0600 credential file, config dir resolution
+│   │   ├── discovery.zig      # LAN Bonjour (_marlin._tcp) TXT codec and dns_sd backend
 │   │   ├── effort.zig         # reasoning effort enum
 │   │   ├── jsonx.zig          # lenient JSON repair (tool args), helpers
 │   │   ├── ids.zig            # session/block/turn id generation
 │   │   ├── session_handle.zig # short stable session handles
 │   │   ├── queue.zig          # MPSC event queue
+│   │   ├── voice.zig / voice_transcribe.zig  # local STT catalog, download, transcription
 │   │   └── telemetry.zig      # stable OTLP trace/span id formatting
+│   │
+│   ├── mobile/                # companion pairing, presence, Web Push, external MCP bearer tokens
+│   │   ├── pairing.zig
+│   │   ├── presence.zig
+│   │   ├── push.zig / webpush.zig
+│   │   └── mcp_tokens.zig
 │   │
 │   ├── daemon/
 │   │   ├── daemon.zig         # listener, client registry, event fan-out, dispatcher;
 │   │   │                      #   owns the live Session structs; NORMATIVE thread inventory
-│   │   ├── store.zig          # SQLite: blocks, sessions, blobs, telemetry; the ONLY sqlite user
+│   │   ├── handover.zig       # graceful restart handover (socket, lock, shells, client move)
+│   │   ├── store.zig          # SQLite: blocks, sessions, blobs, attention, telemetry
 │   │   ├── loop.zig           # NATIVE agent turn: assemble→stream→tools→repeat; steer queue
 │   │   ├── guest/             # guest turns behind a compiler-enforced wall
 │   │   │   ├── claude_code_turn.zig  # `claude -p` stream-json host
 │   │   │   ├── codex_turn.zig        # `codex app-server` JSON-RPC host
-│   │   │   └── shared.zig            # delegate error detail, watcher, stderr drain
+│   │   │   ├── muse_turn.zig         # `muse serve` MSP JSON-RPC host
+│   │   │   ├── agy_turn.zig / agy_watch.zig  # `agy acp` ACP JSON-RPC host + watcher
+│   │   │   ├── keeper.zig / kept.zig # `marlin _keep` journaled guest turns across handovers
+│   │   │   ├── activity.zig / file_watch.zig / tail.zig / shared.zig
 │   │   ├── context.zig        # assembly + L0 caps + L1 prune + L2 compaction + rehydrate
-│   │   ├── approval.zig       # approval policy + gate (once/session grants: TODO M3.5)
-│   │   ├── permissions.zig    # protected paths, secret redaction, tool environment
-│   │   ├── sandbox.zig        # runtime-verified Seatbelt/Landlock selection + canary
-│   │   ├── landlock.zig       # Linux ruleset planner + `marlin landlock_exec`
+│   │   ├── approval.zig       # approval policy + gate
+│   │   ├── attention.zig      # durable attention log for external MCP clients
+│   │   ├── cost_report.zig    # `marlin diagnostics --cost` scanner across guest logs
+│   │   ├── permissions.zig / project_permissions.zig  # protected paths, redaction, saved write roots
+│   │   ├── sandbox.zig / landlock.zig  # runtime-verified Seatbelt/Landlock + `landlock_exec`
+│   │   ├── shell_host.zig / shell_pty.zig / shell_env.zig  # daemon-owned `!!` shells
+│   │   ├── profile.zig        # `~/.config/marlin/profile.md` per-turn user profile loader
+│   │   ├── recap.zig / git_status.zig / guest_models.zig / voice_host.zig / web_service.zig
 │   │   ├── process_io.zig     # subprocess run/cancel/kill with process-tree sweeps
 │   │   ├── shell_network.zig  # bash destination screening
 │   │   ├── network_policy.zig # DNS blocklists / allow / deny for marlin-owned tools
-│   │   ├── extensions.zig     # exec tools, MCP servers (parallel discovery), hooks, skills
+│   │   ├── extensions.zig / plugins.zig / plugin_mcp.zig / mcp_login.zig
 │   │   ├── otel.zig           # asynchronous OTLP/HTTP outbox drain
 │   │   ├── hooks.zig          # event → script runner
 │   │   ├── skills.zig         # index scan, frontmatter parse, skill tool
@@ -51,36 +69,38 @@ marlin/
 │   │   │   ├── fetch.zig      # bounded std.http GET → readable text
 │   │   │   ├── exec_tool.zig  # config-declared executable tools
 │   │   │   ├── task.zig       # task / task_batch child sessions
+│   │   │   ├── ask_user.zig   # interactive multiple-choice questions
+│   │   │   ├── sessions.zig   # inter-session list/read/message/wait tools
+│   │   │   ├── show_image.zig # inline PNG/JPEG image output
 │   │   │   ├── plan.zig       # plan_update durable execution plans
-│   │   │   └── mcp.zig        # MCP client, stdio transport, tool bridging
+│   │   │   └── mcp.zig / mcp_oauth.zig  # MCP stdio + Streamable HTTP + OAuth client
 │   │   └── provider/
 │   │       ├── provider.zig   # Backend = native(Dialect) | guest(Guest); iface
 │   │       ├── registry.zig   # model string → backend, base URL, credential env
-│   │       ├── openai_compat.zig
-│   │       ├── anthropic.zig
-│   │       ├── claude_code.zig # guest adapter: argv, session uuid, stream-json decode
-│   │       ├── codex.zig       # guest adapter: app-server JSON-RPC decode
+│   │       ├── openai_compat.zig / anthropic.zig / dsml.zig
+│   │       ├── claude_code.zig / codex.zig / muse.zig / agy.zig
 │   │       ├── sse.zig        # SSE parser (shared)
 │   │       └── http.zig       # pooled std.http transport, streaming, cancellation
 │   │
 │   ├── client/
 │   │   ├── attach.zig         # socket/ssh transports, autostart handshake, hello
 │   │   ├── pipe.zig           # `marlin _pipe`: stdio↔daemon.sock bridge (remote far end)
-│   │   ├── tui.zig            # App + SessionView, event loop, daemon protocol, draw, tabs
+│   │   ├── tui.zig / draw.zig / session_view.zig  # TUI state, event loop, chrome, rendering
 │   │   ├── commands.zig       # / and ! command table, completion, command handlers
 │   │   ├── keys.zig           # key/mouse dispatch, vim operators (VimState), copy-mode keys
 │   │   ├── setup.zig          # /setup provider onboarding wizard (SetupState)
 │   │   ├── search.zig         # Ctrl+R history search, /search transcripts, hit jump
 │   │   ├── render.zig         # terminal lines, palette, syntax, wrapping
 │   │   ├── markdown.zig       # inline/block Markdown, tables, panels, callouts
-│   │   ├── layout.zig         # transcript view, caches, tool folding, diffs, plan table
+│   │   ├── layout.zig         # transcript view, caches, LineView, tool folding, diffs, plan table
 │   │   ├── editor.zig         # composer editing + vim ops
+│   │   ├── shell_tab.zig / shell_term.zig / shell_state.zig / shell_images.zig / shell_intent.zig
+│   │   ├── screenshot.zig / raster.zig / raster_coretext.zig / transcript_images.zig
 │   │   ├── top.zig            # `marlin top` live hierarchy view
-│   │   ├── media.zig          # image paste/path attachments
-│   │   ├── voice.zig          # (core/) push-to-talk dictation catalog, download, STT
+│   │   ├── media.zig / mic.zig / discover.zig / effects.zig
 │   │   ├── self_build.zig / remote_rebuild.zig  # `!rb` source rebuilds
-│   │   ├── cc_approve.zig     # Claude Code permission bridge (MCP stdio)
-│   │   ├── web.zig            # `marlin web`: localhost HTTP/SSE bridge, tailnet-fronted
+│   │   ├── cc_approve.zig     # guest permission/question/tool MCP bridge (stdio)
+│   │   ├── web.zig / web_shell.zig / mcp_server.zig / webui.html  # web companion + `/mcp`
 │   │   └── headless.zig       # `marlin run` and the scripting subcommands
 │   │
 │   └── testing/
@@ -88,7 +108,7 @@ marlin/
 │       ├── fake_provider_main.zig  # scripted OpenAI-compat server for e2e
 │       ├── fixture_tests.zig  # recorded SSE replay at several chunk sizes
 │       ├── reboot_convergence.sh   # reboot vs kill-9 restore identical state
-│       ├── scenarios/         # 23 e2e scenario files
+│       ├── scenarios/         # 61 e2e scenario files
 │       └── fixtures/          # recorded SSE streams, local_testing model
 └── docs/
     ├── ARCHITECTURE.md
@@ -192,9 +212,11 @@ dispatcher-owned creation, cancellation cascade, round budgets, ordered
 structured results, an eight-child concurrency ceiling, and session-picker
 visibility. Multi-model review councils (docs/REVIEW.md) shipped as
 specialized read-only task fan-out (`/council`, `/review`, durable
-`[[council]]`). The remote door is decided and shipped (docs/M6_PLAN.md
-M6c): ssh for terminals, the tailnet for the phone PWA, no marlin-owned
-TCP listener or bearer tokens. Remaining M6 hardening is measurement and
+`[[council]]`, available from both native and bridged guest sessions). The
+remote door is decided and shipped (docs/M6_PLAN.md M6c, docs/MOBILE.md): ssh
+for terminals, reverse-proxy + one-time pairing for the phone PWA (including
+interactive shells), and scoped bearer tokens for Marlin's `/mcp` server; no
+marlin-owned TLS or public listener. Remaining M6 hardening is measurement and
 shape, per the dated software reviews.
 
 ## Later — workspace recovery & isolation (formerly M4.5)

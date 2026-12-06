@@ -1,9 +1,10 @@
 # Multi-model review ("councils")
 
-Status: design; protocol and UX settled. Targets post-M4 (needs daemon, TUI,
-detached child sessions).
-Depends on the L3 subagent machinery (ARCHITECTURE.md §context, `task` tool) —
-a review is a specialization of it, not new architecture.
+Status: named councils (`/council`, `/review`) are shipped for both native
+sessions and bridged guest sessions (`claudecode/`, `codex/`, `agy/`) using
+read-only `task` / `task_batch` child fan-out (see [MILESTONES.md](MILESTONES.md)
+and [ARCHITECTURE.md](ARCHITECTURE.md)). The sections below capture the fuller
+structured brief/finding/triage/rebuttal design reference.
 
 ## 0. The workflow this replaces
 

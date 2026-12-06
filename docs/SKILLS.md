@@ -69,20 +69,23 @@ Use `/plugin list`, `/plugin marketplace update miradorlabs`, and
 `/plugin uninstall mirador@miradorlabs` to manage installations. Uninstall a
 marketplace's plugins before `/plugin marketplace remove miradorlabs`. The same
 commands work from the terminal as `marlin plugin ...`. GitHub `owner/repo`,
-HTTPS/SSH Git URLs, and local Git repositories are accepted; private repositories
-use your existing Git credentials. For local paths containing spaces, use the
-terminal command with a quoted argument.
+HTTPS/SSH Git URLs, and local Git repositories are accepted; private GitHub
+repositories clone through `gh` when available or fall back to your existing
+Git credentials. For local paths containing spaces, use the terminal command
+with a quoted argument.
 
 Type `/` or a prefix such as `/mirador:` to see installed skills and their
 descriptions. Use arrow keys to select and Tab to complete, then add arguments
 and press Enter. Completion refreshes after plugin changes and `/cwd` changes.
 
-This first version supports plugins with `.claude-plugin/plugin.json` and the
-standard `skills/` directory, sourced by a relative path inside the marketplace
-repository. Hooks, MCP/LSP servers, agents, legacy commands, custom component
-paths, and external plugin sources are rejected explicitly. Skill instructions
-still use the current harness's tools and permissions; importing a plugin does
-not implement Claude-specific execution features.
+Plugins are supported with `.claude-plugin/plugin.json`, a standard `skills/`
+directory, and local (stdio) or Streamable HTTP MCP servers (`.mcp.json` or
+`mcpServers` in `plugin.json`), sourced by a relative path inside the
+marketplace repository. Hooks, LSP servers, agents, legacy commands, custom
+component paths, SSE/WebSocket/bundled MCP servers, and external plugin sources
+are rejected explicitly. Skill instructions still use the current harness's
+tools and permissions; importing a plugin does not implement Claude-specific
+execution features.
 
 Installations are Marlin-specific and take effect on the next native turn or
 explicit skill invocation, without `/mcp reload`. Installed skills use
@@ -93,9 +96,15 @@ Snapshots are stored under the Marlin config directory's `plugins/` folder and
 are retained after update/uninstall so those paths remain usable; automatic
 cache cleanup is not yet implemented.
 
-## Project instructions
+## Project instructions and user profile
 
 Native agents automatically read project instructions before the first turn
 and again on each subsequent turn, including after `/cwd` changes. Marlin uses
 the first nonempty readable file in the session cwd in this order:
 `MARLIN.md`, `AGENTS.md`, `AGENT.md`.
+
+Standing user preferences in `~/.config/marlin/profile.md` (or
+`$XDG_CONFIG_HOME/marlin/profile.md`) are read fresh on every turn and injected
+into both native sessions and guest sessions. `## project: <names>` sections
+apply only when a path component of the session's directory matches one of the
+listed names.

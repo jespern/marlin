@@ -5,10 +5,10 @@
 **Keep your coding agents running after you close the terminal.**
 
 Marlin is a daemon that owns your agent sessions, and a fast terminal UI that
-attaches to them. Run Claude Code and Codex on the subscriptions you already
-pay for, or Marlin's own agent on any model with an API key, side by side in
-tabs. Close the laptop and the work continues. Come back from another
-terminal, over SSH, or from your phone.
+attaches to them. Run Claude Code, Codex, Muse Code, and Antigravity on the
+logins you already have, or Marlin's own agent on any model with an API key,
+side by side in tabs. Close the laptop and the work continues. Come back from
+another terminal, over SSH, or from your phone.
 
 One static binary, written in Zig. No Node, no Python, no terminal scraping.
 
@@ -37,55 +37,64 @@ marlin
 
 The first screen asks where inference should run:
 
-- **Claude Code or Codex.** Marlin hosts the CLI you already have installed
-  and uses its login, so the work runs on your subscription. If the CLI is
-  not logged in, Marlin tells you the exact command.
+- **Claude Code, Codex, Muse Code, or Antigravity.** Marlin hosts the CLI you
+  already have installed and uses its login, so the work runs on your existing
+  account. If the CLI is not logged in, Marlin tells you the exact command.
 - **Marlin's native agent.** Enter a key for OpenRouter, Anthropic, Vercel AI
   Gateway, LiteLLM, or any OpenAI-compatible endpoint.
 
 You can mix them: every session picks its own agent and model with `/model`.
 
-## If you use Claude Code or Codex today
+## If you use Claude Code, Codex, Muse Code, or Antigravity today
 
 Marlin runs the official binaries. They keep their own tools, context, and
 permissions. What Marlin adds is everything around them:
 
-- **Work that outlives the terminal.** The daemon owns the turn. Closing the
-  window, a dropped SSH connection, or a daemon restart does not lose it.
-  `/pause` and `/resume` survive reboots.
-- **Every agent in one place.** Sessions are tabs. `Ctrl+S` shows all of
-  them with their live work underneath: subagents, running commands, and
-  background jobs, each with inspectable output.
+- **Work that outlives the terminal and restarts.** The daemon owns the turn.
+  Closing the window or a dropped SSH connection does not lose it, `/pause` and
+  `/resume` survive reboots, and `/reboot` / `!rb` hand open sockets, live
+  shells, and running Claude Code, Codex, and Antigravity turns straight across
+  to the new daemon.
+- **Every agent in one place.** Sessions are tabs (`/group` keeps a project's
+  tabs side by side; `/move` reorders them). `Ctrl+S` shows all of them with
+  their live work underneath: subagents, running commands, and background jobs,
+  each with inspectable output.
 - **Steer while it works.** Type while the agent is running; your message is
   queued, shows on every device, can carry images, and can be taken back
-  (Up in the terminal, × on the web) until the agent reads it.
+  (Up in the terminal, × on the web) until the agent reads it. Agents can also
+  render images inline in the transcript (`show_image`, click or tap for full
+  size).
 - **Reach it from anywhere.** `marlin --remote <host>` attaches over SSH,
   and `marlin discover` finds the Marlins on your LAN. The web companion
-  lets you watch sessions and answer approvals from a paired phone behind
-  your own HTTPS proxy ([setup](docs/MOBILE.md)).
+  lets you watch sessions, drive live shells, and answer approvals from a
+  paired phone behind your own HTTPS proxy ([setup](docs/MOBILE.md)).
 - **Agents that talk to each other.** Any session's agent, whatever its model,
   can list the other sessions, read one, message it, and wait for its answer.
+  Marlin also serves MCP at `POST /mcp` for external assistants
+  ([setup](docs/CONFIGURATION.md#marlin-as-an-mcp-server)).
 - **A real shell in every session.** `!!` turns a session into a login shell
-  on the daemon's host. It survives detaching and restarts, and `Ctrl+D`
-  hands the session back with the shell's output in the transcript;
-  `!! <command>` runs just that command and hands it back when it ends.
-  `!c` then copies what the shell printed.
+  on the daemon's host. It survives detaching and restarts, works interactively
+  on paired phones too, and `Ctrl+D` hands the session back with the shell's
+  output in the transcript; `!! <command>` runs just that command and hands it
+  back when it ends. `!c` then copies what the shell printed.
 - **Long runs you can leave alone.** `/runtime 12h` sets how long a guest
-  may run, `/compact` compacts its context, and a gauge shows how full that
+  may run (in the TUI or web companion), `/compact` (or clicking the status
+  bar's `ctx %`) compacts its context, and a gauge shows how full that
   context is.
 - **Nothing is thrown away.** Messages, tool calls, and full tool output are
   structured records in SQLite. `/search` covers every session, including
-  archived ones, and compaction never deletes history.
-- **Scriptable.** `marlin run`, `marlin ls`, `marlin inspect --json`, and
-  `marlin top` work from ordinary shell scripts.
+  archived ones, `marlin diagnostics --cost` compares guest spend, and
+  compaction never deletes history.
+- **Scriptable.** `marlin run`, `marlin ls`, `marlin inspect --json`,
+  `marlin watch`, and `marlin top` work from ordinary shell scripts.
 
 ## Native agent or guest
 
-| | Guest (Claude Code, Codex) | Native |
+| | Guest (Claude Code, Codex, Muse Code, Antigravity) | Native |
 |---|---|---|
-| Inference | the vendor's binary, on your subscription | any model by API key |
+| Inference | the vendor's binary, on your login | any model by API key |
 | Tools and context | the vendor's | Marlin's tools, MCP servers, skills, and plugins |
-| Permissions | the vendor's, with approvals bridged into Marlin | Marlin's approvals and shell sandbox |
+| Permissions | the vendor's, with approvals bridged into Marlin | Marlin's approvals, saved project write roots, and shell sandbox |
 | Context management | the vendor's, with `/compact` and a gauge | output caps, pruning, and compaction |
 | Delegation | the vendor's subagents, plus Marlin child tasks and review councils via MCP | durable child tasks and multi-model review councils |
 
@@ -127,6 +136,7 @@ Inside the TUI:
 | `Ctrl+S`, `/top` | live work tree and session switcher |
 | `/search <query>` | search every transcript |
 | `/cwd <path>` | change the session's directory |
+| `/group`, `/move <n>` | group tabs by project, or reorder the current tab |
 | `!!` | turn the session into a shell; `Ctrl+D` hands it back |
 | `!! <command>` | run one command in that shell; its output joins the transcript |
 | `!<command>` | run one command in the session's workspace |
@@ -156,18 +166,18 @@ Editing is modal, with Vim navigation in the transcript and the composer.
 ```
                     ┌──────────────────────────────────────┐
                     │            marlind (daemon)          │
-   ssh/mosh/tailnet │  ┌─────────┐ ┌─────────┐ ┌─────────┐ │
+    ssh/mosh/LAN    │  ┌─────────┐ ┌─────────┐ ┌─────────┐ │
   ┌──────────┐      │  │session 1│ │session 2│ │session N│ │
   │marlin TUI├──────┼─▶│agent    │ │agent    │ │shell    │ │
   └──────────┘ unix │  │loop     │ │loop     │ │         │ │
   ┌──────────┐ sock │  └────┬────┘ └────┬────┘ └────┬────┘ │
   │marlin web├──────┤       ▼           ▼           ▼      │
   │ (phone,  │      │  ┌──────────────────────────────┐    │
-  │  tail-   │      │  │  SQLite: blocks, sessions,   │    │
-  │  net)    │      │  │  indexed logs, full outputs  │    │
+  │  /mcp)   │      │  │  SQLite: blocks, sessions,   │    │
+  │          │      │  │  indexed logs, full outputs  │    │
   └──────────┘      │  └──────────────────────────────┘    │
-                    │  native loop  ·  guests: claude · codex │
-                    └──────────────────┬──────────────────────┘
+                    │ native · claude · codex · muse · agy │
+                    └──────────────────┬───────────────────┘
                                        ▼
                     OpenRouter / Anthropic / configured providers
                          (guest sessions: their binary)
@@ -190,9 +200,9 @@ from a terminal.
    scripts for events, executables as custom tools. The Zig core stays
    small and stable; churn lives in scripts.
 5. **Two native wire dialects, not N.** OpenAI-compatible covers most
-   models; Anthropic Messages is the one extra wire. Claude Code and Codex
-   are guests, not dialects: their official binaries own inference,
-   context, and tools.
+   models; Anthropic Messages is the one extra wire. Claude Code, Codex,
+   Muse Code, and Antigravity are guests, not dialects: their official
+   binaries own inference, context, and tools.
 6. **Borrow the terminal emulator.** Agent sessions are structured data
    Marlin renders itself. Shell sessions are emulated by libghostty-vt;
    Marlin does not hand-roll a VT.

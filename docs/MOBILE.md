@@ -218,11 +218,13 @@ replays session history with the existing sequence deduplication.
 `/reboot` in the composer restarts Marlin on its machine; `/reboot --build`
 first rebuilds it from its source checkout (a phone has no build of its own).
 It is the terminal's graceful handover: native turns pause and resume on the
-new daemon, Claude Code and Codex turns and shells keep running, and this page is moved across like every
-terminal. Its event stream carries a token, the page reconnects with it after
-a moment (the web server is restarted too, so there is a gap of well under a
-second), and the old daemon exits once the page has arrived. A failed build or
-start says why in the status strip and leaves Marlin as it was.
+new daemon, Claude Code, Codex, and Antigravity turns and shells keep running,
+and this page is moved across like every terminal. Its event stream carries a
+token, the page reconnects with it after a moment (the web server is restarted
+too, so there is a gap of well under a second), and the old daemon exits once
+the page has arrived. A failed build or start says why in the status strip and
+leaves Marlin as it was. The composer also supports `/runtime` for adjusting a
+guest session's runtime limit from the phone.
 
 ## Verification
 
