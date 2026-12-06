@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#000000">
+<meta name="theme-color" content="#09111c">
 <title>no carrier · marlin</title>
 <meta name="robots" content="noindex">
 <!-- GitHub Pages serves this for every missing path, so links are absolute. -->
@@ -24,10 +24,11 @@
   }
   :root{
     --type:"Love Letter Typewriter",var(--mono);
-    --ink:#d9d4ca; --dim:#8b857a; --blood:#c4141f; --ember:#e8a54b;
+    --ink:#d9d4ca; --dim:#8b857a; --accent:#4d88d6; --accent-bg:#1e477a; --ember:#e8a54b;
     --mono:ui-monospace,"SF Mono",Menlo,Consolas,"DejaVu Sans Mono","Liberation Mono",monospace;
   }
-  html{ background:#000; }
+  html{ background:#09111c; }
+  ::selection{ background:var(--accent-bg); color:#fff; }
   /* No body background: it would paint over the negative-z street layer. */
   html,body{ margin:0; height:100%; }
   body{
@@ -39,7 +40,7 @@
      picture. It covers the window: tall screens see sky to underground
      with the sides cropped; wide screens see the full width, placed so
      the road and the hole under it stay in view. */
-  .street{ position:fixed; inset:0; z-index:-2; background:#07060a; }
+  .street{ position:fixed; inset:0; z-index:-2; background:#09111c; }
   .street img{ width:100%; height:100%; object-fit:cover; object-position:center 45%; display:block; }
   .screen{
     position:fixed; inset:0; z-index:-1; pointer-events:none;
@@ -56,16 +57,16 @@
   main p{ max-width:60ch; margin-inline:auto; }
   main *{ text-shadow:0 1px 2px #000, 0 0 14px rgba(0,0,0,.9), 0 0 28px rgba(0,0,0,.7); }
   .code{ color:#b8b2a6; letter-spacing:.3em; font-size:.8rem; margin:0 auto 1rem; }
-  .code .live{ color:var(--blood); animation:pulse 1.2s steps(1) infinite; }
+  .code .live{ color:var(--accent); animation:pulse 1.2s steps(1) infinite; }
   @keyframes pulse{ 50%{ opacity:0; } }
   h1{
     margin:0; font-weight:400; font-size:clamp(2.2rem, 9vw, 5rem); line-height:1.1;
     letter-spacing:.14em; padding-left:.14em; color:#efe9de; white-space:nowrap;
-    text-shadow:-2px 0 rgba(196,20,31,.75), 2px 0 rgba(127,214,194,.35), 0 0 24px rgba(0,0,0,.9);
+    text-shadow:-2px 0 rgba(77,136,214,.75), 2px 0 rgba(127,214,194,.4), 0 0 24px rgba(0,0,0,.9);
   }
   p{ margin:1.2rem 0 0; }
-  a{ color:var(--ember); text-underline-offset:3px; }
-  a:hover{ color:#fff; }
+  a{ color:var(--ember); text-decoration-color:rgba(232,165,75,.4); text-underline-offset:3px; }
+  a:hover{ color:#fff; text-decoration-color:var(--accent); }
   @media (prefers-reduced-motion:reduce){ .code .live{ animation:none; } }
   h1, .code{ font-family:var(--type); }
 </style>
