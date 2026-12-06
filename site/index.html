@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#000000">
 <title>marlin</title>
-<meta name="description" content="Marlin keeps your coding agents running after you close the terminal: a daemon that owns your agent sessions and a fast terminal UI that attaches to them. Claude Code, Codex and Muse Code on your own subscriptions, or Marlin's native agent on any model. One static binary, written in Zig.">
+<meta name="description" content="Marlin keeps your coding agents running after you close the terminal: a daemon that owns your agent sessions and a fast terminal UI that attaches to them. Claude Code, Codex, Muse Code and Antigravity on your own logins, or Marlin's native agent on any model. One static binary, written in Zig.">
 <link rel="icon" href="assets/marlin-tiny.gif">
 <link rel="preload" href="assets/fonts/love-letter-typewriter.woff2" as="font" type="font/woff2" crossorigin>
 <style>
@@ -213,8 +213,9 @@
     <p class="tagline">Close the terminal. The agents keep working.</p>
     <p class="sub">
       A daemon that owns your agent sessions, and a terminal that attaches to
-      them. Claude Code, Codex and Muse Code on the subscriptions you already
-      pay for, or Marlin's own agent on any model. One static binary, written in Zig.
+      them. Claude Code, Codex, Muse Code and Antigravity on the logins you
+      already have, or Marlin's own agent on any model. One static binary,
+      written in Zig.
     </p>
     <div class="install">
       <div class="cmd">
@@ -254,16 +255,17 @@
     <div class="body">
       <h2>Every agent, in one place.</h2>
       <ul class="list">
-        <li><b>Guests on their own logins</b>Claude Code, Codex and Muse Code run as themselves, on your subscriptions, beside Marlin's native agent. Their approvals and questions come to you in one place.</li>
-        <li><b>Sessions are tabs</b><code>Ctrl+S</code> shows every session with its live work underneath: subagents, running commands, background jobs, each with output you can open.</li>
-        <li><b>A shell in every session</b><code>!!</code> turns a session into a login shell the daemon keeps alive. <code>Ctrl+D</code> hands it back, and what the shell printed stays in the transcript.</li>
-        <li><b>Steer it while it works</b>Type while the agent runs. Your message waits for its next step, with images if you like.</li>
-        <li><b>Pause, and resume</b><code>/pause</code> suspends a session and its children. The pause survives a reboot; <code>/resume</code> picks the work back up.</li>
-        <li><b>Reach it from anywhere</b><code>marlin --remote host</code> over SSH, <code>marlin discover</code> on your network, and a paired phone behind your own HTTPS proxy.</li>
-        <li><b>Nothing is thrown away</b>Messages, tool calls and full tool output are kept as structured records. <code>/search</code> reads every session, archived ones too. Compaction never deletes history.</li>
+        <li><b>Guests on their own logins</b>Claude Code, Codex, Muse Code and Antigravity run as themselves, beside Marlin's native agent. Approvals, questions, context gauges, <code>/compact</code>, <code>/runtime</code> and <code>/review</code> councils all meet you in one place.</li>
+        <li><b>Sessions are tabs</b><code>Ctrl+S</code> shows every session with its live work underneath: subagents, running commands, background jobs, each with output you can open. <code>/group</code> keeps a project's tabs together; <code>/move</code> reorders them.</li>
+        <li><b>A shell in every session</b><code>!!</code> turns a session into a login shell the daemon keeps alive, and <code>!! &lt;command&gt;</code> runs just one command. <code>Ctrl+D</code> hands it back with what it printed in the transcript, and paired phones can drive live shells too.</li>
+        <li><b>Agents that talk to each other</b>Any session's agent — native or guest — can list other sessions, read a transcript, send a message and wait for a reply. Marlin also serves MCP at <code>POST /mcp</code> for assistants outside it.</li>
+        <li><b>Steer it while it works</b>Type while the agent runs. Queued messages show on every device, can carry images, and can be taken back until read. Agents can also show images inline in the transcript.</li>
+        <li><b>Pause, resume, and handover</b><code>/pause</code> suspends a session and its children across restarts; <code>/resume</code> picks the work back up. <code>/reboot</code> and <code>!rb</code> hand open sockets, live shells, and running Claude Code, Codex and Antigravity turns straight across to the new daemon.</li>
+        <li><b>Reach it from anywhere</b><code>marlin --remote host</code> over SSH, <code>marlin discover</code> on your network, and a paired phone behind your own HTTPS proxy — with live shells, inline images and local voice dictation.</li>
+        <li><b>Nothing is thrown away</b>Messages, tool calls and full tool output are kept as structured records in SQLite. <code>/search</code> reads every session, archived ones too; <code>marlin diagnostics --cost</code> compares what guests cost. Compaction never deletes history.</li>
         <li><b>Scriptable</b><code>marlin run</code>, <code>ls</code>, <code>inspect --json</code>, <code>watch</code> and <code>top</code> answer ordinary shell scripts. No screen scraping.</li>
-        <li><b>The native agent</b>Any model by API key: OpenRouter, Anthropic, any OpenAI-compatible endpoint. MCP servers, skills and plugins; durable plans; child tasks and multi-model review councils.</li>
-        <li><b>Permissions that hold</b>Approvals, secrets redacted before they are stored, and a kernel sandbox for the shell on macOS and Linux.</li>
+        <li><b>The native agent</b>Any model by API key: OpenRouter, Anthropic, Vercel AI Gateway, LiteLLM, or any OpenAI-compatible endpoint. Local and remote OAuth MCP servers, skills and plugins; durable plans; child tasks and multi-model review councils.</li>
+        <li><b>Permissions that hold</b>Approvals, saved per-project write directories (<code>/permissions allow</code>), secrets redacted before they are stored, and a kernel sandbox for the shell on macOS and Linux.</li>
       </ul>
     </div>
   </section>
@@ -386,8 +388,8 @@ $ marlin inspect 63df --json</pre>
       <ul class="list">
         <li><b>Cancellation</b>The shell and Claude Code guests stop gracefully, whole process tree; MCP and extension servers are still killed outright.</li>
         <li><b>Remote MCP</b>Streamable HTTP with OAuth sign-in is new. Servers that only speak the older SSE transport may not connect.</li>
-        <li><b>The web companion</b>It listens on loopback without a token, so it can do anything the daemon can. Phones reach it through your own HTTPS proxy and must pair. Turn it off on machines you share.</li>
-        <li><b>Shells</b>Daemon-owned shells are recent. Expect edges.</li>
+        <li><b>The web companion</b>It listens on loopback without a token, so it can do anything the daemon can (shells require a paired device). Phones reach it through your own HTTPS proxy and must pair; external MCP clients use scoped bearer tokens. Turn it off on machines you share.</li>
+        <li><b>Shells and kept turns</b>Daemon-owned shells (on desktop and phone) and kept guest turns across handovers are actively burning in. Expect edges.</li>
         <li><b>No undo for the workspace</b>Snapshots and isolated worktrees are a later track. Use git.</li>
       </ul>
     </div>
