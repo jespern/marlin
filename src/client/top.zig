@@ -5,6 +5,7 @@ const Io = std.Io;
 const vaxis = @import("vaxis");
 
 const proto = @import("../core/proto.zig");
+const effort = @import("../core/effort.zig");
 const session_handle = @import("../core/session_handle.zig");
 const attach = @import("attach.zig");
 const render = @import("render.zig");
@@ -328,13 +329,17 @@ fn activityIcon(kind: proto.GuestActivityKind) []const u8 {
 }
 
 /// MODEL column for an activity row: the subagent's model when the guest
-/// reported one, otherwise what kind of work the row is.
-pub fn activityModelLabel(item: proto.GuestActivity) []const u8 {
-    return if (item.model.len > 0) modelName(item.model) else activityKindLabel(item.kind);
+/// reported one (with hyphenated effort formatted as `model/effort`),
+/// otherwise what kind of work the row is.
+pub fn activityModelLabel(arena: std.mem.Allocator, item: proto.GuestActivity) ![]const u8 {
+    return if (item.model.len > 0) try effort.formatModelLabel(arena, item.model) else activityKindLabel(item.kind);
 }
 
 fn activityModelSuffix(arena: std.mem.Allocator, item: proto.GuestActivity) ![]const u8 {
-    return if (item.model.len > 0) std.fmt.allocPrint(arena, " · model {s}", .{item.model}) else "";
+    return if (item.model.len > 0)
+        std.fmt.allocPrint(arena, " · model {s}", .{try effort.formatModelLabel(arena, item.model)})
+    else
+        "";
 }
 
 fn activityKindLabel(kind: proto.GuestActivityKind) []const u8 {
@@ -555,7 +560,7 @@ fn activitySegments(
     if (columns.model > 0) {
         out[n] = .{ .text = "  ", .style = base };
         n += 1;
-        out[n] = .{ .text = try padded(arena, truncateRight(activityModelLabel(row.item), columns.model), columns.model, false), .style = base };
+        out[n] = .{ .text = try padded(arena, truncateRight(try activityModelLabel(arena, row.item), columns.model), columns.model, false), .style = base };
         n += 1;
     }
     if (columns.cwd > 0) {

@@ -4,6 +4,7 @@ const std = @import("std");
 const Io = std.Io;
 const vaxis = @import("vaxis");
 const proto = @import("../core/proto.zig");
+const effort = @import("../core/effort.zig");
 const block = @import("../core/block.zig");
 const agent_message = @import("../core/agent_message.zig");
 const session_handle = @import("../core/session_handle.zig");
@@ -2214,7 +2215,7 @@ fn appendGuestActivityChildren(
             .text2 = activity_text,
             .style2 = if (item.kind == .agent) Palette.status_model else Palette.collapse_hint,
             .text3 = if (item.model.len > 0)
-                try std.fmt.allocPrint(arena, " · {s} · {s}", .{ item.model, try secondsAlloc(arena, elapsed_s) })
+                try std.fmt.allocPrint(arena, " · {s} · {s}", .{ try effort.formatModelLabel(arena, item.model), try secondsAlloc(arena, elapsed_s) })
             else
                 try std.fmt.allocPrint(arena, " · {s}", .{try secondsAlloc(arena, elapsed_s)}),
             .style3 = Palette.collapse_hint,

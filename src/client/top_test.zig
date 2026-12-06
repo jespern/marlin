@@ -196,8 +196,12 @@ test "standalone top owns global activity snapshots and clears them" {
 }
 
 test "activity rows show a subagent's model, falling back to the work kind" {
-    try std.testing.expectEqualStrings("claude-haiku-5-5", top.activityModelLabel(.{ .id = "a", .kind = .agent, .name = "Agent", .model = "claude-haiku-5-5" }));
-    try std.testing.expectEqualStrings("gpt-5.5", top.activityModelLabel(.{ .id = "a", .kind = .agent, .name = "Agent", .model = "openai/gpt-5.5" }));
-    try std.testing.expectEqualStrings("agent", top.activityModelLabel(.{ .id = "a", .kind = .agent, .name = "Agent" }));
-    try std.testing.expectEqualStrings("process", top.activityModelLabel(.{ .id = "p", .kind = .process, .name = "Bash" }));
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try std.testing.expectEqualStrings("claude-haiku-5-5", try top.activityModelLabel(arena, .{ .id = "a", .kind = .agent, .name = "Agent", .model = "claude-haiku-5-5" }));
+    try std.testing.expectEqualStrings("gpt-5.5", try top.activityModelLabel(arena, .{ .id = "a", .kind = .agent, .name = "Agent", .model = "openai/gpt-5.5" }));
+    try std.testing.expectEqualStrings("gemini-4-neon/high", try top.activityModelLabel(arena, .{ .id = "a", .kind = .agent, .name = "Agent", .model = "gemini-4-neon-high" }));
+    try std.testing.expectEqualStrings("agent", try top.activityModelLabel(arena, .{ .id = "a", .kind = .agent, .name = "Agent" }));
+    try std.testing.expectEqualStrings("process", try top.activityModelLabel(arena, .{ .id = "p", .kind = .process, .name = "Bash" }));
 }

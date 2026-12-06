@@ -947,7 +947,7 @@ test "guest activity renders a nested agent and process tree" {
     var stream = StreamLayoutCache{};
     defer stream.reset(gpa);
     const activity = [_]proto.GuestActivity{
-        .{ .id = "agent-1", .kind = .agent, .name = "Scout", .detail = "inspect tests" },
+        .{ .id = "agent-1", .kind = .agent, .name = "Scout", .detail = "inspect tests", .model = "gemini-4-neon-high" },
         .{ .id = "bash-1", .parent_id = "agent-1", .kind = .process, .name = "Bash", .detail = "zig build test" },
     };
     var transcript = Transcript{
@@ -980,7 +980,7 @@ test "guest activity renders a nested agent and process tree" {
     var process_line: ?usize = null;
     for (lines.items, 0..) |line, i| {
         const rendered = try lineText(arena, line);
-        if (std.mem.indexOf(u8, rendered, "◇ Scout · inspect tests") != null) agent_line = i;
+        if (std.mem.indexOf(u8, rendered, "◇ Scout · inspect tests · gemini-4-neon/high") != null) agent_line = i;
         if (std.mem.indexOf(u8, rendered, "   └─ Bash · zig build test") != null) process_line = i;
     }
     try std.testing.expect(agent_line != null);
