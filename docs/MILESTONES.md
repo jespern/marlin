@@ -39,7 +39,7 @@ marlin/
 │   │   ├── catalog.zig        # OpenRouter + guest model catalog fetch/parsing
 │   │   ├── agent_tools.zig    # inter-session tools, external attention/approve/answer, bridged tasks
 │   │   ├── handover.zig       # graceful restart handover (socket, lock, shells, client move)
-│   │   ├── store.zig          # SQLite: blocks, sessions, blobs, attention, telemetry
+│   │   ├── store.zig          # SQLite: blocks, sessions, blobs, attention, telemetry, idle auto-GC
 │   │   ├── loop.zig           # NATIVE agent turn: assemble→stream→tools→repeat; steer queue
 │   │   ├── guest/             # guest turns behind a compiler-enforced wall
 │   │   │   ├── claude_code_turn.zig  # `claude -p` stream-json host
@@ -103,7 +103,7 @@ marlin/
 │   │   ├── media.zig / mic.zig / discover.zig / effects.zig
 │   │   ├── self_build.zig / remote_rebuild.zig  # `!rb` source rebuilds
 │   │   ├── cc_approve.zig     # guest permission/question/tool MCP bridge (stdio)
-│   │   ├── web.zig / web_shell.zig / mcp_server.zig / webui.html  # web companion + `/mcp`
+│   │   ├── web.zig / web_shell.zig / mcp_server.zig / webui.html / webui/  # web companion + `/mcp` + `webui/test/`
 │   │   └── headless.zig       # `marlin run` and the scripting subcommands
 │   │
 │   └── testing/

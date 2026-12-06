@@ -32,17 +32,20 @@ Current progress:
   never verified a backend keeps legacy ask behavior. Scope is deliberately
   shell-only: direct write/edit tools bypass the kernel sandbox, so they
   keep asking until symlink-safe direct-tool enforcement lands.
-- **Landed in the working tree:** auto-inside for direct workspace writes.
-  write_file/edit skip the prompt only when the symlink-safe check proves
-  the REAL target stays inside the REAL workspace (deepest existing
-  ancestor realpath; nonexistent trailing components cannot be symlinks).
-  Outside-workspace or unprovable targets keep the legacy prompt. Gated on
-  the same per-session sandbox regime as shell auto-inside.
+- **Landed in the working tree:** auto-inside for direct workspace writes and
+  symlink-safe protected-path checks. `write_file`/`edit`, `ccAutoAllow`, and
+  saved project write roots (`project_permissions.allowsPath` / `allowsEdit`)
+  skip prompts only when symlink-safe checks prove the REAL target stays inside
+  the allowed root AND is not a protected credential path (deepest existing
+  ancestor realpath; nonexistent trailing components cannot be symlinks; fails
+  closed on resolution errors). Outside-workspace or unprovable targets keep
+  the legacy prompt. Gated on the same per-session sandbox regime as shell
+  auto-inside.
 - **Next:** rich once/session escalation grants (the `/allow` escape
   hatch). Typed protected-read refusals for direct read tools have landed
   (files.zig / search.zig refuse as tool-result data).
 
-Guest sessions (ARCHITECTURE.md, Native vs guest) use their vendor's own
+Guest sessions (ARCHITECTURE.md, Guest-first control plane) use their vendor's own
 sandbox. Marlin passes the policy through supported vendor settings and parks
 requests for additional authority on its approval bar; it does not interpret
 shell text as proof of what a command can write.

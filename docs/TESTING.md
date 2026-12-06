@@ -17,6 +17,7 @@ CI. Use `zig build fmt` during implementation to format all Zig source and
 |---|---|---|---|---|
 | 0. Format | `zig build fmt-check` | Zig source matches the canonical formatter | none | every commit |
 | 1. Unit | `zig build test` | each module's logic, in a sibling `<name>_test.zig` | none | every save |
+| 1b. Web UI | `zig build web-test` | modular web UI protocol, markdown/XSS, shell formatting, SGR, storage, and DOM integration (`src/client/webui/test/*.test.js` via `node --test`, zero npm deps) | none | web UI changes / pre-release |
 | 2. Fixture | `zig build test` (same step) | real recorded provider streams still parse | none | every save |
 | 3. e2e | `zig build e2e` | the REAL binary against a scripted fake provider | localhost only | every commit |
 | 4. Smoke | `zig build smoke` | live provider behavior hasn't drifted | real OpenRouter (~1¢) | nightly / manual |

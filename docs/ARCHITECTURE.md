@@ -833,7 +833,7 @@ Two stream disciplines worth locking in now:
 ## 4. Agent loop
 
 This section is the **native** turn. Guest sessions do not run it; they
-delegate to the official `claude` binary (Native vs guest, §1) and only
+delegate to the official `claude` binary (Guest-first control plane, §1) and only
 persist the resulting blocks.
 
 Per running native turn, in its own thread:
@@ -910,7 +910,7 @@ loop:
 
 Native sessions: one internal chat representation (blocks → messages),
 **two wire dialects**. Guest sessions are not a third dialect — they are
-the Native vs guest rule in §1.
+the Guest-first control plane contract in §1.
 
 ```
 provider/
@@ -1741,7 +1741,7 @@ lifecycle.
   with `/` or `!` verbatim (`!cmd` and `! cmd` are both shell escapes). `Esc` enters Vim normal mode; `Ctrl+C`
   interrupts the active turn. Native-only harness verbs (`/compact`,
   `/sandbox`, session `/network`) must refuse on a guest session rather
-  than no-op or fail internally (Native vs guest, §1). `/effort` is
+  than no-op or fail internally (Guest-first control plane, §1). `/effort` is
   forwarded as `claude -p --effort`. `/model` may cross the wall; the next
   turn runs the new regime.
 - Tool blocks render collapsed by default (name + one-line summary + status),

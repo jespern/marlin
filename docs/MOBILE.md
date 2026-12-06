@@ -34,18 +34,23 @@ finish). The old `tailscale = true` switch is gone and ignored if present.
 
 ## Trust model
 
-- **Loopback is trusted**, as before: a loopback peer asking for `localhost`
-  or `127.0.0.1` needs no login. A proxy on the same machine forwarding a
-  phone's request does not count: that request names a public host.
-- **Everything else must be paired.** Unpaired devices get only the app shell,
-  `/connection`, and `/pair`; every API, event stream, and push route answers
-  `403 unpaired`.
+- **Direct loopback is trusted**, as before: a loopback peer asking for
+  `localhost` or `127.0.0.1` with **no** reverse-proxy forwarding headers
+  (`X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `Forwarded`)
+  needs no login. A proxy on the same machine forwarding a phone's request
+  never qualifies — even if misconfigured to rewrite `Host: localhost`.
+- **Everything else must be paired.** Unpaired devices get only the app shell
+  (`/` and the static `/webui/*` ES modules/CSS), `/connection`, and `/pair`;
+  every API, event stream, and push route answers `403 unpaired`.
 - **Pairing** trades a 6-digit code for a long-lived cookie. Codes come from
   the daemon, last five minutes, work once, and are burned after five wrong
   guesses. Each device gets a random 256-bit token; only its SHA-256 is
   stored, in `$XDG_STATE_HOME/marlin/web/pairing.json` (default
-  `~/.local/state`, mode 0600). The cookie is `HttpOnly`, `SameSite=Lax`,
-  lasts 400 days (Chrome's cap), and renews whenever the app opens.
+  `~/.local/state`, mode 0600), serialized across processes by an exclusive
+  `pairing.lock` file (`mcp_tokens.json` uses `mcp_tokens.lock` the same way).
+  The cookie is `HttpOnly`, `SameSite=Lax`, lasts 400 days (Chrome's cap), and
+  renews whenever the app opens. `X-Forwarded-Proto: https` sets `Secure` only
+  when sent from loopback or the configured `[web] proxy`.
 - Host and Origin checks still reject DNS-rebinding and cross-site requests.
 - `/mcp` is Marlin's MCP server for assistants outside it. It takes a bearer
   token instead of a device cookie, from anywhere, loopback included
@@ -65,7 +70,9 @@ finish). The old `tailscale = true` switch is gone and ignored if present.
    from inside it: iOS can keep its cookies apart from Safari's.
 
 `/web` lists paired devices as `#n name date`. `/web unpair <n>` forgets one:
-its next request is refused, and its open event streams close immediately.
+its next request is refused, and both its open `/events` SSE streams and any
+live `/shell` WebSocket close immediately (returning the phone to the pairing
+screen).
 
 A new address means a new web app origin: after moving hosts, add the app to
 the Home Screen again and re-enable notifications.
