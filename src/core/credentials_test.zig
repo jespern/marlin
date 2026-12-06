@@ -91,7 +91,14 @@ test "/otel persistence: OTEL keys store, survive a reload, and remove cleanly" 
     // Config dir is 0700 and credentials file is 0600 (written atomically).
     const cred_path = try credentials.credentialsPath(arena, &env);
     const cred_z = try arena.dupeSentinel(u8, cred_path, 0);
-    var st: std.c.Stat = undefined;
-    try std.testing.expectEqual(@as(c_int, 0), std.c.fstatat(std.c.AT.FDCWD, cred_z, &st, std.c.AT.SYMLINK_NOFOLLOW));
-    try std.testing.expectEqual(@as(u32, 0o600), @as(u32, @intCast(st.mode)) & 0o777);
+    const mode: u32 = if (@import("builtin").os.tag == .linux) blk: {
+        var stx: std.os.linux.Statx = undefined;
+        try std.testing.expectEqual(@as(c_int, 0), std.c.statx(std.c.AT.FDCWD, cred_z, std.c.AT.SYMLINK_NOFOLLOW, .{ .MODE = true }, &stx));
+        break :blk stx.mode;
+    } else blk: {
+        var st: std.c.Stat = undefined;
+        try std.testing.expectEqual(@as(c_int, 0), std.c.fstatat(std.c.AT.FDCWD, cred_z, &st, std.c.AT.SYMLINK_NOFOLLOW));
+        break :blk @intCast(st.mode);
+    };
+    try std.testing.expectEqual(@as(u32, 0o600), mode & 0o777);
 }
