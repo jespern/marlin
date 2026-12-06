@@ -38,6 +38,7 @@ primitives, never scrape terminals or duplicate a vendor harness's internals).
   after an install + reboot (`!rb` in the TUI).
 - `zig build test` — unit + fixture tests. Always use this, never bare
   `zig test <file>` (module graph and deps won't resolve).
+- `zig build web-test` — web UI unit and DOM integration tests (`src/client/webui/test/*.test.js` via Node's built-in `node:test`, zero npm deps).
 - `zig build e2e` — end-to-end scenarios: real binary against the fake
   provider (`src/testing/scenarios/*.json`).
 - `zig build converge` — reboot vs kill-9 state convergence.

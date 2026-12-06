@@ -46,6 +46,29 @@ const attach = @import("attach.zig");
 const media = @import("media.zig");
 
 const html = @embedFile("webui.html");
+const StaticAsset = struct {
+    path: []const u8,
+    content_type: []const u8,
+    body: []const u8,
+};
+const webui_assets = [_]StaticAsset{
+    .{ .path = "/webui/styles.css", .content_type = "text/css; charset=utf-8", .body = @embedFile("webui/styles.css") },
+    .{ .path = "/webui/app.js", .content_type = "text/javascript; charset=utf-8", .body = @embedFile("webui/app.js") },
+    .{ .path = "/webui/protocol.js", .content_type = "text/javascript; charset=utf-8", .body = @embedFile("webui/protocol.js") },
+    .{ .path = "/webui/markdown.js", .content_type = "text/javascript; charset=utf-8", .body = @embedFile("webui/markdown.js") },
+    .{ .path = "/webui/shell_format.js", .content_type = "text/javascript; charset=utf-8", .body = @embedFile("webui/shell_format.js") },
+    .{ .path = "/webui/sgr.js", .content_type = "text/javascript; charset=utf-8", .body = @embedFile("webui/sgr.js") },
+    .{ .path = "/webui/storage.js", .content_type = "text/javascript; charset=utf-8", .body = @embedFile("webui/storage.js") },
+    .{ .path = "/webui/transcript.js", .content_type = "text/javascript; charset=utf-8", .body = @embedFile("webui/transcript.js") },
+    .{ .path = "/webui/shell_view.js", .content_type = "text/javascript; charset=utf-8", .body = @embedFile("webui/shell_view.js") },
+};
+
+pub fn findWebuiAsset(path: []const u8) ?StaticAsset {
+    for (webui_assets) |asset| {
+        if (std.mem.eql(u8, asset.path, path)) return asset;
+    }
+    return null;
+}
 const mobile_push = @import("../mobile/push.zig");
 const pairing = @import("../mobile/pairing.zig");
 const voice_transcribe = @import("../core/voice_transcribe.zig");
@@ -438,6 +461,12 @@ fn handleRequest(ctx: *ConnCtx, req: *std.http.Server.Request) !void {
     } else if (std.mem.eql(u8, path, "/") or std.mem.eql(u8, path, "/index.html")) {
         try reply(req, &access, html, .{ .extra_headers = &.{
             .{ .name = "content-type", .value = "text/html; charset=utf-8" },
+            .{ .name = "cache-control", .value = "no-cache" },
+        } });
+    } else if (findWebuiAsset(path)) |asset| {
+        try reply(req, &access, asset.body, .{ .extra_headers = &.{
+            .{ .name = "content-type", .value = asset.content_type },
+            .{ .name = "cache-control", .value = "no-cache" },
         } });
     } else if (std.mem.eql(u8, target, "/manifest.webmanifest")) {
         try reply(req, &access, manifest, .{ .extra_headers = &.{
@@ -477,6 +506,7 @@ fn handleRequest(ctx: *ConnCtx, req: *std.http.Server.Request) !void {
 pub fn publicRoute(method: std.http.Method, path: []const u8) bool {
     if (method == .POST) return std.mem.eql(u8, path, "/pair");
     if (method != .GET and method != .HEAD) return false;
+    if (findWebuiAsset(path) != null) return true;
     const routes = [_][]const u8{ "/", "/index.html", "/manifest.webmanifest", "/icon-180.png", "/icon-512.jpg", "/sw.js", "/connection" };
     for (routes) |route| {
         if (std.mem.eql(u8, path, route)) return true;

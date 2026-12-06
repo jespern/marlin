@@ -325,6 +325,21 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_exe_tests.step);
     test_step.dependOn(&asset_store_run.step);
 
+    // ---- web UI tests (zero-dependency Node built-in test runner) ----
+    const web_test_cmd = b.addSystemCommand(&.{
+        "node",
+        "--test",
+        "src/client/webui/test/protocol.test.js",
+        "src/client/webui/test/markdown.test.js",
+        "src/client/webui/test/shell_format.test.js",
+        "src/client/webui/test/sgr.test.js",
+        "src/client/webui/test/storage.test.js",
+        "src/client/webui/test/dom_integration.test.js",
+    });
+    web_test_cmd.has_side_effects = true;
+    const web_test_step = b.step("web-test", "Run web UI unit and DOM integration tests");
+    web_test_step.dependOn(&web_test_cmd.step);
+
     // ---- fake provider ----
     const fakeprov = b.addExecutable(.{
         .name = "marlin-fakeprov",

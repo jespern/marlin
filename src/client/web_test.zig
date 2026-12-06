@@ -125,11 +125,27 @@ test "device cookie is read from any position and set long-lived" {
 }
 
 test "unpaired devices reach only the app shell and the pairing route" {
-    for ([_][]const u8{ "/", "/index.html", "/manifest.webmanifest", "/icon-180.png", "/sw.js", "/connection" }) |path| {
+    for ([_][]const u8{
+        "/",
+        "/index.html",
+        "/manifest.webmanifest",
+        "/icon-180.png",
+        "/sw.js",
+        "/connection",
+        "/webui/styles.css",
+        "/webui/app.js",
+        "/webui/protocol.js",
+        "/webui/markdown.js",
+        "/webui/shell_format.js",
+        "/webui/sgr.js",
+        "/webui/storage.js",
+        "/webui/transcript.js",
+        "/webui/shell_view.js",
+    }) |path| {
         try std.testing.expect(web.publicRoute(.GET, path));
     }
     try std.testing.expect(web.publicRoute(.POST, "/pair"));
-    for ([_][]const u8{ "/events", "/history", "/push/info", "/blob" }) |path| {
+    for ([_][]const u8{ "/events", "/history", "/push/info", "/blob", "/webui/unknown.js", "/webui/../web.zig" }) |path| {
         try std.testing.expect(!web.publicRoute(.GET, path));
     }
     try std.testing.expect(!web.publicRoute(.POST, "/send"));
