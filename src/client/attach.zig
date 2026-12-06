@@ -88,6 +88,10 @@ pub const Conn = struct {
     daemon_exe_len: usize = 0,
     hostname_buf: [256]u8 = undefined,
     hostname_len: usize = 0,
+    /// Local daemon authentication token read from `<daemon.sock>.token`, or
+    /// per-session bridge token from `MARLIN_BRIDGE_TOKEN`. Zeroed on deinit.
+    auth_token: ?[]u8 = null,
+    bridge_token: ?[]u8 = null,
 
     pub fn hostname(self: *const Conn) []const u8 {
         return self.hostname_buf[0..self.hostname_len];
@@ -107,6 +111,14 @@ pub const Conn = struct {
                 c.stdout.close(self.io);
                 if (!c.killed) c.process.kill(self.io);
             },
+        }
+        if (self.auth_token) |t| {
+            @memset(t, 0);
+            self.gpa.free(t);
+        }
+        if (self.bridge_token) |t| {
+            @memset(t, 0);
+            self.gpa.free(t);
         }
         self.gpa.free(self.rbuf);
         self.gpa.free(self.wbuf);
@@ -210,6 +222,17 @@ pub fn tryConnect(gpa: std.mem.Allocator, io: Io, environ: *const std.process.En
     errdefer gpa.free(rbuf);
     const wbuf = try gpa.alloc(u8, 256 * 1024);
     errdefer gpa.free(wbuf);
+    const env_bridge = environ.get("MARLIN_BRIDGE_TOKEN");
+    const bridge_tok: ?[]u8 = if (env_bridge) |t| (if (t.len > 0) try gpa.dupe(u8, t) else null) else null;
+    errdefer if (bridge_tok) |t| {
+        @memset(t, 0);
+        gpa.free(t);
+    };
+    const auth_tok: ?[]u8 = if (bridge_tok == null) readAuthToken(gpa, io, environ) else null;
+    errdefer if (auth_tok) |t| {
+        @memset(t, 0);
+        gpa.free(t);
+    };
     conn.* = .{
         .gpa = gpa,
         .io = io,
@@ -222,6 +245,8 @@ pub fn tryConnect(gpa: std.mem.Allocator, io: Io, environ: *const std.process.En
         .writer = undefined,
         .rbuf = rbuf,
         .wbuf = wbuf,
+        .auth_token = auth_tok,
+        .bridge_token = bridge_tok,
     };
     conn.reader = &conn.transport.socket.reader.interface;
     conn.writer = &conn.transport.socket.writer.interface;
@@ -377,7 +402,7 @@ pub fn readAuthToken(gpa: std.mem.Allocator, io: Io, environ: *const std.process
 }
 
 pub fn handshake(conn: *Conn, timeout_ms: u32, cancel: ?*const ConnectCancel) !void {
-    return handshakeWithTokens(conn, timeout_ms, cancel, null, null);
+    return handshakeWithTokens(conn, timeout_ms, cancel, conn.auth_token, conn.bridge_token);
 }
 
 pub fn handshakeWithTokens(
@@ -493,11 +518,7 @@ fn connectWithMode(
         if (connectCancelled(cancel)) return error.ConnectCanceled;
         const conn = try tryConnect(gpa, io, environ);
         if (conn) |candidate| {
-            const env_bridge = environ.get("MARLIN_BRIDGE_TOKEN");
-            const bridge_tok: ?[]const u8 = if (env_bridge) |t| (if (t.len > 0) t else null) else null;
-            const auth_tok: ?[]u8 = if (bridge_tok == null) readAuthToken(gpa, io, environ) else null;
-            defer if (auth_tok) |t| gpa.free(t);
-            handshakeWithTokens(candidate, handshake_timeout_ms, cancel, auth_tok, bridge_tok) catch |err| {
+            handshake(candidate, handshake_timeout_ms, cancel) catch |err| {
                 candidate.deinit();
                 if (err == error.ConnectCanceled or !isTransientHandshakeError(err)) return err;
                 io.sleep(.fromMilliseconds(50), .awake) catch {};

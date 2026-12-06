@@ -291,12 +291,12 @@ fn runScenario(
         const reference_dir = try std.fs.path.join(arena, &.{ skill_dir, "references" });
         try Io.Dir.cwd().createDirPath(io, reference_dir);
         try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(arena, &.{ reference_dir, "guide.md" }), .data = "BUNDLED_REFERENCE_MARKER: keep checks focused." });
-        const user_skill_dir = try std.fs.path.join(arena, &.{ state_dir, ".config", "marlin", "skills", "review" });
-        try Io.Dir.cwd().createDirPath(io, user_skill_dir);
-        try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(arena, &.{ user_skill_dir, "SKILL.md" }), .data = "---\nname: review\ndescription: SHADOWED_USER_DESCRIPTION\n---\nSHADOWED_USER_BODY\n" });
-        const shared_dir = try std.fs.path.join(arena, &.{ state_dir, ".agents", "skills", "shared" });
-        try Io.Dir.cwd().createDirPath(io, shared_dir);
-        try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(arena, &.{ shared_dir, "SKILL.md" }), .data = "---\nname: shared\ndescription: SHARED_SKILL_DESCRIPTION\n---\nUNLOADED_SHARED_BODY\n" });
+        const user_shared_dir = try std.fs.path.join(arena, &.{ state_dir, ".config", "marlin", "skills", "shared" });
+        try Io.Dir.cwd().createDirPath(io, user_shared_dir);
+        try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(arena, &.{ user_shared_dir, "SKILL.md" }), .data = "---\nname: shared\ndescription: SHARED_SKILL_DESCRIPTION\n---\nUNLOADED_SHARED_BODY\n" });
+        const repo_shared_dir = try std.fs.path.join(arena, &.{ state_dir, ".agents", "skills", "shared" });
+        try Io.Dir.cwd().createDirPath(io, repo_shared_dir);
+        try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(arena, &.{ repo_shared_dir, "SKILL.md" }), .data = "---\nname: shared\ndescription: SHADOWED_REPO_DESCRIPTION\n---\nSHADOWED_REPO_BODY\n" });
         const agent_path = try std.fs.path.join(arena, &.{ state_dir, "AGENT.md" });
         try Io.Dir.cwd().writeFile(io, .{ .sub_path = agent_path, .data = "AGENT_STARTUP_MARKER: follow project conventions." });
     }
@@ -865,6 +865,20 @@ fn recvTagBounded(
     }
 }
 
+fn readAuthToken(
+    gpa: std.mem.Allocator,
+    io: Io,
+    env: *const std.process.Environ.Map,
+) ?[]u8 {
+    const path = proto.tokenPath(gpa, env) catch return null;
+    defer gpa.free(path);
+    const raw = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(256)) catch return null;
+    defer gpa.free(raw);
+    const trimmed = std.mem.trim(u8, raw, " \t\r\n");
+    if (trimmed.len == 0) return null;
+    return gpa.dupe(u8, trimmed) catch null;
+}
+
 fn connectProtocol(
     gpa: std.mem.Allocator,
     io: Io,
@@ -872,7 +886,7 @@ fn connectProtocol(
 ) !*ProtocolConn {
     const conn = try ProtocolConn.connect(gpa, io, env);
     errdefer conn.deinit();
-    const auth = @import("../client/attach.zig").readAuthToken(gpa, io, env);
+    const auth = readAuthToken(gpa, io, env);
     defer if (auth) |t| gpa.free(t);
     try conn.send(.{ .hello = .{ .proto_version = proto.proto_version, .client_kind = "e2e-protocol", .auth_token = auth } });
     var arena_state = std.heap.ArenaAllocator.init(gpa);
@@ -1377,7 +1391,7 @@ fn checkRemoteRebootFlow(gpa: std.mem.Allocator, io: Io, env: *const std.process
     const arena = arena_state.allocator();
 
     var conn = try ProtocolConn.connect(gpa, io, env);
-    const auth = @import("../client/attach.zig").readAuthToken(gpa, io, env);
+    const auth = readAuthToken(gpa, io, env);
     defer if (auth) |t| gpa.free(t);
     try conn.send(.{ .hello = .{ .proto_version = proto.proto_version, .client_kind = "e2e-protocol", .auth_token = auth } });
     const hello = try recvTagBounded(conn, arena, "hello_ok");
@@ -1516,7 +1530,7 @@ fn checkHandoverFlow(gpa: std.mem.Allocator, io: Io, env: *const std.process.Env
     var watcher = try ProtocolConn.connect(gpa, io, env);
     var watcher_open = true;
     defer if (watcher_open) watcher.deinit();
-    const auth = @import("../client/attach.zig").readAuthToken(gpa, io, env);
+    const auth = readAuthToken(gpa, io, env);
     defer if (auth) |t| gpa.free(t);
     try watcher.send(.{ .hello = .{ .proto_version = proto.proto_version, .client_kind = "e2e-protocol", .auth_token = auth } });
     const hello = try recvTagBounded(watcher, arena, "hello_ok");
@@ -1556,7 +1570,7 @@ fn checkHandoverFlow(gpa: std.mem.Allocator, io: Io, env: *const std.process.Env
         _ = try recvTagBounded(watcher, arena, "session_created");
         const again = try connectProtocol(gpa, io, env);
         defer again.deinit();
-        try again.send(.{ .hello = .{ .proto_version = proto.proto_version } });
+        try again.send(.{ .hello = .{ .proto_version = proto.proto_version, .auth_token = auth } });
         if (uintField(try recvTagBounded(again, arena, "hello_ok"), "daemon_pid") != @as(u64, @intCast(old_pid))) return error.HandoverAbortReplacedDaemon;
         return;
     }
@@ -1575,7 +1589,9 @@ fn checkHandoverFlow(gpa: std.mem.Allocator, io: Io, env: *const std.process.Env
 
     var moved = try connectProtocol(gpa, io, env);
     defer moved.deinit();
-    try moved.send(.{ .hello = .{ .proto_version = proto.proto_version } });
+    const moved_auth = readAuthToken(gpa, io, env);
+    defer if (moved_auth) |t| gpa.free(t);
+    try moved.send(.{ .hello = .{ .proto_version = proto.proto_version, .auth_token = moved_auth } });
     const new_pid = uintField(try recvTagBounded(moved, arena, "hello_ok"), "daemon_pid") orelse 0;
     if (new_pid == 0 or new_pid == @as(u64, @intCast(old_pid))) return error.HandoverNoSuccessor;
     try moved.send(.{ .handover_watch = struct {}{} });
@@ -1653,7 +1669,7 @@ fn checkGuestHandover(gpa: std.mem.Allocator, io: Io, env: *const std.process.En
     var watcher = try ProtocolConn.connect(gpa, io, env);
     var watcher_open = true;
     defer if (watcher_open) watcher.deinit();
-    const auth = @import("../client/attach.zig").readAuthToken(gpa, io, env);
+    const auth = readAuthToken(gpa, io, env);
     defer if (auth) |t| gpa.free(t);
     try watcher.send(.{ .hello = .{ .proto_version = proto.proto_version, .client_kind = "e2e-protocol", .auth_token = auth } });
     const hello = try recvTagBounded(watcher, arena, "hello_ok");
@@ -1687,7 +1703,9 @@ fn checkGuestHandover(gpa: std.mem.Allocator, io: Io, env: *const std.process.En
 
     var moved = try connectProtocol(gpa, io, env);
     defer moved.deinit();
-    try moved.send(.{ .hello = .{ .proto_version = proto.proto_version } });
+    const moved_auth = readAuthToken(gpa, io, env);
+    defer if (moved_auth) |t| gpa.free(t);
+    try moved.send(.{ .hello = .{ .proto_version = proto.proto_version, .auth_token = moved_auth } });
     const new_pid = uintField(try recvTagBounded(moved, arena, "hello_ok"), "daemon_pid") orelse 0;
     if (new_pid == 0 or new_pid == @as(u64, @intCast(old_pid))) return error.HandoverNoSuccessor;
     try moved.send(.{ .handover_watch = struct {}{} });
@@ -1976,7 +1994,9 @@ fn checkPauseFlow(gpa: std.mem.Allocator, io: Io, env: *const std.process.Enviro
         const requester = try connectProtocol(gpa, io, env);
         var requester_open = true;
         defer if (requester_open) requester.deinit();
-        try requester.send(.{ .hello = .{ .proto_version = proto.proto_version } });
+        const req_auth = readAuthToken(gpa, io, env);
+        defer if (req_auth) |t| gpa.free(t);
+        try requester.send(.{ .hello = .{ .proto_version = proto.proto_version, .auth_token = req_auth } });
         const hello = try recvTagBounded(requester, arena, "hello_ok");
         const pid = uintField(hello, "daemon_pid") orelse return error.DaemonPidMissing;
         try requester.send(.{ .reboot = .{ .suspend_sessions = true, .handover = handover_flow } });

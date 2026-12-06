@@ -10,8 +10,8 @@
       ],
       "expect_not_contains": [
         "SKILL_BODY_MARKER",
-        "SHADOWED_USER_DESCRIPTION",
-        "SHADOWED_USER_BODY",
+        "SHADOWED_REPO_DESCRIPTION",
+        "SHADOWED_REPO_BODY",
         "UNLOADED_SHARED_BODY",
         "BUNDLED_REFERENCE_MARKER"
       ],
@@ -30,7 +30,7 @@
       ],
       "expect_not_contains": [
         "BUNDLED_REFERENCE_MARKER",
-        "SHADOWED_USER_BODY"
+        "SHADOWED_REPO_BODY"
       ],
       "sse": [
         "{\"choices\": [{\"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"read_reference\", \"function\": {\"name\": \"read_file\", \"arguments\": \"{\\\"path\\\": \\\".marlin/skills/review/references/guide.md\\\"}\"}}]}}]}",
