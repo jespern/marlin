@@ -10,16 +10,16 @@
             .hash = "vaxis-0.6.0-BWNV_G8gDgCNWI48cFKWal2NROjTRQXumw3ssMDeD6jt",
         },
         .regex = .{
-            .url = "https://github.com/zig-utils/zig-regex/archive/refs/tags/v0.5.0.tar.gz",
-            .hash = "zig_regex-0.5.0-omky0dw1JgBjwcWg0HZiuEa0TNxkaAjhPIwC5u7_rH25",
+            .url = "https://github.com/zig-utils/zig-regex/archive/refs/tags/v0.5.2.tar.gz",
+            .hash = "zig_regex-0.5.2-omky0dCcJgDzo9aqhQ4PqnI-0lyhzmNRqvN9uaVAyDVF",
         },
         .translate_c = .{
             .url = "git+https://codeberg.org/ziglang/translate-c?ref=zig-0.17.x#cfac21f3199b2b02ce3fd7db652aa456421fe4ab",
             .hash = "translate_c-2.0.2-Q_BUWvBNBwDnyehSiuAJmdFcMYHYGA-Jc3KiYdrV2Dqx",
         },
         .ghostty = .{
-            .url = "https://github.com/ghostty-org/ghostty/archive/74241405fe457d6a569a110cffe9d75a1c9a53b7.tar.gz",
-            .hash = "ghostty-1.4.1-dev-5UdBC1pgpwWNR1FxR8Pwum6yv6m4J4xx6B7BfTcFEYDy",
+            .url = "https://github.com/ghostty-org/ghostty/archive/9564c9eda70cfff47542c78a53f4cfaeff635c49.tar.gz",
+            .hash = "ghostty-1.4.1-dev-5UdBC-WprAUsUTiPXcTTEdLGjrfSlhr65tJgrgASVnsL",
         },
         .z2d = .{
             .url = "https://deps.files.ghostty.org/z2d-8787d71bac42d9aab00428ccb37a4fd453418761.tar.gz",
