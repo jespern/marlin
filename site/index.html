@@ -111,22 +111,73 @@
   .hero .kicker, .hero .tagline, .hero .sub, .hero .release-line, .install p{
     text-shadow:0 1px 2px #000, 0 0 14px rgba(0,0,0,.9), 0 0 28px rgba(0,0,0,.7);
   }
+  .menu{
+    position:fixed; top:1.15rem; right:1.15rem; z-index:20;
+  }
+  .menu summary{
+    list-style:none; cursor:pointer;
+    width:2.35rem; height:2.35rem;
+    display:grid; place-items:center;
+    background:var(--glass); border:1px solid var(--edge); color:var(--ink);
+    backdrop-filter:blur(6px);
+    transition:background .12s, border-color .12s, color .12s;
+  }
+  .menu summary::-webkit-details-marker{ display:none; }
+  .menu summary:hover, .menu summary:focus-visible, .menu[open] summary{
+    background:var(--accent-bg); border-color:var(--accent); color:#fff;
+  }
+  .menu .burger{
+    width:16px; height:12px; position:relative; display:block;
+  }
+  .menu .burger i{
+    position:absolute; left:0; right:0; height:1.5px; background:currentColor;
+    transition:transform .14s, opacity .12s, top .14s;
+  }
+  .menu .burger i:nth-child(1){ top:0; }
+  .menu .burger i:nth-child(2){ top:5px; }
+  .menu .burger i:nth-child(3){ top:10px; }
+  .menu[open] .burger i:nth-child(1){ top:5px; transform:rotate(45deg); }
+  .menu[open] .burger i:nth-child(2){ opacity:0; }
+  .menu[open] .burger i:nth-child(3){ top:5px; transform:rotate(-45deg); }
+  .menu-panel{
+    position:absolute; top:calc(100% + .45rem); right:0; min-width:13.5rem;
+    background:rgba(6,12,21,.95); border:1px solid var(--edge);
+    box-shadow:0 0 0 1px #04080f, 0 20px 50px rgba(0,0,0,.75);
+    backdrop-filter:blur(8px);
+  }
+  .menu-panel .bar{
+    padding:.26rem .7rem; font-size:.7rem; letter-spacing:.2em;
+  }
+  .menu-panel nav{ display:flex; flex-direction:column; padding:.35rem 0; }
+  .menu-panel a{
+    display:flex; align-items:center; gap:.55rem;
+    padding:.48rem .9rem; color:var(--ink); text-decoration:none;
+    font-size:.78rem; letter-spacing:.16em; text-transform:uppercase;
+  }
+  .menu-panel a:hover{ background:rgba(30,71,122,.45); color:#fff; }
+  .menu-panel a.src{
+    margin-top:.25rem; padding-top:.6rem;
+    border-top:1px dashed rgba(217,212,202,.16);
+    text-transform:none; letter-spacing:.04em; color:var(--ember);
+  }
+  .menu-panel a.src:hover{ color:#fff; }
+  .menu-panel a.src .ico{ margin:0; width:1.05em; height:1.05em; color:currentColor; }
   .install p{ color:var(--ink); }
   .hero{
-    min-height:100svh; display:flex; flex-direction:column; justify-content:center;
-    padding:12vh 0 8vh; text-align:center; position:relative;
+    display:flex; flex-direction:column; justify-content:flex-start;
+    padding:7.5vh 0 8vh; text-align:center; position:relative;
   }
   /* a pool of shadow behind the hero, so the linework doesn't fight the type */
   .hero::before{
     content:""; position:absolute; z-index:-1; pointer-events:none;
-    inset:8vh -12vw 4vh;
+    inset:2vh -12vw 2vh;
     background:radial-gradient(ellipse closest-side, rgba(2,3,6,.72), rgba(2,3,6,.45) 55%, transparent);
   }
   .kicker{ color:var(--dim); font-size:.8rem; letter-spacing:.3em; text-transform:uppercase; margin:0 0 1.5rem; }
   .kicker .live{ color:var(--signal); animation:pulse 2.4s ease-in-out infinite; }
   @keyframes pulse{ 50%{ opacity:.25; } }
   h1{
-    margin:0; font-weight:400; font-size:clamp(3.2rem, 14vw, 8rem); line-height:1;
+    margin:0; font-weight:400; font-size:clamp(2.25rem, 9.8vw, 5.6rem); line-height:1;
     letter-spacing:.18em; padding-left:.18em; /* letter-spacing trails; keep it centred */
     color:#efe9de;
     text-shadow:-2px 0 rgba(77,136,214,.75), 2px 0 rgba(127,214,194,.4), 0 0 24px rgba(77,136,214,.22);
@@ -140,11 +191,25 @@
   }
   .tagline{ font-size:clamp(1.05rem, 3.4vw, 1.4rem); margin:1.6rem 0 .6rem; color:#f2ece2; }
   .sub{ color:#b8b2a6; margin:0 auto 1.6rem; max-width:60ch; }
+  .hero-meta{
+    display:flex; flex-wrap:wrap; justify-content:center; align-items:center;
+    gap:.6rem 1.25rem; margin:0 auto calc(1.2rem + 10px);
+  }
   .release-line{
     font-size:.78rem; letter-spacing:.16em; text-transform:uppercase;
-    color:var(--dim); margin:0 auto 1rem;
+    color:var(--dim); margin:0;
   }
   .release-line a{ text-transform:none; letter-spacing:.08em; }
+  .gh-btn{
+    display:inline-flex; align-items:center; gap:.5rem;
+    padding:.3rem .78rem; background:var(--glass); border:1px solid var(--edge);
+    color:var(--ink); text-decoration:none; font-size:.82rem; letter-spacing:.04em;
+    transition:background .12s, border-color .12s, color .12s;
+  }
+  .gh-btn .ico{ margin:0; width:1.08em; height:1.08em; color:currentColor; filter:none; flex:none; }
+  .gh-btn:hover, .gh-btn:focus-visible{
+    background:var(--accent-bg); border-color:var(--accent); color:#fff;
+  }
 
   .install{ text-align:left; margin:0 auto; width:min(100%, 62ch); }
   .tabs{ display:flex; }
@@ -301,6 +366,7 @@
   <symbol id="ico-codex" viewBox="0 0 24 24"><path fill-rule="evenodd" clip-rule="evenodd" d="M8.086.457a6.105 6.105 0 013.046-.415c1.333.153 2.521.72 3.564 1.7a.117.117 0 00.107.029c1.408-.346 2.762-.224 4.061.366l.063.03.154.076c1.357.703 2.33 1.77 2.918 3.198.278.679.418 1.388.421 2.126a5.655 5.655 0 01-.18 1.631.167.167 0 00.04.155 5.982 5.982 0 011.578 2.891c.385 1.901-.01 3.615-1.183 5.14l-.182.22a6.063 6.063 0 01-2.934 1.851.162.162 0 00-.108.102c-.255.736-.511 1.364-.987 1.992-1.199 1.582-2.962 2.462-4.948 2.451-1.583-.008-2.986-.587-4.21-1.736a.145.145 0 00-.14-.032c-.518.167-1.04.191-1.604.185a5.924 5.924 0 01-2.595-.622 6.058 6.058 0 01-2.146-1.781c-.203-.269-.404-.522-.551-.821a7.74 7.74 0 01-.495-1.283 6.11 6.11 0 01-.017-3.064.166.166 0 00.008-.074.115.115 0 00-.037-.064 5.958 5.958 0 01-1.38-2.202 5.196 5.196 0 01-.333-1.589 6.915 6.915 0 01.188-2.132c.45-1.484 1.309-2.648 2.577-3.493.282-.188.55-.334.802-.438.286-.12.573-.22.861-.304a.129.129 0 00.087-.087A6.016 6.016 0 015.635 2.31C6.315 1.464 7.132.846 8.086.457zm-.804 7.85a.848.848 0 00-1.473.842l1.694 2.965-1.688 2.848a.849.849 0 001.46.864l1.94-3.272a.849.849 0 00.007-.854l-1.94-3.393zm5.446 6.24a.849.849 0 000 1.695h4.848a.849.849 0 000-1.696h-4.848z"/></symbol>
   <symbol id="ico-muse" viewBox="0 0 24 24"><path d="M5.91 3.869C6.777 3.869 7.396 4.546 7.396 5.607 7.396 6.669 7.225 7.626 6.941 9.659 6.738 11.084 6.389 13.258 6.243 14.162 6.523 13.628 7.178 12.378 7.294 12.144 8.666 9.375 10.096 6.901 10.508 6.246 11.054 5.372 11.535 5.021 12.278 5.021 12.664 5.022 13.124 5.217 13.352 5.477 13.66 5.829 13.725 6.398 13.714 7.019 13.698 7.97 13.574 9.486 13.405 11.177 13.33 11.929 13.185 13.466 13.087 14.496 13.965 12.925 15.591 10.035 16.246 9.025 16.817 8.146 17.392 7.579 18.164 7.579 18.83 7.579 19.651 8.05 19.603 9.302 19.531 11.149 19.264 15.174 19.143 16.979 19.96 15.79 21.033 14.029 21.436 13.367 21.842 12.698 22.26 12.157 22.894 12.139 23.544 12.12 23.979 12.562 23.999 13.244 24.019 13.927 23.612 14.694 23.072 15.565 22.486 16.511 21.831 17.523 21.033 18.468 20.236 19.413 19.502 20.131 18.384 20.131 17.382 20.131 16.677 19.465 16.628 18.246 16.602 17.607 16.723 16.234 16.814 15.16 16.92 13.917 17.048 12.717 17.137 11.923 16.256 13.535 14.402 16.912 13.568 18.23 12.752 19.52 12.355 19.974 11.493 19.975 10.631 19.975 10.253 19.354 10.241 18.42 10.227 17.407 10.988 11.324 11.246 9.297 10.828 10.191 9.801 12.385 9.157 13.69 8.534 14.953 7.489 17.135 6.73 18.393 6.184 19.298 5.57 19.975 4.66 19.975 3.75 19.975 3.236 19.363 3.236 18.379 3.236 17.395 3.521 15.756 3.827 13.723 3.98 12.739 4.155 11.667 4.352 10.53 4.496 9.708 4.746 8.26 4.9 7.371 4.2 8.461 2.941 10.423 2.558 11.014 2.131 11.671 1.749 12.15 1.115 12.15 0.416 12.15 0 11.605 0 10.971 0 10.337 0.322 9.848 0.846 8.988 1.518 7.883 2.726 6.377 3.388 5.586 4.168 4.654 4.947 3.869 5.91 3.869Z"/></symbol>
   <symbol id="ico-antigravity" viewBox="0 0 24 24"><path fill="url(#ag-grad)" fill-rule="evenodd" d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z"/></symbol>
+  <symbol id="ico-github" viewBox="0 0 24 24"><path fill-rule="evenodd" clip-rule="evenodd" d="M12 1C5.923 1 1 5.923 1 12c0 4.867 3.149 8.979 7.521 10.436.55.096.756-.233.756-.522 0-.262-.013-1.128-.013-2.049-2.764.509-3.479-.674-3.699-1.292-.124-.317-.66-1.293-1.127-1.554-.385-.207-.936-.715-.014-.729.866-.014 1.485.797 1.691 1.128.99 1.663 2.571 1.196 3.204.907.096-.715.385-1.196.701-1.471-2.448-.275-5.005-1.224-5.005-5.432 0-1.196.426-2.186 1.128-2.956-.111-.275-.496-1.402.11-2.915 0 0 .921-.288 3.024 1.128a10.193 10.193 0 0 1 2.75-.371c.936 0 1.871.123 2.75.371 2.104-1.43 3.025-1.128 3.025-1.128.605 1.513.221 2.64.111 2.915.701.77 1.127 1.747 1.127 2.956 0 4.222-2.571 5.157-5.019 5.432.399.344.743 1.004.743 2.035 0 1.471-.014 2.654-.014 3.025 0 .289.206.632.756.522C19.851 20.979 23 16.854 23 12c0-6.077-4.922-11-11-11Z"/></symbol>
 </svg>
 <div class="wired" aria-hidden="true"><div class="descent" id="descent">
   <img src="assets/room-1-1376.webp" srcset="assets/room-1-1376.webp 1376w, assets/room-1-2752.webp 2752w" sizes="max(100vw, 139vh)" width="2752" height="1536" alt="" decoding="async" fetchpriority="high">
@@ -308,6 +374,20 @@
   <img src="assets/room-3-1376.webp" srcset="assets/room-3-1376.webp 1376w, assets/room-3-2752.webp 2752w" sizes="max(100vw, 139vh)" width="2752" height="1536" alt="" decoding="async">
 </div></div>
 <div class="screen" aria-hidden="true"></div>
+
+<details class="menu" id="sitemenu">
+  <summary aria-label="Navigation menu"><span class="burger" aria-hidden="true"><i></i><i></i><i></i></span></summary>
+  <div class="menu-panel">
+    <div class="bar"><span>nav</span><span class="ctl" aria-hidden="true">_□×</span></div>
+    <nav aria-label="Primary">
+      <a href="docs/">docs</a>
+      <a href="architecture/">architecture</a>
+      <a href="#footprint">performance</a>
+      <a href="https://github.com/jespern/marlin/releases">releases</a>
+      <a class="src" href="https://github.com/jespern/marlin"><svg class="ico" aria-hidden="true"><use href="#ico-github"/></svg>jespern/marlin</a>
+    </nav>
+  </div>
+</details>
 
 <div class="page">
 
@@ -324,7 +404,10 @@
       already have, or Marlin's own agent on any model. One static binary,
       written in Zig.
     </p>
-    <p class="release-line">Latest release &nbsp;·&nbsp; <a href="https://github.com/jespern/marlin/releases/tag/v0.2.2">v0.2.2</a></p>
+    <div class="hero-meta">
+      <a class="gh-btn" href="https://github.com/jespern/marlin"><svg class="ico" aria-hidden="true"><use href="#ico-github"/></svg>jespern/marlin</a>
+      <p class="release-line">Latest release &nbsp;·&nbsp; <a href="https://github.com/jespern/marlin/releases/tag/v0.2.2">v0.2.2</a></p>
+    </div>
     <div class="install">
       <div class="tabs" role="tablist" aria-label="Install method">
         <button type="button" role="tab" aria-selected="true" data-tab="curl">curl</button>
@@ -614,7 +697,7 @@ $ marlin inspect 63df --json</pre>
         current boundaries worth knowing up front:
       </p>
       <ul class="list">
-        <li><b>Single-user by design</b>The web companion trusts direct loopback without a token (reverse-proxy forwarding headers never qualify) and pairs remote phones once over your own HTTPS proxy, with immediate revocation across live streams and shells; external MCP clients use scoped bearer tokens. On shared machines, run <code>/web disable</code>.</li>
+        <li><b>Single-user by design</b>The web companion is off by default; turn it on with <code>/web enable</code>. Once enabled, direct loopback needs no token (reverse-proxy forwarding headers never qualify) and remote phones pair once over your own HTTPS proxy, with immediate revocation across live streams and shells; external MCP clients use scoped bearer tokens.</li>
         <li><b>Remote MCP transport</b>Supports modern Streamable HTTP with OAuth sign-in (<code>/mcp login</code>); older servers that only speak legacy HTTP+SSE may not connect.</li>
         <li><b>Extension cancellation</b>Shells and Claude Code guests wind down gracefully across their process trees; stdio MCP and custom exec tools are currently stopped directly on cancel.</li>
         <li><b>Workspace undo</b>Built-in snapshots and isolated worktrees are planned for a later track — for now, git is your safety net.</li>
@@ -625,9 +708,10 @@ $ marlin inspect 63df --json</pre>
   <footer>
     <nav>
       <a href="https://github.com/jespern/marlin">source</a>
+      <a href="docs/">docs</a>
+      <a href="architecture/">architecture</a>
+      <a href="#footprint">performance</a>
       <a href="https://github.com/jespern/marlin/releases">releases</a>
-      <a href="https://github.com/jespern/marlin/blob/main/docs/ARCHITECTURE.md">architecture</a>
-      <a href="https://github.com/jespern/marlin/blob/main/docs/MOBILE.md">phone</a>
     </nav>
     <p>one hand-written HTML file &nbsp;·&nbsp; <a href="mailto:fish@marlin.wtf">fish@marlin.wtf</a></p>
     <p class="eot">— end of transmission —</p>
@@ -686,6 +770,14 @@ $ marlin inspect 63df --json</pre>
     addEventListener('scroll',queue,{passive:true});
     addEventListener('resize',queue);
     place();
+  })();
+
+  // Close the top-right menu on Escape, outside click, or in-page jump.
+  (function(){
+    var m=document.getElementById('sitemenu'); if(!m) return;
+    document.addEventListener('click',function(e){ if(m.open && !m.contains(e.target)) m.open=false; });
+    document.addEventListener('keydown',function(e){ if(e.key==='Escape' && m.open) m.open=false; });
+    m.querySelectorAll('a[href^="#"]').forEach(function(a){ a.addEventListener('click',function(){ m.open=false; }); });
   })();
 </script>
 </body>

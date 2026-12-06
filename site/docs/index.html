@@ -1,0 +1,702 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#09111c">
+<title>docs · marlin</title>
+<meta name="description" content="Documentation for Marlin: quick start, CLI commands, TUI keys, guest and native agents, live shells, phone companion, MCP, skills, permissions, and configuration.">
+<link rel="icon" href="../assets/marlin-tiny.gif">
+<link rel="preload" href="../assets/fonts/love-letter-typewriter.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+  @font-face{
+    font-family:"Love Letter Typewriter"; font-display:swap;
+    src:url("../assets/fonts/love-letter-typewriter.woff2") format("woff2");
+  }
+  :root{
+    --type:"Love Letter Typewriter",var(--mono);
+    --ink:#d9d4ca; --dim:#8b857a; --faint:#5a554d;
+    --accent:#4d88d6; --accent-bg:#1e477a; --ember:#e8a54b; --signal:#7fd6c2;
+    --glass:rgba(6,12,21,.88); --edge:rgba(195,212,232,.22);
+    --mono:ui-monospace,"SF Mono",Menlo,Consolas,"DejaVu Sans Mono","Liberation Mono",monospace;
+  }
+  html{ box-sizing:border-box; background:#09111c; scroll-behavior:smooth; scroll-padding-top:1.5rem; }
+  *,*::before,*::after{ box-sizing:inherit; }
+  body{
+    margin:0; color:var(--ink); background:transparent;
+    font:14.5px/1.7 var(--mono);
+    -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility;
+  }
+  ::selection{ background:var(--accent-bg); color:#fff; }
+  a{ color:var(--ember); text-decoration:underline; text-decoration-color:rgba(232,165,75,.4); text-underline-offset:3px; }
+  a:hover{ color:#fff; text-decoration-color:var(--accent); }
+  code{ font-family:var(--mono); color:var(--signal); font-size:.92em; }
+  kbd{
+    display:inline-block; padding:.06rem .38rem; font:inherit; font-size:.86em;
+    color:#f2ece2; background:rgba(255,255,255,.06); border:1px solid rgba(195,212,232,.24);
+  }
+  .ico{
+    display:inline-block; width:1.05em; height:1.05em;
+    vertical-align:-.18em; fill:currentColor; color:currentColor; flex:none;
+  }
+  .ico-claude{ color:#894e3a; margin-right:.32em; }
+  .ico-codex{ color:#566095; margin-right:.32em; }
+  .ico-muse{ color:#325f95; margin-right:.32em; }
+  .ico-antigravity{ color:#427762; margin-right:.32em; }
+  .guest{ white-space:nowrap; }
+
+  /* quiet wired backdrop, dimmed for comfortable reading */
+  .backdrop{
+    position:fixed; inset:0; z-index:-2; overflow:hidden; background:#09111c;
+  }
+  .backdrop img{
+    width:100%; height:100%; object-fit:cover; object-position:center top;
+    opacity:.26; display:block;
+  }
+  .screen{
+    position:fixed; inset:0; z-index:-1; pointer-events:none;
+    background:
+      radial-gradient(ellipse at 50% 30%, rgba(9,17,28,.35) 0%, rgba(4,8,15,.84) 100%),
+      repeating-linear-gradient(to bottom, rgba(0,0,0,.22) 0 1px, transparent 1px 3px);
+  }
+
+  /* top bar */
+  .topbar{
+    border-bottom:1px solid var(--edge); background:rgba(6,12,21,.92);
+    backdrop-filter:blur(6px);
+  }
+  .topbar-inner{
+    width:min(1140px, 100% - 2rem); margin:0 auto;
+    display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
+    gap:.75rem 1.25rem; padding:.7rem 0;
+  }
+  .brand{
+    display:inline-flex; align-items:baseline; gap:.65rem; text-decoration:none;
+  }
+  .brand .name{
+    font-family:var(--type); font-size:1.45rem; letter-spacing:.14em; color:#efe9de;
+    text-shadow:-1px 0 rgba(77,136,214,.7), 1px 0 rgba(127,214,194,.35);
+  }
+  .brand .slash{ color:var(--faint); font-size:.85rem; }
+  .brand .area{
+    font-size:.76rem; letter-spacing:.2em; text-transform:uppercase; color:var(--signal);
+  }
+  .brand:hover .name{ color:#fff; }
+  .top-links{
+    display:flex; flex-wrap:wrap; align-items:center; gap:.6rem 1.1rem;
+  }
+  .top-links > a:not(.gh-btn){
+    font-size:.75rem; letter-spacing:.16em; text-transform:uppercase;
+    color:var(--ink); text-decoration:none;
+  }
+  .top-links > a:not(.gh-btn):hover{ color:var(--ember); }
+  .gh-btn{
+    display:inline-flex; align-items:center; gap:.5rem;
+    padding:.34rem .75rem; background:var(--glass); border:1px solid var(--edge);
+    color:var(--ink); text-decoration:none; font-size:.8rem; letter-spacing:.04em;
+    transition:background .12s, border-color .12s, color .12s;
+  }
+  .gh-btn .ico{ width:1.08em; height:1.08em; }
+  .gh-btn:hover, .gh-btn:focus-visible{
+    background:var(--accent-bg); border-color:var(--accent); color:#fff;
+  }
+
+  /* two-column docs layout */
+  .shell{
+    width:min(1140px, 100% - 2rem); margin:2rem auto 5rem;
+    display:grid; grid-template-columns:220px minmax(0, 1fr); gap:2rem;
+    align-items:start;
+  }
+  .toc{
+    position:sticky; top:1.5rem;
+    border:1px solid var(--edge); background:var(--glass);
+  }
+  .toc .bar{
+    padding:.28rem .65rem; font-size:.72rem; letter-spacing:.2em; text-transform:uppercase;
+    background:linear-gradient(to right, #18365c, #0a1524 85%); color:#dce8f7;
+    border-bottom:1px solid rgba(77,136,214,.45); font-family:var(--type);
+  }
+  .toc ol{
+    list-style:none; margin:0; padding:.45rem 0;
+  }
+  .toc a{
+    display:flex; gap:.55rem; padding:.34rem .75rem;
+    color:var(--dim); text-decoration:none; font-size:.78rem; letter-spacing:.04em;
+    border-left:2px solid transparent;
+  }
+  .toc a .num{ color:var(--faint); font-size:.72rem; }
+  .toc a:hover{ color:var(--ink); background:rgba(77,136,214,.09); }
+  .toc a.active{
+    color:#f2ece2; border-left-color:var(--accent); background:rgba(30,71,122,.28);
+  }
+  .toc a.active .num{ color:var(--signal); }
+
+  /* intro header */
+  .doc-head{
+    margin:0 0 1.6rem; padding:1.25rem 1.5rem;
+    border:1px solid var(--edge); background:var(--glass);
+  }
+  .doc-head .kicker{
+    margin:0 0 .45rem; font-size:.75rem; letter-spacing:.22em; text-transform:uppercase;
+    color:var(--dim); font-family:var(--type);
+  }
+  .doc-head .live{ color:var(--signal); }
+  .doc-head h1{
+    margin:0 0 .65rem; font-family:var(--type); font-weight:400;
+    font-size:clamp(1.8rem, 4vw, 2.5rem); line-height:1.15; letter-spacing:.08em; color:#efe9de;
+  }
+  .doc-head p{ margin:0; color:#b8b2a6; max-width:68ch; }
+
+  /* windowed doc sections */
+  .win{
+    margin:0 0 1.8rem; border:1px solid var(--edge); background:var(--glass);
+    box-shadow:0 0 0 1px #04080f, 0 20px 60px rgba(0,0,0,.45);
+  }
+  .bar{
+    display:flex; justify-content:space-between; gap:1rem; align-items:center;
+    padding:.3rem .7rem; font-size:.75rem; letter-spacing:.2em; text-transform:uppercase;
+    background:linear-gradient(to right, #18365c, #0a1524 72%); color:#dce8f7;
+    border-bottom:1px solid rgba(77,136,214,.45);
+  }
+  .bar > span:first-child{ font-family:var(--type); }
+  .bar .ctl{ letter-spacing:.4em; color:rgba(220,232,247,.55); }
+  .win > .body{ padding:1.35rem 1.55rem 1.5rem; }
+  h2{
+    margin:0 0 1rem; font-family:var(--type); font-weight:400;
+    font-size:1.3rem; letter-spacing:.07em; color:#f2ece2;
+    display:flex; align-items:baseline; gap:.45rem;
+  }
+  h2::before{ content:"> "; color:var(--accent); font-family:var(--mono); }
+  h2 a.anchor{
+    color:var(--faint); text-decoration:none; font-family:var(--mono); font-size:.82rem;
+    margin-left:auto; opacity:0; transition:opacity .12s, color .12s;
+  }
+  .win:hover h2 a.anchor, h2 a.anchor:focus{ opacity:1; }
+  h2 a.anchor:hover{ color:var(--ember); }
+  h3{
+    margin:1.35rem 0 .55rem; font-weight:400; font-size:.8rem;
+    letter-spacing:.16em; text-transform:uppercase; color:var(--ember);
+  }
+  p{ margin:0 0 .95rem; }
+  p:last-child{ margin-bottom:0; }
+  .quiet{ color:var(--dim); font-size:.88rem; }
+
+  .bullets{ margin:0 0 1rem; padding:0 0 0 1.2rem; list-style:"▪  "; }
+  .bullets li{ margin:0 0 .45rem; }
+  .bullets li::marker{ color:var(--accent); }
+  .bullets b{ font-weight:400; color:#f2ece2; }
+
+  /* code blocks with copy button */
+  .codeblock{ position:relative; margin:0 0 1.1rem; }
+  pre.term{
+    margin:0 0 1.1rem; padding:.9rem 1.05rem; overflow-x:auto;
+    background:rgba(0,0,0,.62); border:1px solid rgba(127,214,194,.18);
+    color:var(--ink); font:inherit; font-size:.87rem; line-height:1.58;
+  }
+  .codeblock pre.term{ margin:0; }
+  pre.term .c{ color:#706a60; }
+  pre.term .k{ color:var(--ember); }
+  pre.term .s{ color:var(--signal); }
+  .copy{
+    position:absolute; top:.4rem; right:.4rem;
+    font:inherit; font-size:.68rem; letter-spacing:.14em; text-transform:uppercase;
+    padding:.22rem .55rem; cursor:pointer;
+    background:rgba(6,12,21,.9); color:var(--dim); border:1px solid var(--edge);
+  }
+  .copy:hover{ background:var(--accent-bg); border-color:var(--accent); color:#fff; }
+
+  /* tables */
+  .table-wrap{ overflow-x:auto; margin:0 0 1.1rem; }
+  table{
+    width:100%; border-collapse:collapse; font-size:.87rem;
+    background:rgba(0,0,0,.45); border:1px solid rgba(127,214,194,.18);
+  }
+  th, td{
+    padding:.5rem .72rem; text-align:left; vertical-align:top;
+    border-top:1px dashed rgba(217,212,202,.14);
+  }
+  thead th{
+    border-top:0; border-bottom:1px solid rgba(127,214,194,.22);
+    color:var(--dim); font-weight:400; font-size:.73rem; letter-spacing:.14em; text-transform:uppercase;
+  }
+  td:first-child{ white-space:nowrap; }
+  td.desc{ color:var(--dim); }
+
+  .callout{
+    margin:0 0 1.1rem; padding:.75rem 1rem;
+    background:rgba(30,71,122,.22); border:1px solid rgba(77,136,214,.38);
+    border-left:3px solid var(--accent); font-size:.88rem;
+  }
+  .callout b{ font-weight:400; color:#f2ece2; }
+
+  footer{
+    width:min(1140px, 100% - 2rem); margin:0 auto 4rem;
+    padding-top:1.5rem; border-top:1px dashed rgba(217,212,202,.18);
+    display:flex; flex-wrap:wrap; justify-content:space-between; gap:.75rem 1.5rem;
+    color:var(--dim); font-size:.78rem; letter-spacing:.1em;
+  }
+  footer nav{ display:flex; flex-wrap:wrap; gap:.4rem 1.1rem; text-transform:uppercase; letter-spacing:.16em; }
+  footer nav a{ color:var(--ink); text-decoration:none; }
+  footer nav a:hover{ color:var(--ember); }
+
+  @media (max-width:860px){
+    .shell{ grid-template-columns:1fr; gap:1.25rem; margin-top:1.25rem; }
+    .toc{ position:static; }
+    .toc ol{ display:flex; flex-wrap:wrap; gap:.15rem .25rem; padding:.45rem .5rem; }
+    .toc a{ padding:.28rem .55rem; border-left:0; border-bottom:2px solid transparent; }
+    .toc a.active{ border-left-color:transparent; border-bottom-color:var(--accent); }
+  }
+  @media (max-width:560px){
+    body{ font-size:14px; }
+    .win > .body{ padding:1.05rem 1rem 1.15rem; }
+    .bar .ctl{ display:none; }
+    td:first-child{ white-space:normal; }
+  }
+</style>
+</head>
+<body>
+<svg style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true">
+  <defs>
+    <linearGradient id="ag-grad" x1="15%" y1="100%" x2="85%" y2="10%">
+      <stop offset="0%" stop-color="#345a8e"/>
+      <stop offset="38%" stop-color="#3a7358"/>
+      <stop offset="70%" stop-color="#89703a"/>
+      <stop offset="100%" stop-color="#80423b"/>
+    </linearGradient>
+  </defs>
+  <symbol id="ico-claude" viewBox="0 0 24 24"><path fill-rule="evenodd" d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"/></symbol>
+  <symbol id="ico-codex" viewBox="0 0 24 24"><path fill-rule="evenodd" clip-rule="evenodd" d="M8.086.457a6.105 6.105 0 013.046-.415c1.333.153 2.521.72 3.564 1.7a.117.117 0 00.107.029c1.408-.346 2.762-.224 4.061.366l.063.03.154.076c1.357.703 2.33 1.77 2.918 3.198.278.679.418 1.388.421 2.126a5.655 5.655 0 01-.18 1.631.167.167 0 00.04.155 5.982 5.982 0 011.578 2.891c.385 1.901-.01 3.615-1.183 5.14l-.182.22a6.063 6.063 0 01-2.934 1.851.162.162 0 00-.108.102c-.255.736-.511 1.364-.987 1.992-1.199 1.582-2.962 2.462-4.948 2.451-1.583-.008-2.986-.587-4.21-1.736a.145.145 0 00-.14-.032c-.518.167-1.04.191-1.604.185a5.924 5.924 0 01-2.595-.622 6.058 6.058 0 01-2.146-1.781c-.203-.269-.404-.522-.551-.821a7.74 7.74 0 01-.495-1.283 6.11 6.11 0 01-.017-3.064.166.166 0 00.008-.074.115.115 0 00-.037-.064 5.958 5.958 0 01-1.38-2.202 5.196 5.196 0 01-.333-1.589 6.915 6.915 0 01.188-2.132c.45-1.484 1.309-2.648 2.577-3.493.282-.188.55-.334.802-.438.286-.12.573-.22.861-.304a.129.129 0 00.087-.087A6.016 6.016 0 015.635 2.31C6.315 1.464 7.132.846 8.086.457zm-.804 7.85a.848.848 0 00-1.473.842l1.694 2.965-1.688 2.848a.849.849 0 001.46.864l1.94-3.272a.849.849 0 00.007-.854l-1.94-3.393zm5.446 6.24a.849.849 0 000 1.695h4.848a.849.849 0 000-1.696h-4.848z"/></symbol>
+  <symbol id="ico-muse" viewBox="0 0 24 24"><path d="M5.91 3.869C6.777 3.869 7.396 4.546 7.396 5.607 7.396 6.669 7.225 7.626 6.941 9.659 6.738 11.084 6.389 13.258 6.243 14.162 6.523 13.628 7.178 12.378 7.294 12.144 8.666 9.375 10.096 6.901 10.508 6.246 11.054 5.372 11.535 5.021 12.278 5.021 12.664 5.022 13.124 5.217 13.352 5.477 13.66 5.829 13.725 6.398 13.714 7.019 13.698 7.97 13.574 9.486 13.405 11.177 13.33 11.929 13.185 13.466 13.087 14.496 13.965 12.925 15.591 10.035 16.246 9.025 16.817 8.146 17.392 7.579 18.164 7.579 18.83 7.579 19.651 8.05 19.603 9.302 19.531 11.149 19.264 15.174 19.143 16.979 19.96 15.79 21.033 14.029 21.436 13.367 21.842 12.698 22.26 12.157 22.894 12.139 23.544 12.12 23.979 12.562 23.999 13.244 24.019 13.927 23.612 14.694 23.072 15.565 22.486 16.511 21.831 17.523 21.033 18.468 20.236 19.413 19.502 20.131 18.384 20.131 17.382 20.131 16.677 19.465 16.628 18.246 16.602 17.607 16.723 16.234 16.814 15.16 16.92 13.917 17.048 12.717 17.137 11.923 16.256 13.535 14.402 16.912 13.568 18.23 12.752 19.52 12.355 19.974 11.493 19.975 10.631 19.975 10.253 19.354 10.241 18.42 10.227 17.407 10.988 11.324 11.246 9.297 10.828 10.191 9.801 12.385 9.157 13.69 8.534 14.953 7.489 17.135 6.73 18.393 6.184 19.298 5.57 19.975 4.66 19.975 3.75 19.975 3.236 19.363 3.236 18.379 3.236 17.395 3.521 15.756 3.827 13.723 3.98 12.739 4.155 11.667 4.352 10.53 4.496 9.708 4.746 8.26 4.9 7.371 4.2 8.461 2.941 10.423 2.558 11.014 2.131 11.671 1.749 12.15 1.115 12.15 0.416 12.15 0 11.605 0 10.971 0 10.337 0.322 9.848 0.846 8.988 1.518 7.883 2.726 6.377 3.388 5.586 4.168 4.654 4.947 3.869 5.91 3.869Z"/></symbol>
+  <symbol id="ico-antigravity" viewBox="0 0 24 24"><path fill="url(#ag-grad)" fill-rule="evenodd" d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z"/></symbol>
+  <symbol id="ico-github" viewBox="0 0 24 24"><path fill-rule="evenodd" clip-rule="evenodd" d="M12 1C5.923 1 1 5.923 1 12c0 4.867 3.149 8.979 7.521 10.436.55.096.756-.233.756-.522 0-.262-.013-1.128-.013-2.049-2.764.509-3.479-.674-3.699-1.292-.124-.317-.66-1.293-1.127-1.554-.385-.207-.936-.715-.014-.729.866-.014 1.485.797 1.691 1.128.99 1.663 2.571 1.196 3.204.907.096-.715.385-1.196.701-1.471-2.448-.275-5.005-1.224-5.005-5.432 0-1.196.426-2.186 1.128-2.956-.111-.275-.496-1.402.11-2.915 0 0 .921-.288 3.024 1.128a10.193 10.193 0 0 1 2.75-.371c.936 0 1.871.123 2.75.371 2.104-1.43 3.025-1.128 3.025-1.128.605 1.513.221 2.64.111 2.915.701.77 1.127 1.747 1.127 2.956 0 4.222-2.571 5.157-5.019 5.432.399.344.743 1.004.743 2.035 0 1.471-.014 2.654-.014 3.025 0 .289.206.632.756.522C19.851 20.979 23 16.854 23 12c0-6.077-4.922-11-11-11Z"/></symbol>
+</svg>
+
+<div class="backdrop" aria-hidden="true">
+  <img src="../assets/room-1-1376.webp" srcset="../assets/room-1-1376.webp 1376w, ../assets/room-1-2752.webp 2752w" sizes="100vw" width="2752" height="1536" alt="" decoding="async">
+</div>
+<div class="screen" aria-hidden="true"></div>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="../">
+      <span class="name">marlin</span>
+      <span class="slash">/</span>
+      <span class="area">docs</span>
+    </a>
+    <nav class="top-links" aria-label="Primary">
+      <a href="../">home</a>
+      <a href="../architecture/">architecture</a>
+      <a href="../#footprint">performance</a>
+      <a href="https://github.com/jespern/marlin/releases">releases</a>
+      <a class="gh-btn" href="https://github.com/jespern/marlin"><svg class="ico" aria-hidden="true"><use href="#ico-github"/></svg>jespern/marlin</a>
+    </nav>
+  </div>
+</header>
+
+<div class="shell">
+  <aside class="toc" aria-label="On this page">
+    <div class="bar">manual index</div>
+    <ol>
+      <li><a href="#start"><span class="num">01</span>Quick start</a></li>
+      <li><a href="#commands"><span class="num">02</span>Commands &amp; keys</a></li>
+      <li><a href="#agents"><span class="num">03</span>Guests &amp; native</a></li>
+      <li><a href="#shells"><span class="num">04</span>Live shells</a></li>
+      <li><a href="#phone"><span class="num">05</span>Phone companion</a></li>
+      <li><a href="#extend"><span class="num">06</span>MCP, skills &amp; profile</a></li>
+      <li><a href="#permissions"><span class="num">07</span>Permissions</a></li>
+      <li><a href="#config"><span class="num">08</span>Config &amp; ops</a></li>
+      <li><a href="#reference"><span class="num">09</span>Deep-dive specs</a></li>
+    </ol>
+  </aside>
+
+  <main>
+    <div class="doc-head">
+      <p class="kicker"><span class="live">●</span> marlin.wtf/docs &nbsp;/&nbsp; operator manual</p>
+      <h1>Marlin Documentation</h1>
+      <p>
+        Marlin is a daemon that owns your agent sessions and a fast terminal UI that attaches to them.
+        Run <span class="guest"><svg class="ico ico-claude" aria-hidden="true"><use href="#ico-claude"/></svg>Claude Code</span>,
+        <span class="guest"><svg class="ico ico-codex" aria-hidden="true"><use href="#ico-codex"/></svg>Codex</span>,
+        <span class="guest"><svg class="ico ico-muse" aria-hidden="true"><use href="#ico-muse"/></svg>Muse Code</span> and
+        <span class="guest"><svg class="ico ico-antigravity" aria-hidden="true"><use href="#ico-antigravity"/></svg>Antigravity</span>
+        side by side with Marlin's native agent, in one SQLite store and one static Zig binary.
+      </p>
+    </div>
+
+    <section class="win" id="start">
+      <div class="bar"><span>01 · quick start</span><span class="ctl" aria-hidden="true">_□×</span></div>
+      <div class="body">
+        <h2>Install and attach.<a class="anchor" href="#start">#</a></h2>
+        <p>Install the static binary on macOS or Linux (into <code>~/.local/bin</code>, no sudo), or via Homebrew:</p>
+        <div class="codeblock">
+          <pre class="term"><span class="c"># curl installer (verifies SHA-256 checksum)</span>
+curl -fsSL https://marlin.wtf/install.sh | sh
+
+<span class="c"># or Homebrew</span>
+brew install jespern/tap/marlin</pre>
+          <button class="copy" type="button" data-copy="curl -fsSL https://marlin.wtf/install.sh | sh">copy curl</button>
+        </div>
+        <p>
+          Run <code>marlin</code> to autostart the daemon and open the TUI. The first screen asks where inference
+          should run: host an installed guest CLI on your existing login, or enter an API key for a native
+          provider (saved by the daemon in <code>~/.config/marlin/credentials</code> with mode <code>0600</code>).
+          Reopen setup any time with <code>/setup</code>.
+        </p>
+        <h3>Working over SSH and LAN</h3>
+        <pre class="term">marlin discover            <span class="c"># find Marlin daemons on your LAN via Bonjour/mDNS</span>
+marlin --remote devbox     <span class="c"># attach to a remote daemon over SSH</span></pre>
+        <p class="quiet">
+          Setup, credentials, guest binaries, and workspaces are all daemon-owned, so <code>--remote</code>
+          behaves identically to a local session. Closing the terminal or dropping SSH leaves running turns untouched.
+        </p>
+      </div>
+    </section>
+
+    <section class="win" id="commands">
+      <div class="bar"><span>02 · commands &amp; keys</span><span class="ctl" aria-hidden="true">_□×</span></div>
+      <div class="body">
+        <h2>CLI and TUI ergonomics.<a class="anchor" href="#commands">#</a></h2>
+        <h3>Terminal CLI</h3>
+        <pre class="term">marlin                              <span class="c"># attach to this directory's session, or open a new one</span>
+marlin ls                           <span class="c"># list sessions and their short handles</span>
+marlin attach 63df                  <span class="c"># reattach by unique handle prefix</span>
+marlin top                          <span class="c"># live session tree, including child work</span>
+marlin run "fix the failing test"   <span class="c"># run a headless turn (never prompts)</span>
+marlin watch 63df --until-idle      <span class="c"># stream live status/blocks, or wait for idle</span>
+marlin inspect 63df --json          <span class="c"># structured state, plan, recent blocks, diagnostics</span>
+marlin diagnostics --cost           <span class="c"># compare guest context &amp; cache cost over 7 days</span></pre>
+        <p class="quiet">
+          <code>watch --json</code> emits one NDJSON event per line (<code>status</code>, <code>block</code>, or
+          <code>error</code>) with zero polling. <code>--until-idle</code> exits <code>0</code> on idle/done,
+          <code>1</code> on failure/disconnect, and <code>2</code> on bad arguments.
+        </p>
+
+        <h3>Inside the TUI</h3>
+        <p>Editing is modal, with Vim navigation in both the transcript and composer, plus <code>Ctrl+R</code> input history.</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Command / Key</th><th>Action</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>/new</code>, <kbd>Ctrl+N</kbd></td><td>Start a new session in the current tab's directory</td></tr>
+              <tr><td><code>/model</code></td><td>Switch the session's agent or model (hands context across on switch)</td></tr>
+              <tr><td><kbd>Ctrl+S</kbd>, <code>/top</code></td><td>Session switcher and live work tree (subagents, shells, background jobs)</td></tr>
+              <tr><td><code>/search &lt;query&gt;</code></td><td>Full-text search across every transcript, including archived sessions</td></tr>
+              <tr><td><code>/cwd &lt;path&gt;</code></td><td>Change working directory while idle (with remote-aware path completion)</td></tr>
+              <tr><td><code>/group</code>, <code>/move &lt;n&gt;</code></td><td>Group tabs by Git repo (including worktrees), or reorder the current tab</td></tr>
+              <tr><td><code>!!</code>, <code>!! &lt;cmd&gt;</code></td><td>Turn the session into a live shell (or run one command and return)</td></tr>
+              <tr><td><code>!&lt;cmd&gt;</code></td><td>Run a command in the session workspace; bare <code>!</code> opens a local shell</td></tr>
+              <tr><td><kbd>Shift+Tab</kbd></td><td>Toggle Plan mode (durable plans survive compaction and restarts)</td></tr>
+              <tr><td><code>!c</code>, <code>!co</code></td><td>Copy the last reply's prose (<code>!c</code>) or full tool output (<code>!co</code>)</td></tr>
+              <tr><td><kbd>Alt+S</kbd>, <code>/screenshot</code></td><td>Copy a pixel-accurate PNG of the current Marlin window (add <code>slim</code> to crop)</td></tr>
+              <tr><td><code>/compact</code></td><td>Compact context (or click the <code>ctx %</code> gauge in the status bar)</td></tr>
+              <tr><td><code>/review</code>, <code>/council</code></td><td>Fan out an independent multi-model read-only review council</td></tr>
+              <tr><td><code>/pause</code>, <code>/resume</code></td><td>Suspend and resume sessions cleanly across restarts</td></tr>
+              <tr><td><code>/reboot</code>, <code>!rb</code></td><td>Upgrade or restart the daemon without dropping terminals, phones, shells, or guest turns</td></tr>
+              <tr><td><code>/detach</code></td><td>Leave the TUI; sessions keep running in the daemon</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="quiet">
+          Type while an agent is working to queue a steering message (with optional image attachments); press
+          <kbd>Up</kbd> to pull a queued message back before it is read. After three minutes idle, Marlin appends
+          a short recap to scrollback without starting a new turn.
+        </p>
+      </div>
+    </section>
+
+    <section class="win" id="agents">
+      <div class="bar"><span>03 · guests &amp; native</span><span class="ctl" aria-hidden="true">_□×</span></div>
+      <div class="body">
+        <h2>Guest-first, with a built-in native loop.<a class="anchor" href="#agents">#</a></h2>
+        <p>
+          Every session picks its own agent via <code>/model</code>. Both guest and native sessions share the same
+          daemon, SQLite transcript store, search, steering, live shells, SSH attach, phone UI, and <code>/mcp</code> control plane.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Dimension</th><th>Guest (Claude Code, Codex, Muse, Antigravity)</th><th>Native (direct API)</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Inference</td><td>Official vendor CLI on your existing login</td><td>OpenRouter, Anthropic, Vercel AI Gateway, LiteLLM, or any OpenAI-compatible API</td></tr>
+              <tr><td>Tools &amp; MCP</td><td>Vendor tools + Marlin's <code>ask_user</code>, <code>show_image</code>, and session tools</td><td>Built-in tools, daemon MCP servers, Agent Skills, and plugins</td></tr>
+              <tr><td>Permissions</td><td>Vendor sandbox + approvals bridged into Marlin's bar and phone UI</td><td>Kernel sandbox (Seatbelt / Landlock) + capability approvals</td></tr>
+              <tr><td>Delegation</td><td>Vendor subagents + Marlin <code>task</code> / <code>/review</code> councils via MCP</td><td>Durable read-only child tasks + multi-model <code>/review</code> councils</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Native provider routing</h3>
+        <p>Model IDs use <code>provider/model</code> (Marlin strips the prefix before calling the endpoint):</p>
+        <ul class="bullets">
+          <li><code>openrouter/&lt;model&gt;</code> — <code>OPENROUTER_API_KEY</code></li>
+          <li><code>anthropic/&lt;model&gt;</code> — <code>ANTHROPIC_API_KEY</code></li>
+          <li><code>vercel/&lt;model&gt;</code> — <code>AI_GATEWAY_API_KEY</code></li>
+          <li><code>litellm/&lt;model&gt;</code> — <code>http://127.0.0.1:4000/v1</code> (optional <code>LITELLM_API_KEY</code>)</li>
+          <li><code>local/&lt;model&gt;</code> — <code>MARLIN_LOCAL_BASE_URL</code> (optional <code>MARLIN_LOCAL_API_KEY</code>)</li>
+        </ul>
+
+        <h3>Guest runtime &amp; cache controls</h3>
+        <ul class="bullets">
+          <li><b>Runtime deadlines:</b> <code>/runtime 12h</code> allows an overnight guest run; <code>/runtime off</code> removes the deadline (default <code>4h</code>, excluding time waiting on approvals).</li>
+          <li><b>Claude Code context &amp; cache:</b> Marlin defaults <code>CLAUDE_CODE_PROMPT_CACHE_TTL=1h</code> and compacts at <code>300k</code> tokens to prevent costly cache-miss rewrites. Override per session with <code>/autocompact 500k</code> or <code>/autocompact off</code>.</li>
+          <li><b>Cross-session agent talk:</b> Any agent (native or guest) can list other sessions, read transcripts, message another session, and wait for its reply — capped at 20 hops to stop loops.</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="win" id="shells">
+      <div class="bar"><span>04 · live shells</span><span class="ctl" aria-hidden="true">_□×</span></div>
+      <div class="body">
+        <h2>A real terminal inside any session.<a class="anchor" href="#shells">#</a></h2>
+        <p>
+          Typing <code>!!</code> converts the current session into a persistent login shell on the daemon host,
+          emulated by <code>libghostty-vt</code>. Run <code>htop</code>, <code>vim</code>, or <code>lazygit</code>
+          with 24-bit truecolor, mouse tracking, bracketed paste, resize reflow, scrollback, Vim normal mode,
+          <code>/</code> search, and Kitty inline graphics.
+        </p>
+        <ul class="bullets">
+          <li><b>One-shot shell command:</b> <code>!! &lt;command&gt;</code> runs a single command in the shell and returns the session to the agent with its output and exit code in the transcript.</li>
+          <li><b>Prefix &amp; exit:</b> <kbd>Ctrl+B</kbd> reaches Marlin's keybindings while inside a shell; <kbd>Ctrl+D</kbd> at the prompt ends the shell and hands the session back to the agent.</li>
+          <li><b>Durable across disconnects:</b> Live shells survive detaching, SSH drops, and daemon <code>/reboot</code> handovers, and can be driven interactively from paired phones.</li>
+          <li><b>Modern OSC support:</b> Native <code>OSC 9;4</code> progress bars, <code>OSC 9/99/777</code> notifications, <code>OSC 52</code> clipboard over SSH/Mosh, <code>OSC 8</code> clickable links, <code>OSC 4/10/11</code> theme matching, and <code>OSC 133</code> command tracking.</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="win" id="phone">
+      <div class="bar"><span>05 · phone companion</span><span class="ctl" aria-hidden="true">_□×</span></div>
+      <div class="body">
+        <h2>Keep shipping away from the desk.<a class="anchor" href="#phone">#</a></h2>
+        <div class="callout">
+          <b>Off by default.</b> Enable with <code>/web enable</code> (or <code>[web] enabled = true</code> in
+          <code>config.toml</code>). Direct loopback (<code>127.0.0.1:8377</code> without proxy headers) needs no
+          login; every remote connection must come from a paired device over your own HTTPS reverse proxy.
+        </div>
+        <div class="codeblock">
+          <pre class="term"><span class="k">[web]</span>
+enabled = true
+listen = [<span class="s">"127.0.0.1"</span>, <span class="s">"192.168.1.20"</span>]   <span class="c"># default "127.0.0.1"</span>
+hosts = [<span class="s">"marlin.example.com"</span>]
+proxy = <span class="s">"192.168.1.1"</span>                    <span class="c"># only non-loopback peer allowed to connect</span>
+push = true</pre>
+          <button class="copy" type="button" data-copy='[web]
+enabled = true
+listen = ["127.0.0.1", "192.168.1.20"]
+hosts = ["marlin.example.com"]
+proxy = "192.168.1.1"
+push = true'>copy</button>
+        </div>
+        <h3>Pairing &amp; revocation</h3>
+        <ul class="bullets">
+          <li><b>Pair once:</b> In Marlin, open <code>/web</code> and press <kbd>p</kbd> (or run <code>/web pair</code>) for a 6-digit single-use code valid for 5 minutes. Open <code>https://&lt;host&gt;/</code> on your phone, enter the code, and Add to Home Screen.</li>
+          <li><b>Revoke immediately:</b> <code>/web unpair &lt;n&gt;</code> invalidates the device's token and cuts both its open SSE event streams and any live shell WebSockets at once.</li>
+          <li><b>On-device dictation:</b> Run <code>/voice setup</code> once on the daemon host to install local <code>whisper.cpp</code> or <code>parakeet</code> transcription. Audio stays on your machine; one setup serves both the phone mic and remote TUIs.</li>
+        </ul>
+        <p class="quiet">
+          Need a full reverse-proxy walkthrough? See the OPNsense + Caddy + Tailscale setup in
+          <a href="https://github.com/jespern/marlin/blob/main/docs/MOBILE.md">docs/MOBILE.md</a>.
+        </p>
+      </div>
+    </section>
+
+    <section class="win" id="extend">
+      <div class="bar"><span>06 · mcp, skills &amp; profile</span><span class="ctl" aria-hidden="true">_□×</span></div>
+      <div class="body">
+        <h2>Extend at process boundaries.<a class="anchor" href="#extend">#</a></h2>
+
+        <h3>Shared user profile &amp; project instructions</h3>
+        <p>
+          Put standing preferences in <code>~/.config/marlin/profile.md</code> — it is read fresh every turn and
+          injected into <em>every</em> agent, native or guest. Add <code>## project: name1, name2</code> headings
+          for rules scoped to matching directory names. For per-repo instructions, native sessions load the first
+          nonempty file in cwd from: <code>MARLIN.md</code>, <code>AGENTS.md</code>, <code>AGENT.md</code>.
+        </p>
+
+        <h3>Skills &amp; plugins</h3>
+        <p>
+          Marlin implements the <a href="https://agentskills.io/specification">Agent Skills</a> standard
+          (<code>SKILL.md</code> with YAML frontmatter). Discovery order: <code>&lt;cwd&gt;/.marlin/skills/</code>,
+          <code>&lt;cwd&gt;/.agents/skills/</code>, then <code>~/.config/marlin/skills/</code> and
+          <code>~/.agents/skills/</code>. Invoke any skill explicitly with <code>/skill-name [args]</code>.
+          Install Claude Code plugin marketplaces (skills + stdio/HTTP MCP servers):
+        </p>
+        <pre class="term">/plugin marketplace add miradorlabs/agent-plugins
+/plugin install mirador@miradorlabs</pre>
+
+        <h3>Daemon-owned MCP servers</h3>
+        <p>Each stdio or Streamable HTTP MCP server runs independently on the daemon (with built-in OAuth via <code>/mcp login</code>):</p>
+        <pre class="term">marlin mcp add playwright -- npx @playwright/mcp
+marlin mcp add linear https://mcp.linear.app/mcp
+marlin mcp login linear
+marlin mcp list</pre>
+
+        <h3>Marlin as an MCP server (<code>POST /mcp</code>)</h3>
+        <p>
+          With the web bridge enabled, external assistants can drive Marlin over Streamable HTTP at
+          <code>http://127.0.0.1:8377/mcp</code> (or through your reverse proxy) using scoped bearer tokens:
+        </p>
+        <pre class="term">marlin mcp token new robin read,act   <span class="c"># prints bearer token once</span>
+marlin mcp token                      <span class="c"># list tokens and scopes</span>
+marlin mcp token revoke robin         <span class="c"># revoke and close open streams</span></pre>
+        <p class="quiet">
+          <code>read</code> grants <code>sessions</code>, <code>read_session</code>, <code>wait_for_session</code>,
+          <code>attention</code>, and <code>marlin://attention</code> subscriptions; <code>act</code> adds
+          <code>message_session</code>, <code>approve</code>, and <code>answer</code>.
+        </p>
+      </div>
+    </section>
+
+    <section class="win" id="permissions">
+      <div class="bar"><span>07 · permissions</span><span class="ctl" aria-hidden="true">_□×</span></div>
+      <div class="body">
+        <h2>Capabilities and kernel sandboxes.<a class="anchor" href="#permissions">#</a></h2>
+        <p>
+          Marlin approves filesystem and execution capabilities rather than brittle command prefixes. At daemon
+          startup, Marlin verifies its platform sandbox with a live canary (Seatbelt on macOS, Landlock on Linux);
+          if verification fails, it fails closed to explicit prompts.
+        </p>
+        <ul class="bullets">
+          <li><b>Inside workspace:</b> Sandboxed shell calls and symlink-verified workspace writes auto-allow once the sandbox is verified; protected credential paths are refused even inside allowed roots.</li>
+          <li><b>Secret boundary:</b> Tool subprocesses strip provider credentials and <code>*_API_KEY</code> / <code>*_TOKEN</code> / <code>*_SECRET</code> variables, and secrets are redacted before hitting disk.</li>
+          <li><b>Per-session mode:</b> <code>/permissions full</code> switches a session (and any parked approval) to full access immediately; <code>/permissions default</code> revokes it durably.</li>
+          <li><b>Saved project write roots:</b> Grant specific extra directories (such as a build cache or worktree root) for a project:</li>
+        </ul>
+        <pre class="term">/permissions allow ../my-project-worktrees
+/permissions list
+/permissions revoke ../my-project-worktrees</pre>
+      </div>
+    </section>
+
+    <section class="win" id="config">
+      <div class="bar"><span>08 · config &amp; ops</span><span class="ctl" aria-hidden="true">_□×</span></div>
+      <div class="body">
+        <h2>Configuration, storage, and diagnostics.<a class="anchor" href="#config">#</a></h2>
+        <p>Daemon configuration lives in <code>~/.config/marlin/config.toml</code> on the daemon host:</p>
+        <div class="codeblock">
+          <pre class="term"><span class="k">[providers.requesty]</span>
+base_url = <span class="s">"https://router.requesty.ai/v1"</span>
+api_key_env = <span class="s">"REQUESTY_API_KEY"</span>   <span class="c"># env var name only; use "NONE" if keyless</span>
+
+<span class="k">[model]</span>
+favorites = [<span class="s">"requesty/openai/gpt-5"</span>, <span class="s">"litellm/fast-code"</span>]
+
+<span class="k">[guest]</span>
+max_runtime = <span class="s">"12h"</span>                <span class="c"># or "off"; defaults to "4h"</span>
+autocompact = <span class="s">"300k"</span>               <span class="c"># Claude Code auto-compact window (or "off")</span>
+
+<span class="k">[reboot]</span>
+handover_wait = <span class="s">"60s"</span>              <span class="c"># max wait for reconnecting clients on /reboot</span>
+
+<span class="k">[storage]</span>
+auto_gc = true                     <span class="c"># event-driven idle maintenance, never a timer</span>
+gc_interval_hours = 24
+telemetry_retention_days = 30      <span class="c"># 0 keeps forever</span>
+blob_retention_days = 0            <span class="c"># 0 keeps all tool output bodies</span></pre>
+          <button class="copy" type="button" data-copy='[providers.requesty]
+base_url = "https://router.requesty.ai/v1"
+api_key_env = "REQUESTY_API_KEY"
+
+[model]
+favorites = ["requesty/openai/gpt-5", "litellm/fast-code"]
+
+[guest]
+max_runtime = "12h"
+autocompact = "300k"
+
+[reboot]
+handover_wait = "60s"
+
+[storage]
+auto_gc = true
+gc_interval_hours = 24
+telemetry_retention_days = 30
+blob_retention_days = 0'>copy</button>
+        </div>
+        <h3>Diagnostics &amp; building from source</h3>
+        <pre class="term">marlin diagnostics --daemon        <span class="c"># connected daemon PID, binary path, version, uptime</span>
+marlin diagnostics --cost          <span class="c"># guest prompt-cache hit rate &amp; rewrite cost (7d)</span>
+marlin gc                          <span class="c"># run SQLite maintenance on demand</span>
+
+<span class="c"># build from source (requires Zig 0.17)</span>
+git clone https://github.com/jespern/marlin.git &amp;&amp; cd marlin
+zig build -Doptimize=safe -Dembedded-sqlite=true</pre>
+      </div>
+    </section>
+
+    <section class="win" id="reference">
+      <div class="bar"><span>09 · deep-dive specs</span><span class="ctl" aria-hidden="true">_□×</span></div>
+      <div class="body">
+        <h2>Full engineering docs in the repo.<a class="anchor" href="#reference">#</a></h2>
+        <p>Every subsystem has a standalone Markdown spec in the repository:</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Document</th><th>Covers</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><a href="https://github.com/jespern/marlin/blob/main/docs/USING.md">USING.md</a></td><td class="desc">First run, sessions, recaps, Git status line, and inter-agent messaging</td></tr>
+              <tr><td><a href="https://github.com/jespern/marlin/blob/main/docs/CONFIGURATION.md">CONFIGURATION.md</a></td><td class="desc">MCP servers, OAuth sign-in, <code>/mcp</code> server scopes, provider routing, limits, GC</td></tr>
+              <tr><td><a href="https://github.com/jespern/marlin/blob/main/docs/MOBILE.md">MOBILE.md</a></td><td class="desc">Phone PWA trust model, pairing, dictation, live shells, and OPNsense + Caddy guide</td></tr>
+              <tr><td><a href="https://github.com/jespern/marlin/blob/main/docs/SKILLS.md">SKILLS.md</a></td><td class="desc">Agent Skills discovery, Claude Code plugin marketplaces, and <code>profile.md</code></td></tr>
+              <tr><td><a href="https://github.com/jespern/marlin/blob/main/docs/PERMISSIONS.md">PERMISSIONS.md</a></td><td class="desc">Capability contract, Seatbelt/Landlock canaries, saved project write roots, secret redaction</td></tr>
+              <tr><td><a href="https://github.com/jespern/marlin/blob/main/docs/REVIEW.md">REVIEW.md</a></td><td class="desc">Multi-model adversarial <code>/review</code> councils: brief, fan-out, verification, triage</td></tr>
+              <tr><td><a href="https://github.com/jespern/marlin/blob/main/docs/OBSERVABILITY.md">OBSERVABILITY.md</a></td><td class="desc">Local SQLite diagnostics, guest cost auditing, and OpenTelemetry OTLP export</td></tr>
+              <tr><td><a href="../architecture/">Architecture</a></td><td class="desc">Process model, daemon state machine, guest-first control plane, SQLite schema (rendered on-site)</td></tr>
+              <tr><td><a href="https://github.com/jespern/marlin/blob/main/docs/PROTOCOL.md">PROTOCOL.md</a></td><td class="desc">NDJSON Unix socket wire protocol (<code>proto_version: 6</code>) and client lifecycle</td></tr>
+              <tr><td><a href="https://github.com/jespern/marlin/blob/main/docs/DEVELOPMENT.md">DEVELOPMENT.md</a></td><td class="desc">Zig 0.17 builds, vendored SQLite amalgamation, <code>make install</code>, and live reboot</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<footer>
+  <nav>
+    <a href="../">home</a>
+    <a href="../architecture/">architecture</a>
+    <a href="../#footprint">performance</a>
+    <a href="https://github.com/jespern/marlin">source</a>
+    <a href="https://github.com/jespern/marlin/releases">releases</a>
+  </nav>
+  <span>marlin.wtf &nbsp;·&nbsp; <a href="mailto:fish@marlin.wtf">fish@marlin.wtf</a></span>
+</footer>
+
+<script>
+  // Copy buttons for code examples.
+  document.querySelectorAll('.codeblock .copy').forEach(function(btn){
+    var label = btn.textContent;
+    btn.addEventListener('click', function(){
+      var text = btn.getAttribute('data-copy') || '';
+      navigator.clipboard.writeText(text).then(function(){
+        btn.textContent = 'copied';
+        setTimeout(function(){ btn.textContent = label; }, 1400);
+      });
+    });
+  });
+
+  // Highlight active section in the TOC as sections enter view.
+  (function(){
+    var links = Array.prototype.slice.call(document.querySelectorAll('.toc a[href^="#"]'));
+    if (!links.length || !('IntersectionObserver' in window)) return;
+    var map = {};
+    links.forEach(function(a){ map[a.getAttribute('href').slice(1)] = a; });
+    function setActive(id){
+      links.forEach(function(a){ a.classList.toggle('active', a === map[id]); });
+    }
+    setActive(links[0].getAttribute('href').slice(1));
+    var obs = new IntersectionObserver(function(entries){
+      entries.forEach(function(e){
+        if (e.isIntersecting && map[e.target.id]) setActive(e.target.id);
+      });
+    }, { rootMargin: '-12% 0px -72% 0px' });
+    document.querySelectorAll('section.win[id]').forEach(function(s){ obs.observe(s); });
+  })();
+</script>
+</body>
+</html>
