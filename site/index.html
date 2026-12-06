@@ -8,6 +8,7 @@
 <title>marlin</title>
 <meta name="description" content="Marlin keeps your coding agents running after you close the terminal: a daemon that owns your agent sessions and a fast terminal UI that attaches to them. Claude Code, Codex and Muse Code on your own subscriptions, or Marlin's native agent on any model. One static binary, written in Zig.">
 <link rel="icon" href="assets/marlin-tiny.gif">
+<link rel="preload" href="assets/fonts/love-letter-typewriter.woff2" as="font" type="font/woff2" crossorigin>
 <style>
   /* ============================================================
      marlin.wtf
@@ -17,7 +18,17 @@
      whatever the page's height. CSS scroll timelines do the panning;
      the script at the end does it where they are missing.
      ============================================================ */
+  /* Love Letter Typewriter, (c) 1994 Blake Haber for Dixie's Delights,
+     freeware; the face used in the show's on-screen text. Web conversion
+     from github.com/AKIRA-MIYAKE/LoveLetterTypewriterTTL. It is
+     proportional and has no - + < > [ ] | ~ =, so it is for display lines
+     only; those glyphs and all body and code text stay monospaced. */
+  @font-face{
+    font-family:"Love Letter Typewriter"; font-display:swap;
+    src:url("assets/fonts/love-letter-typewriter.woff2") format("woff2");
+  }
   :root{
+    --type:"Love Letter Typewriter",var(--mono);
     --ink:#d9d4ca; --dim:#8b857a; --faint:#5a554d;
     --blood:#c4141f; --ember:#e8a54b; --signal:#7fd6c2;
     --glass:rgba(4,3,5,.78); --edge:rgba(217,212,202,.22);
@@ -183,6 +194,7 @@
   @media (prefers-reduced-motion:reduce){
     h1, .kicker .live, .screen::after{ animation:none; }
   }
+  h1, .tagline, .kicker, h2, .bar > span:first-child{ font-family:var(--type); }
 </style>
 </head>
 <body>

@@ -9,11 +9,22 @@
 <meta name="robots" content="noindex">
 <!-- GitHub Pages serves this for every missing path, so links are absolute. -->
 <link rel="icon" href="/assets/marlin-tiny.gif">
+<link rel="preload" href="/assets/fonts/love-letter-typewriter.woff2" as="font" type="font/woff2" crossorigin>
 <style>
   /* One screen: the street at dusk fills the window (cover), the message
      sits in the open sky. A gradient stands in until the painting lands;
      the landscape and portrait paintings then go in the <picture> below. */
+  /* Love Letter Typewriter, (c) 1994 Blake Haber for Dixie's Delights,
+     freeware; the face used in the show's on-screen text. Web conversion
+     from github.com/AKIRA-MIYAKE/LoveLetterTypewriterTTL. It is
+     proportional and has no - + < > [ ] | ~ =, so it is for display lines
+     only; those glyphs and all body and code text stay monospaced. */
+  @font-face{
+    font-family:"Love Letter Typewriter"; font-display:swap;
+    src:url("/assets/fonts/love-letter-typewriter.woff2") format("woff2");
+  }
   :root{
+    --type:"Love Letter Typewriter",var(--mono);
     --ink:#d9d4ca; --dim:#8b857a; --blood:#c4141f; --ember:#e8a54b;
     --mono:ui-monospace,"SF Mono",Menlo,Consolas,"DejaVu Sans Mono","Liberation Mono",monospace;
   }
@@ -53,6 +64,7 @@
   a{ color:var(--ember); text-underline-offset:3px; }
   a:hover{ color:#fff; }
   @media (prefers-reduced-motion:reduce){ .code .live{ animation:none; } }
+  h1, .code{ font-family:var(--type); }
 </style>
 </head>
 <body>
