@@ -2403,3 +2403,124 @@ test "recap notes render inline Markdown instead of raw backticks" {
     try std.testing.expect(std.mem.indexOf(u8, text, "Exposed MCP task and task_batch for /review.") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "`task`") == null);
 }
+
+test "layoutView matches materialized lines and copyRange across all segments" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var cache = LayoutCache{};
+    defer cache.reset(gpa);
+    var tail = TailLayoutCache{};
+    defer tail.reset(gpa);
+    var stream = StreamLayoutCache{};
+    defer stream.reset(gpa);
+
+    const blocks = [_]RenderBlock{
+        .{ .kind = .user_msg, .turn_id = 1, .text = @constCast("first question"), .label = @constCast("") },
+        .{ .kind = .assistant_msg, .turn_id = 1, .text = @constCast("first answer with https://marlin.wtf"), .label = @constCast("") },
+        .{ .kind = .user_msg, .turn_id = 2, .text = @constCast("second question"), .label = @constCast("") },
+    };
+    const extra = [_]Line{
+        .{ .text = "$ echo hi", .style = .{} },
+        .{ .text = "hi", .style = .{} },
+    };
+    var transcript = Transcript{
+        .io = threaded.io(),
+        .blocks = &blocks,
+        .show_tool_transcript = false,
+        .state = .running,
+        .layout_epoch = 0,
+        .delta = "streaming reply line",
+        .reasoning_delta = "",
+        .spinner_frame = 0,
+        .turn_started_ms = 0,
+        .call_started_ms = 0,
+        .stream_bytes = 0,
+        .stream_quiet_ms = 0,
+        .stream_status_at_ms = 0,
+        .approval = .{ .tool = "bash", .args = "{\"command\":\"ls\"}" },
+        .extra_lines = &extra,
+        .layout_cache = &cache,
+        .tail_layout_cache = &tail,
+        .stream_layout_cache = &stream,
+    };
+
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const view = try layout.layoutView(arena, gpa, &transcript, 80);
+    const materialized = try view.toArrayList(arena);
+    try std.testing.expectEqual(materialized.items.len, view.len());
+    try std.testing.expect(view.count >= 4);
+    for (materialized.items, 0..) |expected, idx| {
+        const got = view.at(idx);
+        try std.testing.expectEqualStrings(expected.text, got.text);
+        try std.testing.expectEqualStrings(expected.text2, got.text2);
+        try std.testing.expectEqualStrings(expected.text3, got.text3);
+        try std.testing.expectEqual(expected.links.len, got.links.len);
+    }
+
+    // copyRange across multiple segments matches the corresponding subslice.
+    const mid_start = @min(2, view.len() -| 1);
+    const mid_end = view.len() -| 1;
+    const ranged = try view.copyRange(arena, mid_start, mid_end);
+    try std.testing.expectEqual(mid_end - mid_start, ranged.len);
+    for (ranged, mid_start..) |got, idx| {
+        try std.testing.expectEqualStrings(materialized.items[idx].text, got.text);
+        try std.testing.expectEqualStrings(materialized.items[idx].text2, got.text2);
+    }
+}
+
+test "layoutView warm frame allocates zero bytes for cached transcript" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var cache = LayoutCache{};
+    defer cache.reset(gpa);
+    var tail = TailLayoutCache{};
+    defer tail.reset(gpa);
+    var stream = StreamLayoutCache{};
+    defer stream.reset(gpa);
+
+    const turns: usize = 300;
+    const blocks = try gpa.alloc(RenderBlock, turns * 2);
+    defer gpa.free(blocks);
+    for (0..turns) |i| {
+        const tid: u64 = i + 1;
+        blocks[i * 2] = .{ .kind = .user_msg, .turn_id = tid, .text = @constCast("prompt line"), .label = @constCast("") };
+        blocks[i * 2 + 1] = .{ .kind = .assistant_msg, .turn_id = tid, .text = @constCast("reply line with https://marlin.wtf"), .label = @constCast("") };
+    }
+
+    var transcript = Transcript{
+        .io = threaded.io(),
+        .blocks = blocks,
+        .show_tool_transcript = false,
+        .state = .idle,
+        .layout_epoch = 0,
+        .delta = "",
+        .reasoning_delta = "",
+        .spinner_frame = 0,
+        .turn_started_ms = 0,
+        .call_started_ms = 0,
+        .stream_bytes = 0,
+        .stream_quiet_ms = 0,
+        .stream_status_at_ms = 0,
+        .approval = null,
+        .layout_cache = &cache,
+        .tail_layout_cache = &tail,
+        .stream_layout_cache = &stream,
+    };
+
+    // First call warms the persistent caches.
+    var warmup = std.heap.ArenaAllocator.init(gpa);
+    defer warmup.deinit();
+    const first = try layout.layoutView(warmup.allocator(), gpa, &transcript, 80);
+    try std.testing.expect(first.len() > 1000);
+
+    // Second idle call must not allocate from the frame arena at all.
+    const second = try layout.layoutView(std.testing.failing_allocator, gpa, &transcript, 80);
+    try std.testing.expectEqual(first.len(), second.len());
+    try std.testing.expectEqualStrings(first.at(0).text, second.at(0).text);
+    try std.testing.expectEqualStrings(first.at(first.len() - 1).text, second.at(second.len() - 1).text);
+}

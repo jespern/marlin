@@ -4425,9 +4425,9 @@ pub const App = struct {
     pub fn stageCodeBlockCopy(self: *App, line_index: usize) bool {
         var arena_state = std.heap.ArenaAllocator.init(self.gpa);
         defer arena_state.deinit();
-        const lines = layoutLines(arena_state.allocator(), self, @intCast(@min(self.term_cols, std.math.maxInt(u16)))) catch return false;
-        if (line_index >= lines.items.len) return false;
-        const payload = lines.items[line_index].copy_payload orelse return false;
+        const lines = layoutView(arena_state.allocator(), self, @intCast(@min(self.term_cols, std.math.maxInt(u16)))) catch return false;
+        if (line_index >= lines.len()) return false;
+        const payload = lines.at(line_index).copy_payload orelse return false;
         if (payload.len == 0) return false;
         self.clipboard_pending.clearRetainingCapacity();
         self.clipboard_pending.appendSlice(self.gpa, payload) catch return false;
@@ -5591,12 +5591,17 @@ pub fn transcriptView(app: *App) Transcript {
     };
 }
 
-pub fn layoutLines(arena: std.mem.Allocator, app: *App, width: u16) !std.ArrayList(Line) {
+pub fn layoutView(arena: std.mem.Allocator, app: *App, width: u16) !layout_mod.LineView {
     var transcript = transcriptView(app);
     if (shell_tab.live(app)) |shell| if (!shell_tab.showingFullScreen(app)) {
         transcript.extra_lines = try shell_tab.transcriptLines(shell, width);
     };
-    return layout_mod.layoutLines(arena, app.gpa, &transcript, width);
+    return layout_mod.layoutView(arena, app.gpa, &transcript, width);
+}
+
+pub fn layoutLines(arena: std.mem.Allocator, app: *App, width: u16) !std.ArrayList(Line) {
+    const view = try layoutView(arena, app, width);
+    return view.toArrayList(arena);
 }
 
 fn formatDiagnostics(gpa: std.mem.Allocator, report: proto.Diagnostics) ![]u8 {
@@ -6962,8 +6967,16 @@ pub fn run(
                 app.view.copy_pending = false;
                 if (app.selection()) |selection| {
                     const farena = frame_arena.allocator();
-                    const sel_lines = try layoutLines(farena, &app, @intCast(app.term_cols));
-                    const text = try selectedText(farena, vx.window(), sel_lines.items, selection);
+                    const sel_lines = try layoutView(farena, &app, @intCast(app.term_cols));
+                    const text = blk: {
+                        if (selection.lo.line >= sel_lines.len()) break :blk "";
+                        const last = @min(selection.hi.line, sel_lines.len() - 1);
+                        const slice = try sel_lines.copyRange(farena, selection.lo.line, last + 1);
+                        var adjusted = selection;
+                        adjusted.lo.line = 0;
+                        adjusted.hi.line = last - selection.lo.line;
+                        break :blk try selectedText(farena, vx.window(), slice, adjusted);
+                    };
                     if (text.len > 0) {
                         app.yank_register.clearRetainingCapacity();
                         app.yank_register.appendSlice(app.gpa, text) catch {};

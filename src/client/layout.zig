@@ -2821,17 +2821,108 @@ pub fn activePromptLineRange(transcript: *const Transcript) ?LineRange {
     };
 }
 
+const resolved_blank_line: [1]Line = .{.{ .text = "", .style = .{}, .links_resolved = true }};
+const plain_blank_line: [1]Line = .{.{ .text = "", .style = .{} }};
+
+/// Segmented view over the baked transcript cache, active turn tail cache,
+/// ephemeral live rows, and optional shell extra lines. Keeps per-frame
+/// assembly O(ephemeral) instead of copying every cached line into the frame
+/// arena on every draw.
+pub const LineView = struct {
+    segments: [6][]const Line = @splat(&.{}),
+    count: usize = 0,
+    total_len: usize = 0,
+
+    pub const empty: LineView = .{};
+
+    pub fn push(self: *LineView, slice: []const Line) void {
+        if (slice.len == 0) return;
+        self.segments[self.count] = slice;
+        self.count += 1;
+        self.total_len += slice.len;
+    }
+
+    pub fn len(self: LineView) usize {
+        return self.total_len;
+    }
+
+    pub fn at(self: LineView, index: usize) Line {
+        var remaining = index;
+        for (self.segments[0..self.count]) |seg| {
+            if (remaining < seg.len) return seg[remaining];
+            remaining -= seg.len;
+        }
+        unreachable;
+    }
+
+    pub fn last(self: LineView) ?Line {
+        if (self.count == 0) return null;
+        const seg = self.segments[self.count - 1];
+        return seg[seg.len - 1];
+    }
+
+    pub fn copyRange(self: LineView, arena: std.mem.Allocator, start: usize, end: usize) ![]Line {
+        const clamped_end = @min(end, self.total_len);
+        if (start >= clamped_end) return &.{};
+        const out = try arena.alloc(Line, clamped_end - start);
+        var out_idx: usize = 0;
+        var pos: usize = 0;
+        for (self.segments[0..self.count]) |seg| {
+            const seg_end = pos + seg.len;
+            if (seg_end > start and pos < clamped_end) {
+                const lo = start -| pos;
+                const hi = @min(seg.len, clamped_end - pos);
+                const chunk = seg[lo..hi];
+                @memcpy(out[out_idx .. out_idx + chunk.len], chunk);
+                out_idx += chunk.len;
+            }
+            pos = seg_end;
+            if (pos >= clamped_end) break;
+        }
+        return out;
+    }
+
+    pub fn toArrayList(self: LineView, arena: std.mem.Allocator) !std.ArrayList(Line) {
+        var out: std.ArrayList(Line) = .empty;
+        try out.ensureTotalCapacity(arena, self.total_len);
+        for (self.segments[0..self.count]) |seg| {
+            out.appendSliceAssumeCapacity(seg);
+        }
+        return out;
+    }
+};
+
+fn isPlainBlank(line: Line) bool {
+    return line.text.len == 0 and line.text2.len == 0 and line.text3.len == 0 and line.fill_style == null;
+}
+
+fn blankLineAfter(arena: std.mem.Allocator, prev_last: ?Line, lines: *std.ArrayList(Line)) !void {
+    const prev = if (lines.items.len > 0) lines.items[lines.items.len - 1] else (prev_last orelse return);
+    if (isPlainBlank(prev)) return;
+    try lines.append(arena, .{ .text = "", .style = .{} });
+}
+
 pub fn layoutLines(
     arena: std.mem.Allocator,
     gpa: std.mem.Allocator,
     transcript: *Transcript,
     width: u16,
 ) !std.ArrayList(Line) {
-    var lines: std.ArrayList(Line) = .empty;
+    const view = try layoutView(arena, gpa, transcript, width);
+    return view.toArrayList(arena);
+}
+
+pub fn layoutView(
+    arena: std.mem.Allocator,
+    gpa: std.mem.Allocator,
+    transcript: *Transcript,
+    width: u16,
+) !LineView {
+    var view: LineView = .empty;
     const w: usize = if (width == 0) 80 else width;
 
     // Completed turns bake once into the persistent cache; each frame then
-    // costs O(active turn), not O(session). Any key change or epoch bump
+    // costs O(ephemeral), not O(session). Any key change or epoch bump
     // (session switch, echo reconcile) rebuilds from scratch.
     const cache = transcript.layout_cache;
     if (cache.width != w or cache.expanded != transcript.show_tool_transcript or
@@ -2852,7 +2943,7 @@ pub fn layoutLines(
         try resolveLineLinks(bake_alloc, cache.lines.items[prev..]);
         cache.covered = stable;
     }
-    try lines.appendSlice(arena, cache.lines.items);
+    view.push(cache.lines.items);
 
     const tail_cache = transcript.tail_layout_cache;
     if (tail_cache.start != cache.covered or tail_cache.end != transcript.blocks.len or
@@ -2877,37 +2968,39 @@ pub fn layoutLines(
     // own empty list, so its first section's leading blank (a no-op at the
     // top of any range) must be restored here. Ranges split at turn
     // boundaries, so the seam is always a section start, never mid-group.
-    if (rangeSeamNeedsBlank(lines.items, tail_cache.lines.items))
-        try lines.append(arena, .{ .text = "", .style = .{} });
-    try lines.appendSlice(arena, tail_cache.lines.items);
+    if (rangeSeamNeedsBlank(cache.lines.items, tail_cache.lines.items))
+        view.push(&resolved_blank_line);
+    view.push(tail_cache.lines.items);
 
+    const prefix_last = view.last();
+    var ephemeral: std.ArrayList(Line) = .empty;
     const live_timestamp: ?i64 = if (transcript.phase_started_ms > 0) transcript.phase_started_ms else if (transcript.turn_started_ms > 0) transcript.turn_started_ms else if (transcript.blocks.len > 0) transcript.blocks[transcript.blocks.len - 1].timestamp_ms else null;
     // Live thinking follows the latest few wrapped lines. Expanded transcripts
     // expose the full stream, just as they do for completed reasoning.
     if (transcript.reasoning_delta.len > 0) {
-        try blankLine(arena, &lines);
-        const first = lines.items.len;
-        defer stampOutputLines(lines.items[first..], live_timestamp);
+        try blankLineAfter(arena, prefix_last, &ephemeral);
+        const first = ephemeral.items.len;
+        defer stampOutputLines(ephemeral.items[first..], live_timestamp);
         if (transcript.show_tool_transcript)
-            try wrapReasoningCard(arena, &lines, transcript.reasoning_delta, w)
+            try wrapReasoningCard(arena, &ephemeral, transcript.reasoning_delta, w)
         else
-            try wrapReasoningPreview(arena, &lines, transcript.reasoning_delta, w, true);
+            try wrapReasoningPreview(arena, &ephemeral, transcript.reasoning_delta, w, true);
     }
     if (transcript.delta.len > 0) {
-        const first = lines.items.len;
-        defer stampOutputLines(lines.items[first..], live_timestamp);
-        try blankLine(arena, &lines);
+        const first = ephemeral.items.len;
+        defer stampOutputLines(ephemeral.items[first..], live_timestamp);
+        try blankLineAfter(arena, prefix_last, &ephemeral);
         try transcript.stream_layout_cache.update(gpa, transcript.delta, w);
-        try transcript.stream_layout_cache.appendTo(arena, &lines, transcript.stream_reveal_rows);
+        try transcript.stream_layout_cache.appendTo(arena, &ephemeral, transcript.stream_reveal_rows);
     } else if (transcript.state == .running and transcript.show_working_ticker and
         (transcript.reasoning_delta.len == 0 or transcript.guest_activity.len > 0))
     {
-        try blankLine(arena, &lines);
+        try blankLineAfter(arena, prefix_last, &ephemeral);
         if (transcript.guest_activity.len > 0) {
-            try appendGuestActivityChildren(arena, &lines, transcript.guest_activity, transcript.blocks, transcript.sessions, "", 0, nowWallMs(transcript.io), live_timestamp);
+            try appendGuestActivityChildren(arena, &ephemeral, transcript.guest_activity, transcript.blocks, transcript.sessions, "", 0, nowWallMs(transcript.io), live_timestamp);
         }
         if (transcript.reasoning_delta.len == 0) {
-            try blankLine(arena, &lines);
+            try blankLineAfter(arena, prefix_last, &ephemeral);
             const head = try std.fmt.allocPrint(arena, "{s} ", .{
                 spinner_frames[transcript.spinner_frame % spinner_frames.len],
             });
@@ -2933,7 +3026,7 @@ pub fn layoutLines(
                     head.len + word.len + detail.shell_offset,
                 ));
             }
-            try lines.append(arena, .{
+            try ephemeral.append(arena, .{
                 .timestamp_ms = live_timestamp,
                 .text = head,
                 .style = Palette.working,
@@ -2948,38 +3041,43 @@ pub fn layoutLines(
 
     // Approval card.
     if (transcript.approval) |approval| {
-        const first = lines.items.len;
-        defer stampOutputLines(lines.items[first..], live_timestamp);
-        try blankLine(arena, &lines);
+        const first = ephemeral.items.len;
+        defer stampOutputLines(ephemeral.items[first..], live_timestamp);
+        try blankLineAfter(arena, prefix_last, &ephemeral);
         const arg = (try toolDisplayArgDecoded(arena, approval.tool, approval.args, transcript.cwd)) orelse "";
         const card = try std.fmt.allocPrint(arena, "⚠ approve {s}{s}{s} ?  [y]es / [n]o", .{
             toolDisplayName(approval.tool),
             if (arg.len > 0) " " else "",
             arg,
         });
-        try wrapPrefixed(arena, &lines, "", card, Palette.approval_card, w);
+        try wrapPrefixed(arena, &ephemeral, "", card, Palette.approval_card, w);
     }
 
     // Question card: the agent asked the user to choose. Numbered options
     // answer on their digit; the composer answers in the user's own words.
     if (transcript.question) |question| {
-        const first = lines.items.len;
-        defer stampOutputLines(lines.items[first..], live_timestamp);
-        try blankLine(arena, &lines);
+        const first = ephemeral.items.len;
+        defer stampOutputLines(ephemeral.items[first..], live_timestamp);
+        try blankLineAfter(arena, prefix_last, &ephemeral);
         const head = try std.fmt.allocPrint(arena, "? {s}", .{question.question});
-        try wrapPrefixed(arena, &lines, "", head, Palette.approval_card, w);
+        try wrapPrefixed(arena, &ephemeral, "", head, Palette.approval_card, w);
         for (question.options[0..question.count], 1..) |option, n| {
             const row = try std.fmt.allocPrint(arena, "[{d}] {s}", .{ n, option });
-            try wrapPrefixed(arena, &lines, "  ", row, .{}, w);
+            try wrapPrefixed(arena, &ephemeral, "  ", row, .{}, w);
         }
-        try wrapPrefixed(arena, &lines, "  ", "1-9 picks · or type your own answer and press Enter", Palette.tool_out, w);
+        try wrapPrefixed(arena, &ephemeral, "  ", "1-9 picks · or type your own answer and press Enter", Palette.tool_out, w);
     }
-    try resolveLineLinks(arena, lines.items);
+    if (ephemeral.items.len > 0) {
+        try resolveLineLinks(arena, ephemeral.items);
+        view.push(ephemeral.items);
+    }
     if (transcript.extra_lines.len > 0) {
-        try blankLine(arena, &lines);
-        try lines.appendSlice(arena, transcript.extra_lines);
+        if (view.last()) |prev| {
+            if (!isPlainBlank(prev)) view.push(&plain_blank_line);
+        }
+        view.push(transcript.extra_lines);
     }
-    return lines;
+    return view;
 }
 
 pub fn extractHighlightArg(tool_name: []const u8, args_json: []const u8) ?[]const u8 {

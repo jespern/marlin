@@ -858,9 +858,9 @@ pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
     if (shell_tab.live(app)) |shell| if (!shell_full_screen) {
         transcript.extra_lines = try shell_tab.transcriptLines(shell, w);
     };
-    var lines: std.ArrayList(Line) = if (shell_full_screen) .empty else try layout_mod.layoutLines(arena, app.gpa, &transcript, w);
+    const lines: layout_mod.LineView = if (shell_full_screen) .empty else try layout_mod.layoutView(arena, app.gpa, &transcript, w);
     if (shell_full_screen) try shell_tab.drawFullScreen(app, arena, win.child(.{ .y_off = @intCast(top_rows), .height = @intCast(view_h) }));
-    const total = lines.items.len;
+    const total = lines.len();
     if (app.search.target_seq > 0 and !app.view.history_loading) {
         var target_index: ?usize = null;
         for (app.view.blocks.items, 0..) |rendered, index| {
@@ -944,8 +944,8 @@ pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
         const displayed_len = @min(sticky_prompt.len, pinned_budget - 1);
         const truncated = displayed_len < sticky_prompt.len;
         const copied_len = displayed_len - @intFromBool(truncated);
-        for (lines.items[sticky_prompt.start..][0..copied_len], sticky_prompt.start..) |ln, abs_line| {
-            var pinned_line = ln;
+        for (sticky_prompt.start..sticky_prompt.start + copied_len) |abs_line| {
+            var pinned_line = lines.at(abs_line);
             // The sticky copy is navigation chrome rather than an editable
             // composer. Give its first content row a distinct anchored mark;
             // the durable prompt in ordinary scrollback keeps the usual ❯.
@@ -960,7 +960,7 @@ pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
                 .text = " … scroll up for the full prompt",
                 .style = Palette.prompt_text,
                 .fill_style = Palette.prompt_panel,
-                .timestamp_ms = lines.items[sticky_prompt.start + copied_len].timestamp_ms,
+                .timestamp_ms = lines.at(sticky_prompt.start + copied_len).timestamp_ms,
             },
             .abs_line = sticky_prompt.start + copied_len,
             .selectable = false,
@@ -977,8 +977,8 @@ pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
         const body_floor = sticky_prompt.start + sticky_prompt.len;
         const body_first = @max(body_floor, total -| body_capacity);
         const body_end = @min(body_first + body_capacity, total);
-        for (lines.items[body_first..body_end], body_first..) |ln, abs_line| {
-            try visible.append(arena, .{ .line = ln, .abs_line = abs_line, .selectable = true });
+        for (body_first..body_end) |abs_line| {
+            try visible.append(arena, .{ .line = lines.at(abs_line), .abs_line = abs_line, .selectable = true });
         }
         app.view.last_pinned_start = sticky_prompt.start;
         app.view.last_pinned_rows = pinned_rows;
@@ -988,8 +988,8 @@ pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
     } else {
         const first_visible = (total -| view_h) -| app.view.scroll_up;
         const end_visible = @min(first_visible + view_h, total);
-        for (lines.items[first_visible..end_visible], first_visible..) |ln, abs_line| {
-            try visible.append(arena, .{ .line = ln, .abs_line = abs_line, .selectable = true });
+        for (first_visible..end_visible) |abs_line| {
+            try visible.append(arena, .{ .line = lines.at(abs_line), .abs_line = abs_line, .selectable = true });
         }
         app.view.last_pinned_start = 0;
         app.view.last_pinned_rows = 0;

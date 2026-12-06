@@ -23,9 +23,9 @@ fn searchLines(self: *App, query: []const u8) void {
     var arena = std.heap.ArenaAllocator.init(self.gpa);
     defer arena.deinit();
     const width: u16 = @intCast(std.math.clamp(self.term_cols, 1, std.math.maxInt(u16)));
-    const lines = tui.layoutLines(arena.allocator(), self, width) catch return;
-    for (lines.items, 0..) |line, index| {
-        const text = @import("render.zig").lineText(arena.allocator(), line) catch continue;
+    const lines = tui.layoutView(arena.allocator(), self, width) catch return;
+    for (0..lines.len()) |index| {
+        const text = @import("render.zig").lineText(arena.allocator(), lines.at(index)) catch continue;
         if (containsIgnoreCase(text, query) != null) self.search.line_hits.append(self.gpa, index) catch return;
     }
     self.picker_filter.clearRetainingCapacity();
