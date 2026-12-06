@@ -1541,3 +1541,408 @@ test "model_list queues concurrent waiters while a catalog fetch is already runn
         try std.testing.expect(client.outbox.tryPop(io) == null);
     }
 }
+
+const StopClientIoTestJob = struct {
+    daemon: *daemon_mod.Daemon,
+    client: *daemon_mod.Client,
+    done: std.atomic.Value(bool) = .init(false),
+
+    fn run(job: *StopClientIoTestJob) void {
+        job.daemon.stopClientIo(job.client);
+        job.done.store(true, .release);
+    }
+};
+
+fn waitTestFlag(io: std.Io, flag: *const std.atomic.Value(bool), timeout_ms: u32) bool {
+    var elapsed: u32 = 0;
+    while (elapsed < timeout_ms) : (elapsed += 10) {
+        if (flag.load(.acquire)) return true;
+        io.sleep(.fromMilliseconds(10), .awake) catch return false;
+    }
+    return flag.load(.acquire);
+}
+
+test "session cwd resolves relative paths and requires an existing directory" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var temp = try @import("../testing/temp_dir.zig").Dir.initFromProcess(gpa, io, "marlin-session-cwd");
+    defer temp.deinit();
+    const child = try std.fs.path.join(gpa, &.{ temp.path, "child" });
+    defer gpa.free(child);
+    try std.Io.Dir.cwd().createDirPath(io, child);
+
+    const resolved = try daemon_mod.resolveSessionCwd(gpa, io, temp.path, "child/../child", null);
+    defer gpa.free(resolved);
+    const expected = try std.Io.Dir.realPathFileAbsoluteAlloc(io, child, gpa);
+    defer gpa.free(expected);
+    try std.testing.expectEqualStrings(expected, resolved);
+
+    const home = try daemon_mod.resolveSessionCwd(gpa, io, child, "~", temp.path);
+    defer gpa.free(home);
+    const expected_home = try std.Io.Dir.realPathFileAbsoluteAlloc(io, temp.path, gpa);
+    defer gpa.free(expected_home);
+    try std.testing.expectEqualStrings(expected_home, home);
+
+    const home_child = try daemon_mod.resolveSessionCwd(gpa, io, temp.path, "~/child", temp.path);
+    defer gpa.free(home_child);
+    try std.testing.expectEqualStrings(expected, home_child);
+
+    try std.testing.expectError(error.NoHome, daemon_mod.resolveSessionCwd(gpa, io, temp.path, "~", null));
+    try std.testing.expectError(error.FileNotFound, daemon_mod.resolveSessionCwd(gpa, io, temp.path, "missing", null));
+    try std.testing.expectError(error.InvalidPath, daemon_mod.resolveSessionCwd(gpa, io, temp.path, "  \t", null));
+}
+
+test "root turns derive titles from substantive prompts" {
+    try std.testing.expectEqualStrings("integrating tetris client", daemon_mod.turnTitle(.root, .auto, "  integrating tetris client  \nextra context").?);
+    try std.testing.expectEqualStrings("fix CI", daemon_mod.turnTitle(.root, .auto, "fix CI").?);
+    try std.testing.expectEqualStrings("commit it", daemon_mod.turnTitle(.root, .none, "commit it").?);
+    try std.testing.expect(daemon_mod.turnTitle(.root, .auto, "  \nignored") == null);
+    try std.testing.expect(daemon_mod.turnTitle(.task_child, .auto, "child prompt") == null);
+    try std.testing.expect(daemon_mod.turnTitle(.review_child, .auto, "review prompt") == null);
+}
+
+test "generic follow-ups preserve an existing root title" {
+    const prompts = [_][]const u8{
+        "commit it",
+        "OK, commit it!",
+        "continue please",
+        "yeah",
+        "do it",
+        "fix that",
+        "run the tests",
+        "try again",
+    };
+    for (prompts) |prompt| try std.testing.expect(daemon_mod.turnTitle(.root, .auto, prompt) == null);
+}
+
+test "only successful child turns auto-archive" {
+    try std.testing.expect(daemon_mod.shouldAutoArchiveChild(.task_child, false, null));
+    try std.testing.expect(daemon_mod.shouldAutoArchiveChild(.review_child, false, null));
+    try std.testing.expect(!daemon_mod.shouldAutoArchiveChild(.root, false, null));
+    try std.testing.expect(!daemon_mod.shouldAutoArchiveChild(.task_child, true, null));
+    try std.testing.expect(!daemon_mod.shouldAutoArchiveChild(.task_child, false, "provider failed"));
+}
+
+test "only healthy root round checkpoints auto-continue" {
+    try std.testing.expect(daemon_mod.shouldAutoContinueRoundBudget(.root, true, false, null, false));
+    try std.testing.expect(!daemon_mod.shouldAutoContinueRoundBudget(.task_child, true, false, null, false));
+    try std.testing.expect(!daemon_mod.shouldAutoContinueRoundBudget(.root, false, false, null, false));
+    try std.testing.expect(!daemon_mod.shouldAutoContinueRoundBudget(.root, true, true, null, false));
+    try std.testing.expect(!daemon_mod.shouldAutoContinueRoundBudget(.root, true, false, "failed", false));
+    try std.testing.expect(!daemon_mod.shouldAutoContinueRoundBudget(.root, true, false, null, true));
+}
+
+test "turn phase status carries running phase metadata" {
+    const gpa = std.testing.allocator;
+    const line = try daemon_mod.encodeTurnPhaseStatus(gpa, 42, .tool, 12_000, 3_000, true);
+    defer gpa.free(line);
+
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const msg = try proto.decode(proto.DaemonMsg, arena_state.allocator(), line);
+    try std.testing.expectEqual(@as(u64, 42), msg.status.sid);
+    try std.testing.expectEqual(proto.SessionState.running, msg.status.state);
+    try std.testing.expectEqual(proto.TurnPhase.tool, msg.status.phase.?);
+    try std.testing.expectEqual(@as(u64, 12_000), msg.status.turn_ms.?);
+    try std.testing.expectEqual(@as(u64, 3_000), msg.status.phase_ms.?);
+    try std.testing.expect(msg.status.usage_credits.?);
+}
+
+test "instance lock rejects a second daemon and recovers on close" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var temp = try @import("../testing/temp_dir.zig").Dir.initFromProcess(gpa, io, "marlin-instance-lock");
+    defer temp.deinit();
+    const path = try std.fs.path.join(gpa, &.{ temp.path, "daemon.lock" });
+    defer gpa.free(path);
+
+    var first = try daemon_mod.acquireInstanceLock(io, path);
+    try std.testing.expectError(error.DaemonAlreadyRunning, daemon_mod.acquireInstanceLock(io, path));
+    first.close(io);
+    var replacement = try daemon_mod.acquireInstanceLock(io, path);
+    replacement.close(io);
+}
+
+test "client teardown interrupts a writer blocked on a non-reading peer" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    const queue = @import("../core/queue.zig");
+
+    const address = std.Io.net.IpAddress.parse("127.0.0.1", 0) catch unreachable;
+    var server = try address.listen(io, .{ .reuse_address = true });
+    defer server.deinit(io);
+    var peer = try server.socket.address.connect(io, .{ .mode = .stream });
+    defer peer.close(io);
+    var client_stream = try server.accept(io);
+    defer client_stream.close(io);
+
+    var daemon: daemon_mod.Daemon = undefined;
+    daemon.outgoing = null;
+    daemon.predecessor_fd = -1;
+    daemon.predecessor_reader = null;
+    daemon.handed_over = false;
+    daemon.web_deferred = false;
+    daemon.gpa = gpa;
+    daemon.io = io;
+    var client = daemon_mod.Client{
+        .id = 1,
+        .stream = client_stream,
+        .outbox = queue.Mpsc(daemon_mod.OutboundLine).init(gpa),
+    };
+    defer client.outbox.deinit();
+    client.writer_thread = try std.Thread.spawn(.{}, daemon_mod.Daemon.clientWriter, .{ &daemon, &client });
+
+    const line = try gpa.alloc(u8, 8 * 1024 * 1024);
+    @memset(line, 'x');
+    const queued_seq = daemon.enqueueLine(&client, line).?;
+    var spin: u32 = 0;
+    while (client.queued_outbox_bytes.load(.acquire) != 0 and spin < 100) : (spin += 1)
+        io.sleep(.fromMilliseconds(10), .awake) catch {};
+    try std.testing.expectEqual(@as(usize, 0), client.queued_outbox_bytes.load(.acquire));
+    // Dequeue/write-start is not delivery: the writer is blocked in write(2)
+    // and must not publish this sequence as flushed.
+    try std.testing.expect(client.flushed_outbox_seq.load(.acquire) < queued_seq);
+
+    var stop = StopClientIoTestJob{ .daemon = &daemon, .client = &client };
+    const stop_thread = try std.Thread.spawn(.{}, StopClientIoTestJob.run, .{&stop});
+    if (!waitTestFlag(io, &stop.done, 2_000)) {
+        // Test cleanup must remain finite even if the regression returns.
+        peer.shutdown(io, .both) catch {};
+        stop_thread.join();
+        return error.ClientWriterTeardownHung;
+    }
+    stop_thread.join();
+}
+
+test "slow-client outbox is bounded" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    const queue = @import("../core/queue.zig");
+
+    const address = std.Io.net.IpAddress.parse("127.0.0.1", 0) catch unreachable;
+    var server = try address.listen(io, .{ .reuse_address = true });
+    defer server.deinit(io);
+    var peer = try server.socket.address.connect(io, .{ .mode = .stream });
+    defer peer.close(io);
+    var client_stream = try server.accept(io);
+    defer client_stream.close(io);
+
+    var daemon: daemon_mod.Daemon = undefined;
+    daemon.outgoing = null;
+    daemon.predecessor_fd = -1;
+    daemon.predecessor_reader = null;
+    daemon.handed_over = false;
+    daemon.web_deferred = false;
+    daemon.gpa = gpa;
+    daemon.io = io;
+    var client = daemon_mod.Client{
+        .id = 9,
+        .stream = client_stream,
+        .outbox = queue.Mpsc(daemon_mod.OutboundLine).init(gpa),
+        .queued_outbox_bytes = .init(daemon_mod.max_client_outbox_bytes),
+    };
+    defer client.outbox.deinit();
+    const rejected = try gpa.dupe(u8, "x");
+    _ = daemon.enqueueLine(&client, rejected);
+    try std.testing.expect(client.outbox.closed);
+    try std.testing.expectEqual(daemon_mod.max_client_outbox_bytes, client.queued_outbox_bytes.load(.acquire));
+}
+
+test "OpenRouter catalog normalizes pricing and tolerates bad entries" {
+    const gpa = std.testing.allocator;
+    const models = try daemon_mod.parseCatalog(gpa,
+        \\{"data":[
+        \\  {"id":"paid","pricing":{"prompt":"0.000003","completion":"0.000015"}},
+        \\  {"id":"free","pricing":{"prompt":"0","completion":0}},
+        \\  {"id":"tiered","pricing":[{"prompt":"0.000002","completion":"0.000012"},{"prompt":"0.000004","completion":"0.000018","min_context":200000}]},
+        \\  {"id":"numeric","pricing":{"prompt":0.000001,"completion":0.0000025}},
+        \\  {"id":"broken","pricing":{"prompt":"not-a-number","completion":-1}},
+        \\  {"id":""}, 7, {"name":"missing id"}
+        \\]}
+    );
+    defer {
+        for (models) |model| gpa.free(model.id);
+        gpa.free(models);
+    }
+
+    try std.testing.expectEqual(@as(usize, 5), models.len);
+    try std.testing.expectEqualStrings("openrouter/broken", models[0].id);
+    try std.testing.expectEqual(@as(?f64, null), models[0].input_per_million);
+    try std.testing.expectEqual(@as(?f64, null), models[0].output_per_million);
+    try std.testing.expectEqualStrings("openrouter/free", models[1].id);
+    try std.testing.expectEqual(@as(?f64, 0), models[1].input_per_million);
+    try std.testing.expectEqual(@as(?f64, 0), models[1].output_per_million);
+    try std.testing.expectApproxEqAbs(@as(f64, 1), models[2].input_per_million.?, 0.000001);
+    try std.testing.expectApproxEqAbs(@as(f64, 2.5), models[2].output_per_million.?, 0.000001);
+    try std.testing.expectApproxEqAbs(@as(f64, 3), models[3].input_per_million.?, 0.000001);
+    try std.testing.expectApproxEqAbs(@as(f64, 15), models[3].output_per_million.?, 0.000001);
+    try std.testing.expect(models[4].tiered);
+    try std.testing.expectApproxEqAbs(@as(f64, 2), models[4].input_per_million.?, 0.000001);
+    try std.testing.expectApproxEqAbs(@as(f64, 12), models[4].output_per_million.?, 0.000001);
+}
+
+test "OpenRouter catalog rejects a malformed envelope" {
+    try std.testing.expectError(
+        error.InvalidCatalog,
+        daemon_mod.parseCatalog(std.testing.allocator, "{\"data\":{}}"),
+    );
+}
+
+test "a dying bridge client unparks its session's parked cc approval" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var daemon: daemon_mod.Daemon = undefined;
+    daemon.outgoing = null;
+    daemon.predecessor_fd = -1;
+    daemon.predecessor_reader = null;
+    daemon.handed_over = false;
+    daemon.web_deferred = false;
+    daemon.gpa = gpa;
+    daemon.io = io;
+    daemon.store = try store.Store.open(gpa, null);
+    defer daemon.store.close();
+    daemon.clients = .empty;
+    daemon.clients_mutex = .init;
+    daemon.presence = .{};
+    daemon.shells = .empty;
+    daemon.agent_waits = .empty;
+    daemon.bridge_tasks = .empty;
+    defer daemon.clients.deinit(gpa);
+    daemon.sessions = .empty;
+    defer daemon.sessions.deinit(gpa);
+
+    var session = daemon_mod.Session{
+        .id = 11,
+        .model = try gpa.dupe(u8, "claudecode/default"),
+        .cwd = try gpa.dupe(u8, "/tmp"),
+    };
+    defer gpa.free(session.model);
+    defer gpa.free(session.cwd);
+    session.state = .awaiting_approval;
+    session.cc_pending = .{ .approval_id = 7, .client_id = 3 };
+    session.pending_approval_line = try gpa.dupe(u8, "{\"approval_request\":{}}");
+    defer if (session.pending_approval_line) |line| gpa.free(line);
+    try daemon.sessions.put(gpa, session.id, &session);
+
+    // An unrelated client dying must not touch the parked prompt.
+    daemon.dropCcPendingForClient(2);
+    try std.testing.expect(session.cc_pending != null);
+    try std.testing.expectEqual(proto.SessionState.awaiting_approval, session.state);
+
+    // The bridge client dying must clear the prompt and return the session
+    // to running — the delegated turn itself never stopped.
+    daemon.dropCcPendingForClient(3);
+    try std.testing.expect(session.cc_pending == null);
+    try std.testing.expect(session.pending_approval_line == null);
+    try std.testing.expectEqual(proto.SessionState.running, session.state);
+}
+
+test "a /permissions grant survives the unload/rehydrate cycle" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    const approval = @import("approval.zig");
+
+    var daemon: daemon_mod.Daemon = undefined;
+    daemon.outgoing = null;
+    daemon.predecessor_fd = -1;
+    daemon.predecessor_reader = null;
+    daemon.handed_over = false;
+    daemon.web_deferred = false;
+    daemon.gpa = gpa;
+    daemon.io = io;
+    daemon.store = try store.Store.open(gpa, null);
+    defer daemon.store.close();
+    daemon.cfg = .{};
+    daemon.network = .{ .gpa = gpa };
+    daemon.clients = .empty;
+    daemon.clients_mutex = .init;
+    daemon.presence = .{};
+    daemon.shells = .empty;
+    daemon.agent_waits = .empty;
+    daemon.bridge_tasks = .empty;
+    defer daemon.clients.deinit(gpa);
+    daemon.sessions = .empty;
+    defer daemon.sessions.deinit(gpa);
+
+    try daemon.store.createSession(11, 0, "/tmp", "m", .auto);
+
+    // Grant full access the way session_set_approvals does.
+    const session = (try daemon.getOrLoadSession(11)).?;
+    try std.testing.expectEqual(approval.Mode.default, session.approval_mode);
+    session.approval_mode = .auto;
+    session.approval_mode_live.store(@backingInt(approval.Mode.auto), .release);
+    try daemon.store.setSessionApprovals(11, .auto);
+
+    // The working set unloads the idle session (turn_done eviction, tab
+    // switch); rehydration must not silently revoke the grant.
+    daemon.unloadSession(11);
+    try std.testing.expect(daemon.sessions.get(11) == null);
+    const rehydrated = (try daemon.getOrLoadSession(11)).?;
+    defer daemon.unloadSession(11);
+    try std.testing.expectEqual(approval.Mode.auto, rehydrated.approval_mode);
+    try std.testing.expectEqual(
+        @backingInt(approval.Mode.auto),
+        rehydrated.approval_mode_live.load(.acquire),
+    );
+
+    // Revocation clears the retained grant the same way.
+    try daemon.store.setSessionApprovals(11, .default);
+    daemon.unloadSession(11);
+    const reloaded = (try daemon.getOrLoadSession(11)).?;
+    try std.testing.expectEqual(approval.Mode.default, reloaded.approval_mode);
+}
+
+test "a disconnected requester cannot leave a delayed reboot armed" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+
+    var daemon: daemon_mod.Daemon = undefined;
+    daemon.outgoing = null;
+    daemon.predecessor_fd = -1;
+    daemon.predecessor_reader = null;
+    daemon.handed_over = false;
+    daemon.web_deferred = false;
+    daemon.gpa = gpa;
+    daemon.io = threaded.io();
+    daemon.clients = .empty;
+    daemon.clients_mutex = .init;
+    daemon.presence = .{};
+    daemon.shells = .empty;
+    daemon.agent_waits = .empty;
+    daemon.bridge_tasks = .empty;
+    defer daemon.clients.deinit(gpa);
+    daemon.sessions = .empty;
+    defer daemon.sessions.deinit(gpa);
+
+    daemon.reboot_suspend = false;
+    daemon.pending_reboot = 41;
+    try daemon.handleEvent(.{ .client_gone = .{ .client_id = 7 } });
+    try std.testing.expectEqual(@as(?u64, 41), daemon.pending_reboot);
+
+    try daemon.handleEvent(.{ .client_gone = .{ .client_id = 41 } });
+    try std.testing.expectEqual(@as(?u64, null), daemon.pending_reboot);
+}
+
+test "model display names for scrollback notes take the id's last segment" {
+    try std.testing.expectEqualStrings(
+        "claude-sonnet-4.5",
+        daemon_mod.Daemon.modelDisplayName("openrouter/anthropic/claude-sonnet-4.5"),
+    );
+    try std.testing.expectEqualStrings("fable", daemon_mod.Daemon.modelDisplayName("claudecode/fable"));
+    // No slash: the whole id is the name.
+    try std.testing.expectEqualStrings("local", daemon_mod.Daemon.modelDisplayName("local"));
+}

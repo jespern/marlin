@@ -67,7 +67,7 @@ answer is no. Standing walls: README Principles, and ARCHITECTURE
   or its tests will silently not run.
 - Tests live in sibling `<name>_test.zig` files, per `docs/TESTING.md`.
   Prefer real filesystem/process/network-boundary probes; fake external peers
-  rather than internal components. Existing inline daemon tests await migration.
+  rather than internal components.
 - Tool/runtime errors are data returned to the model, never crashes.
 - Comments are sparse and explain constraints the code can't express; no
   change-narration.

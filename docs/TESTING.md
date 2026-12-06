@@ -38,9 +38,7 @@ is compiled. Shared fixtures go in `src/testing/`. Every test file is forced
 through the compiler by the import block at the bottom of `src/main.zig` —
 when you add one, add it there or its tests silently never run.
 
-(Migration status, 2026-09-04: every module is converted except
-`daemon/daemon.zig`, which had uncommitted work in flight at the time. Move
-its tests when that work lands.)
+New tests always go in the sibling `*_test.zig` file.
 
 **The bug rule: every bug found at a higher layer gets reproduced as a test at
 the LOWEST layer that can express it** — a protocol bug becomes a unit test on
