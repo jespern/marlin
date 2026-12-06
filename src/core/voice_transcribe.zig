@@ -42,15 +42,23 @@ pub fn transcribe(gpa: std.mem.Allocator, io: Io, environ: *const std.process.En
     const tmp_root = environ.get("TMPDIR") orelse "/tmp";
     var nonce: [8]u8 = undefined;
     io.random(&nonce);
-    const dir = try std.fmt.allocPrint(arena, "{s}/marlin-dictation-{x}", .{ std.mem.trimEnd(u8, tmp_root, "/"), std.mem.readInt(u64, &nonce, .little) });
-    try Io.Dir.cwd().createDirPath(io, dir);
+    const dir_z = try std.fmt.allocPrintSentinel(arena, "{s}/marlin-dictation-{x}", .{ std.mem.trimEnd(u8, tmp_root, "/"), std.mem.readInt(u64, &nonce, .little) }, 0);
+    const dir: []const u8 = dir_z;
+    if (std.c.mkdir(dir_z, 0o700) != 0) {
+        try Io.Dir.cwd().createDirPath(io, dir);
+        _ = std.c.chmod(dir_z, 0o700);
+    }
     defer Io.Dir.cwd().deleteTree(io, dir) catch {};
     const clip = try std.fs.path.join(arena, &.{ dir, "clip" });
     const wav = try std.fs.path.join(arena, &.{ dir, "clip.wav" });
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = clip, .data = audio });
+    {
+        const clip_file = try Io.Dir.cwd().createFile(io, clip, .{ .exclusive = true, .permissions = @fromBackingInt(@intCast(0o600)) });
+        defer clip_file.close(io);
+        try clip_file.writeStreamingAll(io, audio);
+    }
 
     const convert = try std.process.run(arena, io, .{
-        .argv = &.{ rt.ffmpeg, "-hide_banner", "-loglevel", "error", "-i", clip, "-ac", "1", "-ar", "16000", "-y", wav },
+        .argv = &.{ rt.ffmpeg, "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "file", "-i", clip, "-ac", "1", "-ar", "16000", "-y", wav },
         .environ_map = environ,
         .stdout_limit = .limited(64 * 1024),
         .stderr_limit = .limited(64 * 1024),

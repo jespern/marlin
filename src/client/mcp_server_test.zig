@@ -97,6 +97,8 @@ test "a 2026-07-28 request must carry its _meta and repeat it in headers" {
         .{ .body = body, .version_header = "2026-07-28", .method_header = "tools/call", .name_header = "attention", .grant = both },
         .{ .body = body, .version_header = "2026-07-28", .method_header = null, .name_header = "sessions", .grant = both },
         .{ .body = body, .version_header = "2026-07-28", .method_header = "tools/call", .name_header = null, .grant = both },
+        // Degenerate overlapping prefix/suffix `=?base64?=` must reject cleanly, never panic.
+        .{ .body = body, .version_header = "2026-07-28", .method_header = "=?base64?=", .name_header = "sessions", .grant = both },
     }) |req| {
         const response = try mcp_server.handle(arena, req, fake.backend());
         try std.testing.expectEqual(@as(u16, 400), response.status);

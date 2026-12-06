@@ -306,8 +306,13 @@ fn isLegacy(version: []const u8) bool {
 /// Non-ASCII values arrive as `=?base64?…?=`.
 fn headerMatches(header: ?[]const u8, want: []const u8) bool {
     const value = header orelse return false;
-    if (std.mem.startsWith(u8, value, "=?base64?") and std.mem.endsWith(u8, value, "?=")) {
-        const encoded = value["=?base64?".len .. value.len - 2];
+    const prefix = "=?base64?";
+    const suffix = "?=";
+    if (value.len >= prefix.len + suffix.len and
+        std.mem.startsWith(u8, value, prefix) and
+        std.mem.endsWith(u8, value, suffix))
+    {
+        const encoded = value[prefix.len .. value.len - suffix.len];
         var buf: [1024]u8 = undefined;
         const decoder = std.base64.standard.Decoder;
         const len = decoder.calcSizeForSlice(encoded) catch return false;

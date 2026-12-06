@@ -128,19 +128,31 @@ pub fn redeem(gpa: std.mem.Allocator, io: Io, root: []const u8, attempt: []const
 /// Whether `token` belongs to a paired device. Read fresh on every call, so
 /// a revocation applies to the next request.
 pub fn verify(gpa: std.mem.Allocator, io: Io, root: []const u8, token: []const u8) !bool {
-    if (token.len != token_len) return false;
+    return (try verifyId(gpa, io, root, token)) != null;
+}
+
+/// Like `verify`, returning the matched device's id (or null). Constant-time
+/// over all paired devices without short-circuiting.
+pub fn verifyId(gpa: std.mem.Allocator, io: Io, root: []const u8, token: []const u8) !?u32 {
+    if (token.len != token_len) return null;
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const state = try load(arena_state.allocator(), io, root);
-    return stateHasToken(state, token[0..token_len]);
+    return stateTokenDeviceId(state, token[0..token_len]);
 }
 
 pub fn stateHasToken(state: State, token: *const [token_len]u8) bool {
+    return stateTokenDeviceId(state, token) != null;
+}
+
+pub fn stateTokenDeviceId(state: State, token: *const [token_len]u8) ?u32 {
     const want = tokenHash(token);
-    var found = false;
+    var found: ?u32 = null;
     for (state.devices) |device| {
         if (device.token_sha256.len != want.len) continue;
-        found = found or std.crypto.timing_safe.eql([want.len]u8, want, device.token_sha256[0..want.len].*);
+        if (std.crypto.timing_safe.eql([want.len]u8, want, device.token_sha256[0..want.len].*)) {
+            found = device.id;
+        }
     }
     return found;
 }

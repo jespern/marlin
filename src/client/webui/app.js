@@ -96,7 +96,11 @@ function notice(text) {
 }
 
 async function send(rawJson) {
-  const r = await fetch('/send', { method: 'POST', body: rawJson });
+  const r = await fetch('/send', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: rawJson,
+  });
   const reply = parseDaemonJson(await r.text());
   if (reply.err && reply.err.code === 'unpaired') showPairing('This device is no longer paired.');
   return reply;

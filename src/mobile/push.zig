@@ -4,20 +4,22 @@
 const std = @import("std");
 const Io = std.Io;
 const queue = @import("../core/queue.zig");
+const process_io = @import("../daemon/process_io.zig");
 const presence_mod = @import("presence.zig");
 const Job = struct { sid: u64, payload: []u8, queued_ms: i64 };
 
 pub fn run(gpa: std.mem.Allocator, io: Io, environ: *const std.process.Environ.Map, self_exe: []const u8, action: []const u8, input: []const u8) ![]u8 {
     if (self_exe.len == 0) return error.PushHelperFailed;
-    const result = try std.process.run(gpa, io, .{
-        .argv = &.{ self_exe, "_push", action, input },
+    const result = try process_io.run(gpa, io, .{
+        .argv = &.{ self_exe, "_push", action },
+        .stdin = input,
         .environ_map = environ,
-        .timeout = .{ .duration = .{ .raw = .fromSeconds(15), .clock = .awake } },
-        .stdout_limit = .limited(8192),
-        .stderr_limit = .limited(8192),
+        .timeout_ms = 15_000,
+        .stdout_limit = 8192,
+        .stderr_limit = 8192,
     });
     defer gpa.free(result.stderr);
-    if (result.term != .exited or result.term.exited != 0) {
+    if (result.timed_out or result.term != .exited or result.term.exited != 0) {
         gpa.free(result.stdout);
         return error.PushHelperFailed;
     }

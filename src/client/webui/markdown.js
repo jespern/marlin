@@ -14,52 +14,66 @@ export function escHtml(s) {
 // Bare http(s) URLs become links, mirroring render.zig urlEnd rules:
 // trailing sentence punctuation stays outside the link, and a closing bracket
 // is kept only when the URL opened a matching one. Existing <a>/<code> spans
-// are untouched.
+// and HTML tags (including quoted attributes) are untouched.
 export function autolink(html) {
-  return html.replace(/<(a|code)\b[^>]*>[\s\S]*?<\/\1>|<[^>]+>|https?:\/\/[^\s<]+/g, match => {
-    if (match[0] === '<') return match;
-    let url = match.split(/&quot;|&#39;|&gt;|&lt;|[`"']/)[0];
-    url = url.replace(/[.,;:!?]+$/, '');
-    for (const [open, close] of [['(', ')'], ['[', ']'], ['{', '}']]) {
-      const count = ch => url.split(ch).length - 1;
-      while (url.endsWith(close) && count(close) > count(open)) url = url.slice(0, -1);
-    }
-    if (url.length <= 'https://'.length) return match;
-    return `<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>${match.slice(url.length)}`;
-  });
+  return html.replace(
+    /<(a|code)\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/\1>|<[^>"']*(?:"[^"]*"[^>"']*|'[^']*'[^>"']*)*>|https?:\/\/[^\s<]+/g,
+    match => {
+      if (match[0] === '<') return match;
+      let url = match.split(/&quot;|&#39;|&gt;|&lt;|[`"']/)[0];
+      url = url.replace(/[.,;:!?]+$/, '');
+      for (const [open, close] of [['(', ')'], ['[', ']'], ['{', '}']]) {
+        const count = ch => url.split(ch).length - 1;
+        while (url.endsWith(close) && count(close) > count(open)) url = url.slice(0, -1);
+      }
+      if (url.length <= 'https://'.length) return match;
+      return `<a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>${match.slice(url.length)}`;
+    },
+  );
 }
 
-function inlineMdText(s) {
-  // Escape first, then extract inline `code` spans into placeholders so
-  // emphasis and link regexes never mangle code contents like `a*b*c`.
-  const codeSpans = [];
-  const escaped = escHtml(s).replace(/`([^`]+)`/g, (_, inner) => {
-    const token = `\u0000CODE${codeSpans.length}\u0000`;
-    codeSpans.push(`<code>${inner}</code>`);
-    return token;
-  });
-
-  const formatted = escaped
+function formatEmphasis(escaped) {
+  return escaped
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/(^|\W)\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
-    .replace(/~~([^~]+)~~/g, '<del>$1</del>')
-    // CommonMark spaced or <…> http(s) links.
-    .replace(
-      /\[([^\]]+)\]\([ \t]*(?:&lt;)?(https?:\/\/[^)\s]+?)(?:&gt;)?[ \t]*\)/g,
-      '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>',
-    )
-    // Non-http links (file paths on the Mac, etc.): render as a styled span
-    // with a tooltip rather than an executable href (blocks javascript:/data:).
-    .replace(
-      /\[([^\]]+)\]\([ \t]*(?:&lt;)?([^)\s]+?)(?:&gt;)?[ \t]*\)/g,
-      '<span class="mdlink" title="$2">$1</span>',
-    );
-
-  return formatted.replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codeSpans[Number(idx)]);
+    .replace(/~~([^~]+)~~/g, '<del>$1</del>');
 }
 
 export function inlineMd(s) {
-  return autolink(inlineMdText(s));
+  // Strip NUL bytes first so attacker input cannot forge internal placeholders.
+  // Escape HTML before extracting inline code spans and markdown links.
+  const codeSpans = [];
+  const escaped = escHtml(String(s).replace(/\u0000/g, '')).replace(/`([^`]+)`/g, (_, inner) => {
+    const token = `\u0000C${codeSpans.length}\u0000`;
+    codeSpans.push({ raw: inner, html: `<code>${inner}</code>` });
+    return token;
+  });
+
+  // Extract markdown links BEFORE emphasis and autolink so HTML tags never
+  // enter href/title attributes and autolink never scans attribute values.
+  const links = [];
+  const restoreCodeRaw = str => str.replace(/\u0000C(\d+)\u0000/g, (_, idx) => `\`${codeSpans[Number(idx)].raw}\``);
+  const restoreCodeHtml = str => str.replace(/\u0000C(\d+)\u0000/g, (_, idx) => codeSpans[Number(idx)].html);
+
+  const withoutLinks = escaped.replace(
+    /\[([^\]]+)\]\([ \t]*(?:&lt;)?([^)\s]+?)(?:&gt;)?[ \t]*\)/g,
+    (_, label, rawTarget) => {
+      const target = restoreCodeRaw(rawTarget);
+      const labelHtml = restoreCodeHtml(formatEmphasis(label));
+      const token = `\u0000L${links.length}\u0000`;
+      if (/^https?:\/\/\S+$/.test(target)) {
+        links.push(`<a href="${target}" target="_blank" rel="noopener noreferrer">${labelHtml}</a>`);
+      } else {
+        links.push(`<span class="mdlink" title="${target}">${labelHtml}</span>`);
+      }
+      return token;
+    },
+  );
+
+  const linked = autolink(formatEmphasis(withoutLinks));
+  return linked
+    .replace(/\u0000L(\d+)\u0000/g, (_, idx) => links[Number(idx)])
+    .replace(/\u0000C(\d+)\u0000/g, (_, idx) => codeSpans[Number(idx)].html);
 }
 
 export function isDiff(text) {

@@ -155,3 +155,27 @@ test "vapid.json round-trips: create once, reload the same key, JWK on disk" {
     try std.testing.expect(std.mem.indexOf(u8, bytes, "\"crv\":\"P-256\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, bytes, "\"d\":\"") != null);
 }
+
+test "revokeDeviceSubscriptions deletes only subscriptions owned by the unpaired device" {
+    const gpa = std.testing.allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var tmp = try temp_dir.Dir.initFromProcess(gpa, io, "webpush-revoke");
+    defer tmp.deinit();
+
+    const sub1 = webpush.subscriptionFilename("https://web.push.apple.com/one");
+    const sub2 = webpush.subscriptionFilename("https://web.push.apple.com/two");
+    try webpush.writePrivateFile(io, tmp.path, &sub1, "{\"endpoint\":\"https://web.push.apple.com/one\",\"keys\":{\"auth\":\"a\",\"p256dh\":\"b\"},\"device_id\":7}", false);
+    try webpush.writePrivateFile(io, tmp.path, &sub2, "{\"endpoint\":\"https://web.push.apple.com/two\",\"keys\":{\"auth\":\"a\",\"p256dh\":\"b\"},\"device_id\":8}", false);
+
+    const removed = try webpush.revokeDeviceSubscriptions(gpa, io, tmp.path, 7);
+    try std.testing.expectEqual(@as(usize, 1), removed);
+
+    const p1 = try std.fs.path.join(gpa, &.{ tmp.path, &sub1 });
+    defer gpa.free(p1);
+    const p2 = try std.fs.path.join(gpa, &.{ tmp.path, &sub2 });
+    defer gpa.free(p2);
+    try std.testing.expectError(error.FileNotFound, Io.Dir.cwd().access(io, p1, .{}));
+    try Io.Dir.cwd().access(io, p2, .{});
+}

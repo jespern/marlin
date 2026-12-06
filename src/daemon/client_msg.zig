@@ -39,6 +39,7 @@ const mcp_oauth = @import("tools/mcp_oauth.zig");
 const mcp_tokens = @import("../mobile/mcp_tokens.zig");
 const otel = @import("otel.zig");
 const pairing = @import("../mobile/pairing.zig");
+const webpush = @import("../mobile/webpush.zig");
 const permissions = @import("permissions.zig");
 const project_permissions = @import("project_permissions.zig");
 const agy = @import("provider/agy.zig");
@@ -151,6 +152,10 @@ fn handleWebAndTokens(self: *Daemon, client: *Client, msg: proto.ClientMsg) !voi
                 self.sendTo(client, .{ .err = .{ .code = "web", .msg = "no paired device with that number" } });
                 return;
             }
+            if (webpush.stateRoot(self.gpa, self.environ)) |push_root| {
+                defer self.gpa.free(push_root);
+                _ = webpush.revokeDeviceSubscriptions(self.gpa, self.io, push_root, u.id) catch {};
+            } else |_| {}
             // Requests re-check the cookie, but open event streams were
             // admitted earlier: each re-checks its device on this event.
             self.forEachClient(self, struct {

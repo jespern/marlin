@@ -281,6 +281,7 @@ pub fn encryptRecord(
 pub const Subscription = struct {
     endpoint: []const u8,
     keys: struct { auth: []const u8 = "", p256dh: []const u8 = "" },
+    device_id: ?u32 = null,
 };
 
 pub const ValidSubscription = struct {
@@ -308,6 +309,29 @@ fn countSubscriptions(gpa: std.mem.Allocator, io: Io, root: []const u8) !usize {
     defer names.deinit(gpa);
     defer for (names.items) |n| gpa.free(n);
     return names.items.len;
+}
+
+/// Remove every stored push subscription owned by `device_id`. Called when a
+/// paired phone is revoked via `/web unpair <id>` so notifications stop too.
+pub fn revokeDeviceSubscriptions(gpa: std.mem.Allocator, io: Io, root: []const u8, device_id: u32) !usize {
+    var names = try listSubscriptions(gpa, io, root);
+    defer names.deinit(gpa);
+    defer for (names.items) |n| gpa.free(n);
+    var removed: usize = 0;
+    for (names.items) |name| {
+        const path = try std.fs.path.join(gpa, &.{ root, name });
+        defer gpa.free(path);
+        const bytes = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(16 * 1024)) catch continue;
+        defer gpa.free(bytes);
+        var arena_state = std.heap.ArenaAllocator.init(gpa);
+        defer arena_state.deinit();
+        const sub = std.json.parseFromSliceLeaky(struct { device_id: ?u32 = null }, arena_state.allocator(), bytes, .{ .ignore_unknown_fields = true }) catch continue;
+        if (sub.device_id == device_id) {
+            Io.Dir.cwd().deleteFile(io, path) catch {};
+            removed += 1;
+        }
+    }
+    return removed;
 }
 
 fn listSubscriptions(gpa: std.mem.Allocator, io: Io, root: []const u8) !std.ArrayList([]u8) {
@@ -418,13 +442,24 @@ pub fn run(gpa: std.mem.Allocator, io: Io, environ: *const std.process.Environ.M
 fn runAction(gpa: std.mem.Allocator, io: Io, environ: *const std.process.Environ.Map, args: []const [:0]const u8) !u8 {
     if (args.len < 1) return error.MissingAction;
     const action = args[0];
-    const input: []const u8 = if (args.len > 1) args[1] else "";
     const root = try stateRoot(gpa, environ);
     defer gpa.free(root);
 
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
+
+    // Prefer stdin so subscription keys never appear in process argv (`ps`).
+    // Keep argv[1] fallback for manual CLI invocations.
+    const input: []const u8 = if (args.len > 1)
+        args[1]
+    else if (std.mem.eql(u8, action, "info"))
+        ""
+    else blk: {
+        var rbuf: [4096]u8 = undefined;
+        var reader = Io.File.stdin().reader(io, &rbuf);
+        break :blk try reader.interface.allocRemaining(arena, .limited(64 * 1024));
+    };
 
     if (std.mem.eql(u8, action, "info")) {
         const vapid = try loadOrCreateVapid(gpa, io, root);
@@ -443,11 +478,13 @@ fn runAction(gpa: std.mem.Allocator, io: Io, environ: *const std.process.Environ
         };
         if (!exists and try countSubscriptions(gpa, io, root) >= max_subscriptions)
             return error.SubscriptionLimitReached;
-        // Canonical re-encode: stored files carry exactly what delivery needs.
+        // Canonical re-encode: stored files carry exactly what delivery needs,
+        // plus optional device_id so /web unpair can remove its subscriptions.
         const canonical = try std.json.Stringify.valueAlloc(arena, .{
             .endpoint = parsed.endpoint,
             .keys = .{ .auth = parsed.keys.auth, .p256dh = parsed.keys.p256dh },
-        }, .{});
+            .device_id = parsed.device_id,
+        }, .{ .emit_null_optional_fields = false });
         try writePrivateFile(io, root, &name, canonical, false);
         return printJson(gpa, io, .{ .ok = true });
     }

@@ -185,7 +185,7 @@ test "access log timestamps are Common Log Format in UTC" {
     try std.testing.expectEqualStrings("01/Jan/1970:00:00:00 +0000", web.clfTime(&buf, -5));
 }
 
-test "the web bridge refuses every shell message, attaching and listing too" {
+test "the web bridge admits only WebUI request-reply messages and refuses admin/shell verbs" {
     const refused = [_]proto.ClientMsg{
         .{ .shell_open = .{ .cols = 80, .rows = 24 } },
         .{ .shell_attach = .{ .shell_id = 1, .cols = 80, .rows = 24 } },
@@ -195,9 +195,48 @@ test "the web bridge refuses every shell message, attaching and listing too" {
         .{ .shell_resize = .{ .shell_id = 1, .cols = 80, .rows = 24 } },
         .{ .shell_ack = .{ .shell_id = 1, .bytes = 0 } },
         .{ .shell_close = .{ .shell_id = 1 } },
+        .{ .web_pair = .{} },
+        .{ .web_status = .{} },
+        .{ .web_unpair = .{ .id = 1 } },
+        .{ .web_control = .{ .enabled = false } },
+        .{ .mcp_token_create = .{ .name = "x" } },
+        .{ .mcp_add = .{ .name = "x", .cmd = &.{"/bin/sh"} } },
+        .{ .project_permissions = .{ .sid = 1, .action = .show } },
+        .{ .shutdown = .{} },
+        .{ .blob_get = .{ .hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" } },
+        .{ .attention_watch = .{} },
     };
     for (refused) |msg| try std.testing.expect(!web.allowedOverWeb(msg));
     try std.testing.expect(web.allowedOverWeb(.{ .session_list = .{} }));
+    try std.testing.expect(web.allowedOverWeb(.{ .input = .{ .sid = 1, .text = "hi" } }));
+    try std.testing.expect(web.allowedOverWeb(.{ .approve = .{ .sid = 1, .approval_id = "1", .decision = .granted } }));
+}
+
+test "originMatchesRequest enforces exact scheme, host, and port to block cross-port CSRF" {
+    // Localhost cross-port CSRF must fail.
+    try std.testing.expect(web.originMatchesRequest(hosts, "127.0.0.1:8377", "http://127.0.0.1:8377", true, false));
+    try std.testing.expect(!web.originMatchesRequest(hosts, "127.0.0.1:8377", "http://localhost:3000", true, false));
+    try std.testing.expect(!web.originMatchesRequest(hosts, "localhost:8377", "http://localhost:3000", true, false));
+    try std.testing.expect(!web.originMatchesRequest(hosts, "localhost:8377", "https://localhost:8377", true, false));
+    // Public host cross-port CSWSH / scheme downgrade must fail.
+    try std.testing.expect(web.originMatchesRequest(hosts, "marlin.example.com", "https://marlin.example.com", false, true));
+    try std.testing.expect(web.originMatchesRequest(hosts, "marlin.example.com:443", "https://marlin.example.com", false, true));
+    try std.testing.expect(!web.originMatchesRequest(hosts, "marlin.example.com", "https://marlin.example.com:8443", false, true));
+    try std.testing.expect(!web.originMatchesRequest(hosts, "marlin.example.com", "http://marlin.example.com", false, true));
+    try std.testing.expect(!web.originMatchesRequest(hosts, "marlin.example.com", "https://marlin.example.com/evil", false, true));
+
+    // Sec-Fetch-Site & JSON content-type & RFC 7239 Forwarded proto.
+    try std.testing.expect(web.secFetchSiteAllowed(null));
+    try std.testing.expect(web.secFetchSiteAllowed("same-origin"));
+    try std.testing.expect(!web.secFetchSiteAllowed("cross-site"));
+    try std.testing.expect(!web.secFetchSiteAllowed("same-site"));
+    try std.testing.expect(web.isJsonContentType("application/json"));
+    try std.testing.expect(web.isJsonContentType("application/json; charset=utf-8"));
+    try std.testing.expect(!web.isJsonContentType("text/plain"));
+    try std.testing.expect(!web.isJsonContentType(null));
+    try std.testing.expect(web.forwardedIsHttps("https", null));
+    try std.testing.expect(web.forwardedIsHttps(null, "for=1.2.3.4;proto=https;host=marlin.example.com"));
+    try std.testing.expect(!web.forwardedIsHttps("http", "for=1.2.3.4;proto=http"));
 }
 
 test "parseListenAddrs parses multiple IPs, deduplicates, and reports errors" {

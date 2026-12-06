@@ -33,6 +33,10 @@ test('inlineMd and renderMd block XSS, attribute breakouts, and javascript: URLs
     '[click](data:text/html,<script>alert(1)</script>)',
     '[x](https://x.test/" onmouseover="alert(1))',
     'https://x.test/" onclick="alert(1)',
+    '[x](**a**https://a/style=color:red/onclick=x)',
+    '[x](`a`https://a/onanimationstart=alert(1))',
+    '[x](~~a~~https://a/onmouseover=alert(1))',
+    '\u0000L0\u0000[x](https://x.test)',
   ];
   for (const p of payloads) {
     const out = renderMd(p);
@@ -40,7 +44,9 @@ test('inlineMd and renderMd block XSS, attribute breakouts, and javascript: URLs
     assert.doesNotMatch(out, /<img/i, `raw img tag leaked for ${p}`);
     assert.doesNotMatch(out, /href="javascript:/i, `javascript href leaked for ${p}`);
     assert.doesNotMatch(out, /href="data:/i, `data href leaked for ${p}`);
-    assert.doesNotMatch(out, /<[^>]*\son(?:error|click|mouseover)=/i, `event handler attribute leaked for ${p}`);
+    assert.doesNotMatch(out, /<[^>]*\son(?:error|click|mouseover|animationstart)=/i, `event handler attribute leaked for ${p}`);
+    // Ensure autolink never injected an <a href= inside another tag's attribute.
+    assert.doesNotMatch(out, /title="[^"]*<a\b/i, `nested anchor inside title attribute for ${p}`);
   }
 });
 

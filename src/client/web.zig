@@ -93,11 +93,46 @@ pub const max_send_bytes = 28 * 1024 * 1024;
 /// One dictation clip: minutes of compressed phone audio.
 pub const max_clip_bytes = 25 * 1024 * 1024;
 
-/// No shell_* message passes the generic /send route, including any added
-/// later: attaching or listing would expose a running shell's screen. Shells
-/// reach a browser only through /shell (web_shell.zig), for paired devices.
+/// Maximum concurrent HTTP/SSE/WebSocket connections served by `marlin _web`.
+const max_open_connections: usize = 128;
+/// Per-operation socket timeout for normal request/response exchanges (seconds).
+/// Cleared before entering long-lived SSE/WebSocket streams.
+const http_io_timeout_s: c_long = 30;
+
+const webui_csp =
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+
+/// Strict allowlist of `ClientMsg` variants the WebUI is permitted to send via
+/// `POST /send`. Every variant here is a request-reply message used by
+/// `src/client/webui/`; admin/control/persistence verbs (`shell_*`, `mcp_add`,
+/// `web_pair`, `mcp_token_*`, `project_permissions`, `plugin`, `setup_apply`,
+/// `cc_approval`, `shutdown`, and fire-and-forget messages) are rejected.
 pub fn allowedOverWeb(msg: proto.ClientMsg) bool {
-    return !std.mem.startsWith(u8, @tagName(msg), "shell_");
+    return switch (msg) {
+        .session_list,
+        .session_create,
+        .session_rename,
+        .session_archive,
+        .session_set_model,
+        .session_set_sandbox,
+        .session_set_approvals,
+        .session_set_plan_mode,
+        .session_compact,
+        .session_autocompact,
+        .session_runtime,
+        .input,
+        .unqueue,
+        .approve,
+        .question_answer,
+        .plan_accept,
+        .plan_clear,
+        .interrupt,
+        .model_list,
+        .presence,
+        .reboot,
+        => true,
+        else => false,
+    };
 }
 
 /// Block on the daemon-held stdin pipe; its EOF means the daemon exited (any
@@ -263,6 +298,11 @@ pub fn serve(
                 stream.close(io);
                 continue;
             }
+            if (open_connections.load(.acquire) >= max_open_connections) {
+                std.log.warn("refused {f}: connection limit ({d}) reached", .{ peer, max_open_connections });
+                stream.close(io);
+                continue;
+            }
             const ctx = gpa.create(ConnCtx) catch {
                 stream.close(io);
                 continue;
@@ -299,6 +339,8 @@ const Settings = struct {
     pairing_root: ?[]const u8,
     /// Serializes this process's read-modify-write of pairing.json.
     pair_mutex: Io.Mutex = .init,
+    /// Serializes `/transcribe` so concurrent clips cannot OOM the host.
+    transcribe_mutex: Io.Mutex = .init,
 };
 
 const ConnCtx = struct {
@@ -311,6 +353,18 @@ const ConnCtx = struct {
     settings: *Settings,
 };
 
+fn setSocketTimeout(fd: std.posix.fd_t, seconds: c_long) void {
+    const tv: std.posix.timeval = .{ .sec = seconds, .usec = 0 };
+    _ = std.c.setsockopt(fd, std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, &tv, @sizeOf(@TypeOf(tv)));
+    _ = std.c.setsockopt(fd, std.posix.SOL.SOCKET, std.posix.SO.SNDTIMEO, &tv, @sizeOf(@TypeOf(tv)));
+}
+
+fn sanitizeLogBytes(buf: []u8) void {
+    for (buf) |*b| {
+        if (b.* < 0x20 or b.* == 0x7f) b.* = '?';
+    }
+}
+
 fn connMain(ctx: *ConnCtx) void {
     // Copied: `ctx` is freed by the defer below, which runs first.
     const io = ctx.io;
@@ -319,6 +373,7 @@ fn connMain(ctx: *ConnCtx) void {
     defer ctx.gpa.destroy(ctx);
     var stream = ctx.stream;
     defer stream.close(ctx.io);
+    setSocketTimeout(stream.socket.handle, http_io_timeout_s);
 
     var rbuf: [16 * 1024]u8 = undefined;
     var wbuf: [16 * 1024]u8 = undefined;
@@ -408,35 +463,40 @@ fn handleRequest(ctx: *ConnCtx, req: *std.http.Server.Request) !void {
     var head: Head = .{ .method = req.head.method, .version = req.head.version };
     head.target_len = @min(req.head.target.len, head.target_buf.len);
     @memcpy(head.target_buf[0..head.target_len], req.head.target[0..head.target_len]);
+    sanitizeLogBytes(head.target_buf[0..head.target_len]);
     const trusted_proxy = isLoopback(ctx.peer) or (ctx.settings.proxy != null and sameHost(ctx.settings.proxy.?, ctx.peer));
     const forwarded_for = headerValue(req, "x-forwarded-for");
     const forwarded_host = headerValue(req, "x-forwarded-host");
     const forwarded_proto = headerValue(req, "x-forwarded-proto");
     const forwarded = headerValue(req, "forwarded");
     head.client_len = clientAddress(&head.client_buf, ctx.settings.proxy, ctx.peer, forwarded_for).len;
+    sanitizeLogBytes(head.client_buf[0..head.client_len]);
     if (headerValue(req, "user-agent")) |ua| {
         const n = @min(ua.len, head.user_agent_buf.len);
         @memcpy(head.user_agent_buf[0..n], ua[0..n]);
         head.user_agent = head.user_agent_buf[0..n];
     }
-    head.https = if (trusted_proxy) (if (forwarded_proto) |proto_name| std.ascii.eqlIgnoreCase(proto_name, "https") else false) else false;
+    head.https = trusted_proxy and forwardedIsHttps(forwarded_proto, forwarded);
     const proxy_headers = hasProxyHeaders(forwarded_for, forwarded_host, forwarded_proto, forwarded);
     const target = head.target();
     const path = target[0 .. std.mem.indexOfScalar(u8, target, '?') orelse target.len];
     var access = Access{};
     defer logAccess(ctx, &head, access);
 
-    // These header checks close the two ways a BROWSER can be steered across
-    // the boundary. DNS rebinding reaches us under the attacker's Host; a
-    // cross-site POST carries the attacker's Origin. Same-origin requests,
-    // curl, and the installed PWA pass untouched.
+    // These header checks close the ways a BROWSER can be steered across the
+    // boundary. DNS rebinding reaches us under the attacker's Host; a
+    // cross-site or cross-port POST carries a mismatched Origin or
+    // Sec-Fetch-Site. Same-origin requests, curl, and the installed PWA pass.
     const settings = ctx.settings;
     const host = headerValue(req, "host");
     if (!hostAllowed(settings.hosts, host)) {
         try reply(req, &access, "forbidden: unrecognized Host\n", .{ .status = .forbidden });
         return;
     }
-    if (req.head.method == .POST and !originAllowed(settings.hosts, headerValue(req, "origin"))) {
+    const local = isLocal(ctx.peer, host, proxy_headers);
+    const origin_hdr = headerValue(req, "origin");
+    const fetch_site = headerValue(req, "sec-fetch-site");
+    if (req.head.method == .POST and (!originMatchesRequest(settings.hosts, host, origin_hdr, local, head.https) or !secFetchSiteAllowed(fetch_site))) {
         try reply(req, &access, "forbidden: cross-origin request\n", .{ .status = .forbidden });
         return;
     }
@@ -452,9 +512,10 @@ fn handleRequest(ctx: *ConnCtx, req: *std.http.Server.Request) !void {
     // Anything addressed to a public name — or carrying reverse-proxy
     // forwarding headers from a misconfigured local proxy — is remote and
     // must be paired.
-    const local = isLocal(ctx.peer, host, proxy_headers);
     var token_buf: [pairing.token_len]u8 = undefined;
-    const device: ?[]const u8 = if (local) null else knownDevice(ctx, &token_buf, headerValue(req, "cookie"));
+    const auth_device = if (local) null else knownDevice(ctx, &token_buf, headerValue(req, "cookie"));
+    const device: ?[]const u8 = if (auth_device) |d| d.token else null;
+    const device_id: ?u32 = if (auth_device) |d| d.id else null;
     const paired = local or device != null;
     if (!paired and !publicRoute(req.head.method, path)) {
         try reply(req, &access,
@@ -476,29 +537,32 @@ fn handleRequest(ctx: *ConnCtx, req: *std.http.Server.Request) !void {
         }, .{});
         defer ctx.gpa.free(body);
         // Each visit renews a paired device's cookie, so it never lapses
-        // while the phone is in use.
+        // while the phone is in use. Remote paired cookies always carry Secure.
         var cookie_buf: [256]u8 = undefined;
-        const renew: []const std.http.Header = if (device) |token| &.{.{ .name = "set-cookie", .value = deviceCookie(&cookie_buf, token, head.https) }} else &.{};
+        const renew: []const std.http.Header = if (device) |token| &.{.{ .name = "set-cookie", .value = deviceCookie(&cookie_buf, token, head.https or !local) }} else &.{};
         var headers: [3]std.http.Header = .{ .{ .name = "content-type", .value = "application/json" }, .{ .name = "cache-control", .value = "no-store" }, undefined };
         if (renew.len == 1) headers[2] = renew[0];
         try reply(req, &access, body, .{ .extra_headers = headers[0 .. 2 + renew.len] });
     } else if (std.mem.eql(u8, path, "/pair") and req.head.method == .POST) {
-        try servePair(ctx, req, &head, &access);
+        try servePair(ctx, req, &head, local, &access);
     } else if (std.mem.eql(u8, target, "/sw.js")) {
         try reply(req, &access, service_worker, .{ .extra_headers = &.{ .{ .name = "content-type", .value = "text/javascript" }, .{ .name = "cache-control", .value = "no-cache" } } });
     } else if (std.mem.eql(u8, path, "/transcribe") and req.head.method == .POST) {
         try serveTranscribe(ctx, req, &access);
     } else if (std.mem.startsWith(u8, path, "/push/")) {
-        try servePush(ctx, req, path, &access);
+        try servePush(ctx, req, path, device_id, &access);
     } else if (std.mem.eql(u8, path, "/") or std.mem.eql(u8, path, "/index.html")) {
         try reply(req, &access, html, .{ .extra_headers = &.{
             .{ .name = "content-type", .value = "text/html; charset=utf-8" },
             .{ .name = "cache-control", .value = "no-cache" },
+            .{ .name = "content-security-policy", .value = webui_csp },
+            .{ .name = "x-content-type-options", .value = "nosniff" },
         } });
     } else if (findWebuiAsset(path)) |asset| {
         try reply(req, &access, asset.body, .{ .extra_headers = &.{
             .{ .name = "content-type", .value = asset.content_type },
             .{ .name = "cache-control", .value = "no-cache" },
+            .{ .name = "x-content-type-options", .value = "nosniff" },
         } });
     } else if (std.mem.eql(u8, target, "/manifest.webmanifest")) {
         try reply(req, &access, manifest, .{ .extra_headers = &.{
@@ -513,12 +577,13 @@ fn handleRequest(ctx: *ConnCtx, req: *std.http.Server.Request) !void {
             .{ .name = "content-type", .value = "image/jpeg" },
         } });
     } else if (std.mem.startsWith(u8, target, "/events")) {
+        setSocketTimeout(ctx.stream.socket.handle, 0);
         try serveEvents(ctx, req, target, device, &access);
         // An event stream has no length: only closing the connection tells
         // the client it ended (a revoked device, a daemon that went away).
         return error.StreamEnded;
     } else if (std.mem.eql(u8, path, "/shell")) {
-        try serveShell(ctx, req, target, device, &access);
+        try serveShell(ctx, req, target, host, local, head.https, device, &access);
         // The connection was the shell's WebSocket; nothing follows it.
         return error.StreamEnded;
     } else if (std.mem.startsWith(u8, target, "/history")) {
@@ -546,15 +611,17 @@ pub fn publicRoute(method: std.http.Method, path: []const u8) bool {
     return false;
 }
 
-/// The device token from the request's cookie when it belongs to a paired
+const AuthDevice = struct { token: []const u8, id: u32 };
+
+/// The device token + id from the request's cookie when it belongs to a paired
 /// device, copied into `buf`; null otherwise.
-fn knownDevice(ctx: *ConnCtx, buf: *[pairing.token_len]u8, cookie_header: ?[]const u8) ?[]const u8 {
+fn knownDevice(ctx: *ConnCtx, buf: *[pairing.token_len]u8, cookie_header: ?[]const u8) ?AuthDevice {
     const root = ctx.settings.pairing_root orelse return null;
     const token = cookieValue(cookie_header, pairing.cookie_name) orelse return null;
     if (token.len != pairing.token_len) return null;
-    if (!(pairing.verify(ctx.gpa, ctx.io, root, token) catch false)) return null;
+    const id = (pairing.verifyId(ctx.gpa, ctx.io, root, token) catch null) orelse return null;
     @memcpy(buf, token);
-    return buf;
+    return .{ .token = buf, .id = id };
 }
 
 pub fn deviceCookie(buf: []u8, token: []const u8, secure: bool) []const u8 {
@@ -568,7 +635,7 @@ pub fn deviceCookie(buf: []u8, token: []const u8, secure: bool) []const u8 {
 
 /// POST /pair {"code":"123456"}: trade the code /web shows for a device
 /// cookie. A wrong guess counts against the code (pairing.max_failures).
-fn servePair(ctx: *ConnCtx, req: *std.http.Server.Request, head: *const Head, access: *Access) !void {
+fn servePair(ctx: *ConnCtx, req: *std.http.Server.Request, head: *const Head, local: bool, access: *Access) !void {
     const json_header = [_]std.http.Header{.{ .name = "content-type", .value = "application/json" }};
     const root = ctx.settings.pairing_root orelse {
         try reply(req, access,
@@ -579,8 +646,8 @@ fn servePair(ctx: *ConnCtx, req: *std.http.Server.Request, head: *const Head, ac
     var body_buf: [256]u8 = undefined;
     const body_reader = try req.readerExpectContinue(&body_buf);
     const body = body_reader.allocRemaining(ctx.gpa, .limited(body_buf.len)) catch {
-        try reply(req, access, "body too large\n", .{ .status = .payload_too_large });
-        return;
+        try reply(req, access, "body too large\n", .{ .status = .payload_too_large, .keep_alive = false });
+        return error.BodyTooLarge;
     };
     defer ctx.gpa.free(body);
     var arena_state = std.heap.ArenaAllocator.init(ctx.gpa);
@@ -617,7 +684,7 @@ fn servePair(ctx: *ConnCtx, req: *std.http.Server.Request, head: *const Head, ac
     try reply(req, access, "{\"paired\":true}", .{ .extra_headers = &.{
         json_header[0],
         .{ .name = "cache-control", .value = "no-store" },
-        .{ .name = "set-cookie", .value = deviceCookie(&cookie_buf, &device.token, head.https) },
+        .{ .name = "set-cookie", .value = deviceCookie(&cookie_buf, &device.token, head.https or !local) },
     } });
 }
 
@@ -670,22 +737,24 @@ fn serveMcp(ctx: *ConnCtx, req: *std.http.Server.Request, access: *Access) !void
     var body_buf: [64 * 1024]u8 = undefined;
     const body_reader = try req.readerExpectContinue(&body_buf);
     const body = body_reader.allocRemaining(ctx.gpa, .limited(mcp_server.max_body_bytes)) catch {
-        try reply(req, access, "body too large\n", .{ .status = .payload_too_large });
-        return;
+        try reply(req, access, "body too large\n", .{ .status = .payload_too_large, .keep_alive = false });
+        return error.BodyTooLarge;
     };
     defer ctx.gpa.free(body);
     var arena_state = std.heap.ArenaAllocator.init(ctx.gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
+    var mcp_ctx: McpCallCtx = .{ .conn_ctx = ctx, .root = root, .token = token };
     const response = try mcp_server.handle(arena, .{
         .body = body,
         .version_header = version_header,
         .method_header = method_header,
         .name_header = name_header,
         .grant = .{ .name = grant.name(), .read = grant.read, .act = grant.act },
-    }, .{ .ctx = ctx, .call = mcpCallTool });
+    }, .{ .ctx = &mcp_ctx, .call = mcpCallTool });
 
     if (response.listen) |listen| {
+        setSocketTimeout(ctx.stream.socket.handle, 0);
         try serveMcpListen(ctx, req, access, root, token, response.body, listen);
         return error.StreamEnded;
     }
@@ -712,14 +781,26 @@ fn copyHeader(buf: []u8, value: ?[]const u8) ?[]const u8 {
     return buf[0..v.len];
 }
 
+const McpCallCtx = struct {
+    conn_ctx: *ConnCtx,
+    root: []const u8,
+    token: []const u8,
+};
+
 /// One tool call, on its own daemon connection for as long as it takes
-/// (wait_for_session answers when the other session's turn ends).
+/// (wait_for_session answers when the other session's turn ends). Re-verifies
+/// the MCP bearer token after returning so a revoked token cannot receive the
+/// final reply of a parked wait_for_session call.
 fn mcpCallTool(ctx_ptr: ?*anyopaque, arena: std.mem.Allocator, caller: []const u8, name: []const u8, args_json: []const u8) ?mcp_server.ToolResult {
-    const ctx: *ConnCtx = @ptrCast(@alignCast(ctx_ptr.?));
+    const call_ctx: *const McpCallCtx = @ptrCast(@alignCast(ctx_ptr.?));
+    const ctx = call_ctx.conn_ctx;
     const conn = attach.connect(ctx.gpa, ctx.io, ctx.environ, ctx.self_exe) catch return null;
     defer conn.deinit();
     conn.send(.{ .agent_tool = .{ .request_id = 1, .sid = 0, .caller = caller, .name = name, .args_json = args_json } }) catch return null;
     const result = conn.recvUntil(arena, .agent_tool_result) catch return null;
+    if ((mcp_tokens.verify(ctx.gpa, ctx.io, call_ctx.root, call_ctx.token) catch null) == null) {
+        return .{ .text = "error: MCP token revoked", .ok = false };
+    }
     return .{ .text = result.output, .ok = result.status == .ok };
 }
 
@@ -784,10 +865,12 @@ fn serveTranscribe(ctx: *ConnCtx, req: *std.http.Server.Request, access: *Access
     const audio = reader.allocRemaining(ctx.gpa, .limited(max_clip_bytes)) catch {
         try reply(req, access,
             \\{"err":{"code":"too_large","msg":"that recording is too long"}}
-        , .{ .status = .payload_too_large, .extra_headers = &json_header });
-        return;
+        , .{ .status = .payload_too_large, .keep_alive = false, .extra_headers = &json_header });
+        return error.BodyTooLarge;
     };
     defer ctx.gpa.free(audio);
+    ctx.settings.transcribe_mutex.lockUncancelable(ctx.io);
+    defer ctx.settings.transcribe_mutex.unlock(ctx.io);
     var loaded = config.load(ctx.gpa, ctx.io, ctx.environ) catch {
         try reply(req, access,
             \\{"err":{"code":"config","msg":"cannot read Marlin's config"}}
@@ -821,7 +904,7 @@ fn serveTranscribe(ctx: *ConnCtx, req: *std.http.Server.Request, access: *Access
     try reply(req, access, body, .{ .extra_headers = &json_header });
 }
 
-fn servePush(ctx: *ConnCtx, req: *std.http.Server.Request, path: []const u8, access: *Access) !void {
+fn servePush(ctx: *ConnCtx, req: *std.http.Server.Request, path: []const u8, device_id: ?u32, access: *Access) !void {
     if (!ctx.settings.push_enabled) {
         try reply(req, access, "phone push is disabled", .{ .status = .not_found });
         return;
@@ -836,11 +919,27 @@ fn servePush(ctx: *ConnCtx, req: *std.http.Server.Request, path: []const u8, acc
         var buf: [8192]u8 = undefined;
         const reader = try req.readerExpectContinue(&buf);
         input = reader.allocRemaining(ctx.gpa, .limited(buf.len)) catch {
-            try reply(req, access, "subscription too large", .{ .status = .payload_too_large });
-            return;
+            try reply(req, access, "subscription too large", .{ .status = .payload_too_large, .keep_alive = false });
+            return error.BodyTooLarge;
         };
     }
-    const result = mobile_push.run(ctx.gpa, ctx.io, ctx.environ, ctx.self_exe, action, input) catch {
+    var tagged_input: ?[]u8 = null;
+    defer if (tagged_input) |b| ctx.gpa.free(b);
+    const helper_input = if (std.mem.eql(u8, action, "subscribe") and device_id != null) blk: {
+        var arena_state = std.heap.ArenaAllocator.init(ctx.gpa);
+        defer arena_state.deinit();
+        const parsed = std.json.parseFromSliceLeaky(struct {
+            endpoint: []const u8,
+            keys: struct { auth: []const u8 = "", p256dh: []const u8 = "" },
+        }, arena_state.allocator(), input, .{ .ignore_unknown_fields = true }) catch break :blk input;
+        tagged_input = std.json.Stringify.valueAlloc(ctx.gpa, .{
+            .endpoint = parsed.endpoint,
+            .keys = parsed.keys,
+            .device_id = device_id.?,
+        }, .{}) catch break :blk input;
+        break :blk tagged_input.?;
+    } else input;
+    const result = mobile_push.run(ctx.gpa, ctx.io, ctx.environ, ctx.self_exe, action, helper_input) catch {
         try reply(req, access, "phone push unavailable; check the subscription", .{ .status = .service_unavailable });
         return;
     };
@@ -853,12 +952,18 @@ fn serveSend(ctx: *ConnCtx, req: *std.http.Server.Request, access: *Access) !voi
     const json_header = [_]std.http.Header{
         .{ .name = "content-type", .value = "application/json" },
     };
+    if (!isJsonContentType(headerValue(req, "content-type"))) {
+        try reply(req, access,
+            \\{"err":{"code":"bad_content_type","msg":"POST /send requires Content-Type: application/json"}}
+        , .{ .status = .unsupported_media_type, .keep_alive = false, .extra_headers = &json_header });
+        return error.BodyTooLarge;
+    }
 
     var body_buf: [64 * 1024]u8 = undefined;
     const body_reader = try req.readerExpectContinue(&body_buf);
     const line = body_reader.allocRemaining(ctx.gpa, .limited(max_send_bytes)) catch {
-        try reply(req, access, "body too large\n", .{ .status = .payload_too_large });
-        return;
+        try reply(req, access, "body too large\n", .{ .status = .payload_too_large, .keep_alive = false });
+        return error.BodyTooLarge;
     };
     defer ctx.gpa.free(line);
     const trimmed = std.mem.trim(u8, line, " \t\r\n");
@@ -876,7 +981,7 @@ fn serveSend(ctx: *ConnCtx, req: *std.http.Server.Request, access: *Access) !voi
         };
         if (!allowedOverWeb(msg)) {
             try reply(req, access,
-                \\{"err":{"code":"forbidden","msg":"shell messages are not available over the web bridge"}}
+                \\{"err":{"code":"forbidden","msg":"this message is not available over the web bridge"}}
             , .{ .status = .forbidden, .extra_headers = &json_header });
             return;
         }
@@ -1043,15 +1148,25 @@ fn serveEvents(ctx: *ConnCtx, req: *std.http.Server.Request, target: []const u8,
 /// replay_done; the browser opens it only when the user asks for more.
 /// A live shell for a paired phone (see web_shell.zig). Never for an
 /// unpaired browser, loopback included: a shell is the whole account.
-fn serveShell(ctx: *ConnCtx, req: *std.http.Server.Request, target: []const u8, device: ?[]const u8, access: *Access) !void {
+fn serveShell(
+    ctx: *ConnCtx,
+    req: *std.http.Server.Request,
+    target: []const u8,
+    host: ?[]const u8,
+    local: bool,
+    https: bool,
+    device: ?[]const u8,
+    access: *Access,
+) !void {
     if (device == null) {
         try reply(req, access,
             \\{"err":{"code":"unpaired","msg":"shells are for paired devices"}}
         , .{ .status = .forbidden, .extra_headers = &.{.{ .name = "content-type", .value = "application/json" }} });
         return;
     }
-    // A WebSocket handshake is a GET any page can start: refuse other sites.
-    if (!originAllowed(ctx.settings.hosts, headerValue(req, "origin"))) {
+    // A WebSocket handshake is a GET any page can start: refuse other sites
+    // and other ports on the same host.
+    if (!originMatchesRequest(ctx.settings.hosts, host, headerValue(req, "origin"), local, https) or !secFetchSiteAllowed(headerValue(req, "sec-fetch-site"))) {
         try reply(req, access, "forbidden: cross-origin request\n", .{ .status = .forbidden });
         return;
     }
@@ -1071,6 +1186,7 @@ fn serveShell(ctx: *ConnCtx, req: *std.http.Server.Request, target: []const u8, 
     };
     var ws = try req.respondWebSocket(.{ .key = key });
     try ws.output.flush();
+    setSocketTimeout(ctx.stream.socket.handle, 0);
     access.* = .{ .status = .switching_protocols, .bytes = 0 };
     const device_guard: ?web_shell.DeviceGuard = if (ctx.settings.pairing_root) |root|
         .{ .root = root, .token = device.? }
@@ -1168,10 +1284,96 @@ pub fn hostAllowed(hosts: []const []const u8, host_header: ?[]const u8) bool {
     return false;
 }
 
-/// Browsers attach Origin to every cross-origin POST; its absence means a
-/// same-origin request or a non-browser client, both fine. A present Origin
-/// must resolve to an allowed host over http(s) — anything else (including
-/// the literal "null" of sandboxed frames) is a cross-site request.
+/// Split a Host/authority string into normalized host (trailing dot stripped)
+/// and explicit port (if any). IPv6 literals keep their brackets.
+fn splitAuthority(raw: []const u8) struct { host: []const u8, port: ?[]const u8 } {
+    if (raw.len > 0 and raw[0] == '[') {
+        if (std.mem.indexOfScalar(u8, raw, ']')) |close| {
+            const host = raw[0 .. close + 1];
+            const rest = raw[close + 1 ..];
+            const port = if (rest.len > 1 and rest[0] == ':') rest[1..] else null;
+            return .{ .host = host, .port = port };
+        }
+    }
+    if (std.mem.lastIndexOfScalar(u8, raw, ':')) |colon| {
+        return .{ .host = std.mem.trimEnd(u8, raw[0..colon], "."), .port = raw[colon + 1 ..] };
+    }
+    return .{ .host = std.mem.trimEnd(u8, raw, "."), .port = null };
+}
+
+fn effectivePort(port: ?[]const u8, is_https: bool) []const u8 {
+    return port orelse if (is_https) "443" else "80";
+}
+
+/// True when `Origin` matches the request's exact scheme, host, and port.
+/// Prevents localhost cross-port CSRF (e.g. `http://localhost:3000` posting to
+/// `http://127.0.0.1:8377`) and same-host cross-port CSWSH (`:8443` → `:443`).
+pub fn originMatchesRequest(
+    hosts: []const []const u8,
+    host_header: ?[]const u8,
+    origin_header: ?[]const u8,
+    local: bool,
+    https: bool,
+) bool {
+    const origin = origin_header orelse return true;
+    const origin_https = if (std.mem.startsWith(u8, origin, "https://"))
+        true
+    else if (std.mem.startsWith(u8, origin, "http://"))
+        false
+    else
+        return false;
+    const origin_rest = origin[if (origin_https) "https://".len else "http://".len..];
+    // Reject paths/userinfo/whitespace inside Origin authority.
+    if (std.mem.indexOfAny(u8, origin_rest, "/?#@ \t\r\n") != null) return false;
+    if (!hostAllowed(hosts, origin_rest)) return false;
+
+    // Direct loopback serves plain HTTP only; proxied HTTPS requires https://.
+    if (local and origin_https) return false;
+    if (https and !origin_https) return false;
+
+    const req_host = host_header orelse return false;
+    const o = splitAuthority(origin_rest);
+    const h = splitAuthority(req_host);
+    if (!std.ascii.eqlIgnoreCase(o.host, h.host)) return false;
+    return std.mem.eql(u8, effectivePort(o.port, origin_https), effectivePort(h.port, origin_https));
+}
+
+/// Reject browser-flagged cross-site / same-site-different-origin requests.
+/// Absent (curl, older browsers) or `same-origin` / `none` pass.
+pub fn secFetchSiteAllowed(header: ?[]const u8) bool {
+    const val = header orelse return true;
+    return std.ascii.eqlIgnoreCase(val, "same-origin") or std.ascii.eqlIgnoreCase(val, "none");
+}
+
+pub fn isJsonContentType(header: ?[]const u8) bool {
+    const val = header orelse return false;
+    const semi = std.mem.indexOfScalar(u8, val, ';') orelse val.len;
+    const media_type = std.mem.trim(u8, val[0..semi], " \t");
+    return std.ascii.eqlIgnoreCase(media_type, "application/json");
+}
+
+/// True when either `X-Forwarded-Proto: https` or RFC 7239 `Forwarded: ...proto=https`
+/// indicates TLS termination at the trusted proxy.
+pub fn forwardedIsHttps(forwarded_proto: ?[]const u8, forwarded: ?[]const u8) bool {
+    if (forwarded_proto) |proto_name| {
+        const first = std.mem.trim(u8, proto_name[0 .. std.mem.indexOfScalar(u8, proto_name, ',') orelse proto_name.len], " \t");
+        if (std.ascii.eqlIgnoreCase(first, "https")) return true;
+    }
+    if (forwarded) |fwd| {
+        const first = fwd[0 .. std.mem.indexOfScalar(u8, fwd, ',') orelse fwd.len];
+        var parts = std.mem.splitScalar(u8, first, ';');
+        while (parts.next()) |part| {
+            const trimmed = std.mem.trim(u8, part, " \t");
+            const eq = std.mem.indexOfScalar(u8, trimmed, '=') orelse continue;
+            if (!std.ascii.eqlIgnoreCase(std.mem.trim(u8, trimmed[0..eq], " \t"), "proto")) continue;
+            const val = std.mem.trim(u8, trimmed[eq + 1 ..], " \t\"");
+            if (std.ascii.eqlIgnoreCase(val, "https")) return true;
+        }
+    }
+    return false;
+}
+
+/// Backwards-compatible name check helper retained for unit tests.
 pub fn originAllowed(hosts: []const []const u8, origin_header: ?[]const u8) bool {
     const origin = origin_header orelse return true;
     const rest = if (std.mem.startsWith(u8, origin, "https://"))
@@ -1180,6 +1382,7 @@ pub fn originAllowed(hosts: []const []const u8, origin_header: ?[]const u8) bool
         origin["http://".len..]
     else
         return false;
+    if (std.mem.indexOfAny(u8, rest, "/?#@ \t\r\n") != null) return false;
     return hostAllowed(hosts, rest);
 }
 

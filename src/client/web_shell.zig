@@ -306,8 +306,10 @@ pub fn serve(
             view.sendDaemon(.{ .shell_input = .{ .shell_id = id, .data_base64 = encoder.encode(encoded, input) } });
         }
         if (parsed.resize) |r| {
-            logSize(io, "phone asks", id, r.cols, r.rows);
-            view.sendDaemon(.{ .shell_resize = .{ .shell_id = id, .cols = r.cols, .rows = r.rows } });
+            const cols = std.math.clamp(r.cols, 10, 500);
+            const rows = std.math.clamp(r.rows, 4, 300);
+            logSize(io, "phone asks", id, cols, rows);
+            view.sendDaemon(.{ .shell_resize = .{ .shell_id = id, .cols = cols, .rows = rows } });
         }
     }
 }
