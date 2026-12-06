@@ -636,6 +636,8 @@ pub const App = struct {
     /// Full model catalog from the daemon (owned copies). Empty until
     /// model_list_result arrives; picker falls back to cfg.model_favorites.
     catalog: std.ArrayList([]u8) = .empty,
+    /// True while a model_list request is in flight for the picker.
+    catalog_loading: bool = false,
     /// Optional provider-published pricing keyed by model id. Model strings
     /// are separately owned so legacy model-list replies remain valid.
     catalog_pricing: std.ArrayList(proto.ModelPricing) = .empty,
@@ -2850,6 +2852,8 @@ pub const App = struct {
                         }
                     } else |_| {}
                 }
+                self.catalog_loading = false;
+                self.syncAnimationTicker();
             },
             .setup_status_result => |status| self.applySetupStatus(status),
             .setup_result => |result| self.applySetupResult(result),
@@ -2937,6 +2941,10 @@ pub const App = struct {
                     self.view.history_tail_reload = false;
                     self.view.history_catch_up = false;
                     self.view.history_page_failed = false;
+                }
+                if (self.catalog_loading and std.mem.eql(u8, e.code, "catalog")) {
+                    self.catalog_loading = false;
+                    self.syncAnimationTicker();
                 }
                 self.setNotice("daemon error {s}: {s}", .{ e.code, e.msg });
             },
@@ -3329,7 +3337,8 @@ pub const App = struct {
             self.top_view != null or
             self.voice_rt.download != null or
             self.voice_rt.phase != .idle or
-            self.ui_animation_active.load(.acquire);
+            self.ui_animation_active.load(.acquire) or
+            (self.catalog_loading and self.picker != null and (self.picker_kind == .model or self.picker_kind == .council));
     }
 
     pub fn syncAnimationTicker(self: *App) void {
@@ -4506,6 +4515,7 @@ pub const App = struct {
         self.picker_kind = kind;
         self.picker = 0;
         self.picker_filter.clearRetainingCapacity();
+        defer self.syncAnimationTicker();
         if (kind == .council) return;
         const current = self.pickerCurrent();
         for (self.pickerSource(), 0..) |item, i| {
@@ -4518,6 +4528,22 @@ pub const App = struct {
                 break;
             }
         }
+    }
+
+    pub fn closePicker(self: *App) void {
+        self.picker = null;
+        self.picker_filter.clearRetainingCapacity();
+        self.syncAnimationTicker();
+    }
+
+    pub fn requestModelCatalog(self: *App) void {
+        self.conn.send(.{ .model_list = .{} }) catch {
+            self.catalog_loading = false;
+            self.syncAnimationTicker();
+            return;
+        };
+        self.catalog_loading = true;
+        self.syncAnimationTicker();
     }
 
     pub fn openTop(self: *App) void {
@@ -4914,7 +4940,7 @@ pub const App = struct {
             }
         }
         self.openPicker(.council);
-        self.conn.send(.{ .model_list = .{} }) catch {};
+        self.requestModelCatalog();
     }
 
     pub fn toggleCouncilModel(self: *App, model: []const u8) void {
@@ -4951,8 +4977,7 @@ pub const App = struct {
             self.setNotice("could not save council", .{});
             return;
         };
-        self.picker = null;
-        self.picker_filter.clearRetainingCapacity();
+        self.closePicker();
         self.setNotice("saving council {s} ({d} models)…", .{ name, models.items.len });
         self.clearCouncilEdit();
     }
@@ -4960,8 +4985,7 @@ pub const App = struct {
     pub fn cancelCouncilEdit(self: *App) void {
         const had_draft = self.council_edit_name.items.len > 0;
         self.clearCouncilEdit();
-        self.picker = null;
-        self.picker_filter.clearRetainingCapacity();
+        self.closePicker();
         if (had_draft) self.setNotice("council edit cancelled", .{});
     }
 
@@ -6412,6 +6436,8 @@ pub fn dispatchEvent(
             }
             app.cwd_completion_key = null;
             app.cwd_completion_waiting_key = null;
+            app.catalog_loading = false;
+            app.syncAnimationTicker();
             verdicts.reconnect = maybe;
         },
     }

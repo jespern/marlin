@@ -1452,3 +1452,92 @@ test "guest MCP bridge task and task_batch validate callers, reject nesting, and
     try std.testing.expect(std.mem.indexOf(u8, results[1].object.get("result").?.string, "empty") != null);
     try std.testing.expectEqual(@as(usize, 0), r.daemon.bridge_tasks.items.len);
 }
+
+test "model_list queues concurrent waiters while a catalog fetch is already running" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var server = try (try std.Io.net.IpAddress.parse("127.0.0.1", 0)).listen(io, .{ .reuse_address = true });
+    defer server.deinit(io);
+    var peer1 = try server.socket.address.connect(io, .{ .mode = .stream });
+    defer peer1.close(io);
+    var stream1 = try server.accept(io);
+    defer stream1.close(io);
+    var peer2 = try server.socket.address.connect(io, .{ .mode = .stream });
+    defer peer2.close(io);
+    var stream2 = try server.accept(io);
+    defer stream2.close(io);
+
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+
+    var daemon: daemon_mod.Daemon = undefined;
+    daemon.outgoing = null;
+    daemon.predecessor_fd = -1;
+    daemon.predecessor_reader = null;
+    daemon.handed_over = false;
+    daemon.web_deferred = false;
+    daemon.gpa = gpa;
+    daemon.io = io;
+    daemon.environ = &env;
+    daemon.cfg = .{ .model_favorites = &.{} };
+    daemon.store = try store.Store.open(gpa, null);
+    defer daemon.store.close();
+    daemon.clients = .empty;
+    defer daemon.clients.deinit(gpa);
+    daemon.clients_mutex = .init;
+    daemon.catalog = .empty;
+    defer {
+        for (daemon.catalog.items) |m| gpa.free(m.id);
+        daemon.catalog.deinit(gpa);
+    }
+    daemon.catalog_fetched_at = 0;
+    daemon.catalog_fetching = true;
+    daemon.catalog_thread = null;
+    daemon.catalog_waiters = .empty;
+    defer daemon.catalog_waiters.deinit(gpa);
+    daemon.catalog_cancel = .init(false);
+
+    var c1 = daemon_mod.Client{ .id = 1, .stream = stream1, .outbox = .init(gpa), .said_hello = true };
+    defer {
+        while (c1.outbox.tryPop(io)) |line| gpa.free(line.bytes);
+        c1.outbox.deinit();
+        c1.subs.deinit(gpa);
+    }
+    var c2 = daemon_mod.Client{ .id = 2, .stream = stream2, .outbox = .init(gpa), .said_hello = true };
+    defer {
+        while (c2.outbox.tryPop(io)) |line| gpa.free(line.bytes);
+        c2.outbox.deinit();
+        c2.subs.deinit(gpa);
+    }
+    try daemon.clients.put(gpa, c1.id, &c1);
+    try daemon.clients.put(gpa, c2.id, &c2);
+
+    // While a fetch is in flight, both clients queue up without getting an early partial reply.
+    try daemon.handleEvent(.{ .client_msg = .{ .client_id = c1.id, .msg_line = try gpa.dupe(u8, "{\"model_list\":{}}") } });
+    try daemon.handleEvent(.{ .client_msg = .{ .client_id = c2.id, .msg_line = try gpa.dupe(u8, "{\"model_list\":{}}") } });
+    try daemon.handleEvent(.{ .client_msg = .{ .client_id = c2.id, .msg_line = try gpa.dupe(u8, "{\"model_list\":{}}") } }); // duplicate request dedupes
+    try std.testing.expectEqual(@as(usize, 2), daemon.catalog_waiters.items.len);
+    try std.testing.expect(c1.outbox.tryPop(io) == null);
+    try std.testing.expect(c2.outbox.tryPop(io) == null);
+
+    // When catalog_ready lands, every queued waiter receives the full catalog.
+    const fetched = try gpa.alloc(daemon_mod.CatalogModel, 1);
+    fetched[0] = .{ .id = try gpa.dupe(u8, "openrouter/example/neon") };
+    try daemon.handleEvent(.{ .catalog_ready = .{ .models = fetched, .err = null } });
+    try std.testing.expect(!daemon.catalog_fetching);
+    try std.testing.expectEqual(@as(usize, 0), daemon.catalog_waiters.items.len);
+
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    for ([_]*daemon_mod.Client{ &c1, &c2 }) |client| {
+        const line = client.outbox.tryPop(io) orelse return error.TestExpectedEqual;
+        defer gpa.free(line.bytes);
+        const msg = try proto.decode(proto.DaemonMsg, arena.allocator(), line.bytes);
+        try std.testing.expectEqual(@as(usize, 1), msg.model_list_result.models.len);
+        try std.testing.expectEqualStrings("openrouter/example/neon", msg.model_list_result.models[0]);
+        try std.testing.expect(client.outbox.tryPop(io) == null);
+    }
+}

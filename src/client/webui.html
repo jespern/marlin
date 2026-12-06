@@ -376,6 +376,11 @@
     background: transparent; border: 0; outline: 0; color: var(--fg); font: inherit;
     padding: 8px 12px; border-bottom: 1px solid var(--line);
   }
+  #picker-status {
+    display: none; padding: 6px 12px; color: var(--accent); font-size: 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  #picker-status.show { display: block; }
   #picker-list { overflow-y: auto; }
   #picker-list div { padding: 5px 12px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #picker-list div:hover, #picker-list div.sel { background: var(--panel2); color: var(--accent); }
@@ -515,6 +520,7 @@
   </div>
   <div id="picker" role="listbox">
     <input id="picker-filter" placeholder="filter models…" autocomplete="off">
+    <div id="picker-status" role="status" aria-live="polite"></div>
     <div id="picker-list"></div>
   </div>
   <div id="slashmenu" role="listbox"></div>
@@ -2852,7 +2858,37 @@ $('#sandbox-btn').onclick = async () => {
 };
 // ---- model picker and composer slash commands ----
 let pickerModels = [];
-function closePicker() { $('#picker').classList.remove('show'); }
+let pickerReqId = 0;
+let pickerSpinTimer = null;
+let pickerSpinIndex = 0;
+function stopPickerSpinner() {
+  if (pickerSpinTimer) { clearInterval(pickerSpinTimer); pickerSpinTimer = null; }
+  const st = $('#picker-status');
+  st.classList.remove('show');
+  st.textContent = '';
+}
+function startPickerSpinner(label) {
+  stopPickerSpinner();
+  const st = $('#picker-status');
+  pickerSpinIndex = 0;
+  st.textContent = spinFrames[pickerSpinIndex] + ' ' + label;
+  st.classList.add('show');
+  pickerSpinTimer = setInterval(() => {
+    pickerSpinIndex = (pickerSpinIndex + 1) % spinFrames.length;
+    st.textContent = spinFrames[pickerSpinIndex] + ' ' + label;
+  }, 100);
+}
+function positionPicker() {
+  const picker = $('#picker');
+  const anchor = $('#status .model').getBoundingClientRect();
+  picker.style.left = Math.max(12, Math.min(anchor.left, innerWidth - picker.offsetWidth - 12)) + 'px';
+  picker.style.bottom = (innerHeight - anchor.top + 6) + 'px';
+}
+function closePicker() {
+  pickerReqId++;
+  stopPickerSpinner();
+  $('#picker').classList.remove('show');
+}
 function renderPicker(filter) {
   const list = $('#picker-list');
   list.replaceChildren();
@@ -2868,19 +2904,39 @@ function renderPicker(filter) {
 }
 async function openModelPicker() {
   if (!sid) return;
-  const r = await send('{"model_list":{}}');
-  pickerModels = ((r.model_list_result || {}).models || []);
-  if (!pickerModels.length && cur && cur.model) pickerModels = [cur.model];
+  const reqId = ++pickerReqId;
+  const refreshing = pickerModels.length > 0;
   $('#picker-filter').value = '';
   renderPicker('');
+  startPickerSpinner(refreshing ? 'refreshing models…' : 'loading models…');
   const picker = $('#picker');
   // Anchor above the model name, clamped so it never leaves the viewport.
   // Show first: offsetWidth reads 0 while display is none.
   picker.classList.add('show');
-  const anchor = $('#status .model').getBoundingClientRect();
-  picker.style.left = Math.max(12, Math.min(anchor.left, innerWidth - picker.offsetWidth - 12)) + 'px';
-  picker.style.bottom = (innerHeight - anchor.top + 6) + 'px';
+  positionPicker();
   $('#picker-filter').focus();
+  try {
+    const r = await send('{"model_list":{}}');
+    if (reqId !== pickerReqId) return;
+    stopPickerSpinner();
+    if (r.err) {
+      notice(r.err.msg || 'could not load models');
+      return;
+    }
+    pickerModels = ((r.model_list_result || {}).models || []);
+    if (!pickerModels.length && cur && cur.model) pickerModels = [cur.model];
+    renderPicker($('#picker-filter').value);
+    positionPicker();
+  } catch (e) {
+    if (reqId !== pickerReqId) return;
+    stopPickerSpinner();
+    if (!pickerModels.length && cur && cur.model) {
+      pickerModels = [cur.model];
+      renderPicker($('#picker-filter').value);
+      positionPicker();
+    }
+    notice('could not load models');
+  }
 }
 async function setModel(model) {
   const r = await send('{"session_set_model":{"sid":' + sid + ',"model":' + JSON.stringify(model) + '}}');

@@ -8097,3 +8097,115 @@ test "clicking status bar ctx % arms compact? and a second click sends session_c
     try draw(&app, &vx, arena_state.allocator());
     try std.testing.expectEqual(@as(?tui.CtxHit, null), app.ctx_hit);
 }
+
+test "model picker shows an animated unclipped loading indicator while catalog loads and refreshes" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+
+    var environ = std.process.Environ.Map.init(gpa);
+    defer environ.deinit();
+    var vx_out: std.Io.Writer.Allocating = .init(gpa);
+    defer vx_out.deinit();
+    var vx = try vaxis.init(threaded.io(), gpa, &environ, .{});
+    defer vx.deinit(gpa, &vx_out.writer);
+    try vx.resize(gpa, &vx_out.writer, .{ .rows = 20, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+
+    var wire_out: std.Io.Writer.Allocating = .init(gpa);
+    defer wire_out.deinit();
+    var conn: attach.Conn = undefined;
+    conn.gpa = gpa;
+    conn.writer = &wire_out.writer;
+    conn.sandbox_available = false;
+    conn.network_filtering = false;
+    conn.network_configured = false;
+
+    var app = App{ .gpa = gpa, .io = threaded.io(), .conn = &conn, .view = .{ .sid = 1, .editor = Editor.init(gpa) } };
+    defer app.deinit();
+    // Short favorites previously shrank the box so narrow that the loading note clipped.
+    app.cfg.model_favorites = &.{ "codex/default", "agy/default" };
+    app.setModelStr("codex/default");
+
+    const screenText = struct {
+        fn collect(alloc: std.mem.Allocator, v: *vaxis.Vaxis) ![]u8 {
+            var out: std.ArrayList(u8) = .empty;
+            const win = v.window();
+            for (0..win.height) |y| {
+                for (0..win.width) |x| {
+                    if (win.readCell(@intCast(x), @intCast(y))) |cell| {
+                        try out.appendSlice(alloc, cell.char.grapheme);
+                    }
+                }
+                try out.append(alloc, '\n');
+            }
+            return out.toOwnedSlice(alloc);
+        }
+    }.collect;
+
+    app.runCommand("/model");
+    try std.testing.expect(app.catalog_loading);
+    try std.testing.expect(app.needsAnimationTick());
+    try std.testing.expect(app.animation_active.load(.acquire));
+
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    app.view.spinner_frame = 2;
+    try draw(&app, &vx, arena_state.allocator());
+    const cold_frame = try screenText(gpa, &vx);
+    defer gpa.free(cold_frame);
+    try std.testing.expect(std.mem.indexOf(u8, cold_frame, spinner_frames[2] ++ " loading models…") != null);
+    try std.testing.expect(std.mem.indexOf(u8, cold_frame, "2/2 favorites") != null);
+
+    // Typing into the filter must not push the spinner off the right edge.
+    try app.picker_filter.appendSlice(gpa, "codex");
+    app.view.spinner_frame = 3;
+    _ = arena_state.reset(.retain_capacity);
+    try draw(&app, &vx, arena_state.allocator());
+    const filtered_frame = try screenText(gpa, &vx);
+    defer gpa.free(filtered_frame);
+    try std.testing.expect(std.mem.indexOf(u8, filtered_frame, spinner_frames[3] ++ " loading models…") != null);
+    try std.testing.expect(std.mem.indexOf(u8, filtered_frame, "filter: codex") != null);
+
+    // Arrival of the catalog clears loading and removes the spinner.
+    app.handleDaemonLine(try gpa.dupe(u8,
+        \\{"model_list_result":{"models":["agy/default","codex/default","openrouter/example/model"]}}
+    ));
+    try std.testing.expect(!app.catalog_loading);
+    try std.testing.expect(!app.needsAnimationTick());
+    try std.testing.expect(!app.animation_active.load(.acquire));
+
+    app.picker_filter.clearRetainingCapacity();
+    _ = arena_state.reset(.retain_capacity);
+    try draw(&app, &vx, arena_state.allocator());
+    const loaded_frame = try screenText(gpa, &vx);
+    defer gpa.free(loaded_frame);
+    try std.testing.expect(std.mem.indexOf(u8, loaded_frame, "loading models…") == null);
+    try std.testing.expect(std.mem.indexOf(u8, loaded_frame, "refreshing…") == null);
+    try std.testing.expect(std.mem.indexOf(u8, loaded_frame, "3/3 · type=filter") != null);
+
+    // Closing and reopening /model with an existing catalog shows the refresh indicator.
+    try handleKey(&app, .{ .codepoint = vaxis.Key.escape });
+    try std.testing.expect(app.picker == null);
+
+    app.runCommand("/model");
+    try std.testing.expect(app.catalog_loading);
+    try std.testing.expect(app.needsAnimationTick());
+    app.view.spinner_frame = 4;
+    _ = arena_state.reset(.retain_capacity);
+    try draw(&app, &vx, arena_state.allocator());
+    const refresh_frame = try screenText(gpa, &vx);
+    defer gpa.free(refresh_frame);
+    try std.testing.expect(std.mem.indexOf(u8, refresh_frame, spinner_frames[4] ++ " refreshing…") != null);
+
+    // Dismissing with Esc while still loading stops the background animation ticker.
+    try handleKey(&app, .{ .codepoint = vaxis.Key.escape });
+    try std.testing.expect(app.picker == null);
+    try std.testing.expect(!app.needsAnimationTick());
+    try std.testing.expect(!app.animation_active.load(.acquire));
+
+    // A catalog error clears catalog_loading so the indicator never gets stuck.
+    app.handleDaemonLine(try gpa.dupe(u8,
+        \\{"err":{"code":"catalog","msg":"model catalog fetch failed"}}
+    ));
+    try std.testing.expect(!app.catalog_loading);
+}

@@ -1538,10 +1538,48 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
             .setup_provider => "setup · choose a backend",
         };
 
-        const list_max: u16 = @min(@as(u16, 14), h -| 6);
+        const loading_catalog = (app.picker_kind == .model or app.picker_kind == .council) and app.catalog_loading;
+        const showing_favorites = (app.picker_kind == .model or app.picker_kind == .council) and app.catalog.items.len == 0;
+        const loading_text: []const u8 = if (loading_catalog)
+            try std.fmt.allocPrint(arena, "{s} {s}", .{
+                spinner_frames[app.view.spinner_frame % spinner_frames.len],
+                if (showing_favorites) "loading models…" else "refreshing…",
+            })
+        else
+            "";
+        const fallback_note: []const u8 = if (app.typedModelFallback(items.len) != null)
+            " (not listed — Enter uses it as typed)"
+        else
+            "";
+        const header_prefix = try std.fmt.allocPrint(arena, " {s}", .{picker_label});
+        const header_filter = try std.fmt.allocPrint(arena, " · filter: {s}▏", .{app.picker_filter.items});
+        const hint = switch (app.picker_kind) {
+            .model => if (showing_favorites)
+                try std.fmt.allocPrint(arena, " {d}/{d} favorites · type=filter · ↑↓ · Enter · Esc", .{ items.len, total_src })
+            else
+                try std.fmt.allocPrint(arena, " {d}/{d} · type=filter · ↑↓ · Enter · Esc", .{ items.len, total_src }),
+            .session => try std.fmt.allocPrint(arena, " {d}/{d} · type=filter · ↑↓ · Enter · Del/Ctrl+D archive · Esc", .{ items.len, total_src }),
+            .search_prompt => if (app.search.pending) " searching… · Esc" else " type query · Enter search · Esc",
+            .search => try std.fmt.allocPrint(arena, " {d}/{d} · type=filter · ↑↓ · Enter jump · Esc", .{ items.len, total_src }),
+            .council => if (showing_favorites)
+                try std.fmt.allocPrint(arena, " {d}/{d} favorites · type=filter · ↑↓ · Enter toggle/Done · Esc cancel", .{ items.len -| 1, total_src })
+            else
+                try std.fmt.allocPrint(arena, " {d}/{d} · type=filter · ↑↓ · Enter toggle/Done · Esc cancel", .{ items.len -| 1, total_src }),
+            .council_list => try std.fmt.allocPrint(arena, " {d}/{d} · type=filter · ↑↓ · Enter inspect · Esc", .{ items.len, total_src }),
+            .setup_provider => " type=filter · ↑↓ · Enter choose · Esc close",
+            else => try std.fmt.allocPrint(arena, " {d}/{d} · type=filter · ↑↓ · Enter · Esc", .{ items.len, total_src }),
+        };
+
+        const list_max: u16 = @min(@as(u16, 14), h -| 7);
         const win_start = if (sel >= list_max) sel + 1 - list_max else 0;
         const visible_end = @min(items.len, win_start + list_max);
         var widest: usize = 30;
+        const header_width = displayWidth(header_prefix) +
+            (if (loading_catalog) displayWidth(" · ") + displayWidth(loading_text) else 0) +
+            displayWidth(header_filter) +
+            displayWidth(fallback_note);
+        widest = @max(widest, @min(header_width, 96));
+        widest = @max(widest, @min(displayWidth(hint), 96));
         for (items[win_start..visible_end]) |f| {
             const displayed = if (app.picker_kind == .search)
                 try pickerTextPreview(arena, f)
@@ -1560,7 +1598,7 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
         }
         const box_w: u16 = @intCast(@min(widest + 8, @as(usize, w -| 4)));
         const shown: u16 = @intCast(@min(items.len, list_max));
-        const box_h: u16 = shown + 3; // filter line + list + hint line
+        const box_h: u16 = shown + 4; // top/bottom borders + filter line + list + hint line
         const px: i17 = @intCast((w -| box_w) / 2);
         const py: i17 = @intCast((h -| box_h) / 2);
         const box = win.child(.{
@@ -1572,19 +1610,25 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
         });
         box.fill(.{ .style = .{} });
 
-        // Filter line (acts as a mini prompt).
-        const src_note: []const u8 = if ((app.picker_kind == .model or app.picker_kind == .council) and app.catalog.items.len == 0)
-            " (favorites — catalog loading…)"
-        else if (app.typedModelFallback(items.len) != null)
-            " (not listed — Enter uses it as typed)"
-        else
-            "";
-        const fline = try std.fmt.allocPrint(arena, " {s} · filter: {s}▏{s}", .{
-            picker_label,
-            app.picker_filter.items,
-            src_note,
-        });
-        _ = box.printSegment(.{ .text = fline, .style = Palette.user }, .{ .wrap = .none });
+        // Filter line (acts as a mini prompt). Keep the live catalog spinner
+        // before the filter input so typing never pushes it off the edge.
+        var header_segments: [5]vaxis.Segment = undefined;
+        var header_n: usize = 0;
+        header_segments[header_n] = .{ .text = header_prefix, .style = Palette.user };
+        header_n += 1;
+        if (loading_catalog) {
+            header_segments[header_n] = .{ .text = " · ", .style = Palette.tool };
+            header_n += 1;
+            header_segments[header_n] = .{ .text = loading_text, .style = Palette.note };
+            header_n += 1;
+        }
+        header_segments[header_n] = .{ .text = header_filter, .style = Palette.user };
+        header_n += 1;
+        if (fallback_note.len > 0) {
+            header_segments[header_n] = .{ .text = fallback_note, .style = Palette.tool_out };
+            header_n += 1;
+        }
+        _ = box.print(header_segments[0..header_n], .{ .wrap = .none });
 
         // Windowed list around the selection.
         var row: u16 = 1;
@@ -1625,15 +1669,6 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
             _ = box.printSegment(.{ .text = line, .style = style }, .{ .row_offset = row, .wrap = .none });
             row += 1;
         }
-        const hint = switch (app.picker_kind) {
-            .session => try std.fmt.allocPrint(arena, " {d}/{d} · type=filter · ↑↓ · Enter · Del/Ctrl+D archive · Esc", .{ items.len, total_src }),
-            .search_prompt => if (app.search.pending) " searching… · Esc" else " type query · Enter search · Esc",
-            .search => try std.fmt.allocPrint(arena, " {d}/{d} · type=filter · ↑↓ · Enter jump · Esc", .{ items.len, total_src }),
-            .council => try std.fmt.allocPrint(arena, " {d}/{d} · type=filter · ↑↓ · Enter toggle/Done · Esc cancel", .{ items.len -| 1, total_src }),
-            .council_list => try std.fmt.allocPrint(arena, " {d}/{d} · type=filter · ↑↓ · Enter inspect · Esc", .{ items.len, total_src }),
-            .setup_provider => " type=filter · ↑↓ · Enter choose · Esc close",
-            else => try std.fmt.allocPrint(arena, " {d}/{d} · type=filter · ↑↓ · Enter · Esc", .{ items.len, total_src }),
-        };
         _ = box.printSegment(.{ .text = hint, .style = Palette.tool_out }, .{ .row_offset = shown + 1, .wrap = .none });
     }
 

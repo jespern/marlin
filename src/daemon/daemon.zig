@@ -138,7 +138,7 @@ const ChildStart = struct {
     future: *TaskFuture,
 };
 
-const CatalogModel = struct {
+pub const CatalogModel = struct {
     id: []u8,
     input_per_million: ?f64 = null,
     output_per_million: ?f64 = null,
@@ -219,7 +219,7 @@ const Event = union(enum) {
     turn_resumed: struct { sid: u64 },
     /// Model catalog fetched by a worker thread (registry-form ids plus
     /// normalized pricing; id allocations are dispatcher-owned on receipt).
-    catalog_ready: struct { client_id: u64, models: []CatalogModel, err: ?anyerror = null },
+    catalog_ready: struct { models: []CatalogModel, err: ?anyerror = null },
     /// An MCP server said its tools changed (mcp.ChangeHook, any thread).
     mcp_tools_changed: struct { name: []u8 },
     recap_ready: RecapResult,
@@ -750,6 +750,7 @@ pub const Daemon = struct {
     catalog: std.ArrayList(CatalogModel) = .empty,
     catalog_fetched_at: i64 = 0,
     catalog_fetching: bool = false,
+    catalog_waiters: std.ArrayList(u64) = .empty,
     catalog_cancel: std.atomic.Value(bool) = .init(false),
     catalog_thread: ?std.Thread = null,
     /// The running `diagnostics --cost` scan; one at a time.
@@ -1849,16 +1850,7 @@ pub const Daemon = struct {
                 self.persistAgyModelsFromCatalog();
                 self.catalog_fetched_at = nowMs(self.io);
                 self.catalog_fetching = false;
-                if (self.lookupClient(cr.client_id)) |client| {
-                    if (cr.err) |e| {
-                        var msg_buf: [128]u8 = undefined;
-                        self.sendTo(client, .{ .err = .{
-                            .code = "catalog",
-                            .msg = std.fmt.bufPrint(&msg_buf, "model catalog fetch failed: {t} — picker shows favorites", .{e}) catch "model catalog fetch failed — picker shows favorites",
-                        } });
-                    }
-                    self.sendCatalog(client);
-                }
+                self.flushCatalogWaiters(cr.err);
             },
             .mcp_login_url => |job| {
                 if (self.lookupClient(job.client_id)) |client| {
@@ -3710,19 +3702,19 @@ pub const Daemon = struct {
                     self.sendCatalog(client);
                     return;
                 }
-                // Stale/empty → kick a fetch thread (one at a time); the
-                // reply goes out when catalog_ready lands. A second client
-                // asking mid-fetch gets whatever cache exists (possibly
-                // empty = favorites fallback) rather than queueing.
-                if (self.catalog_fetching) {
+                // Stale/empty → queue this client for the in-flight or newly
+                // started fetch so every waiter receives the full catalog when
+                // catalog_ready lands instead of getting a partial reply early.
+                if (!self.addCatalogWaiter(client.id)) {
                     self.sendCatalog(client);
                     return;
                 }
+                if (self.catalog_fetching) return;
                 self.catalog_fetching = true;
                 self.catalog_cancel.store(false, .release);
-                self.catalog_thread = std.Thread.spawn(.{}, catalogFetchMain, .{ self, client.id }) catch {
+                self.catalog_thread = std.Thread.spawn(.{}, catalogFetchMain, .{self}) catch {
                     self.catalog_fetching = false;
-                    self.sendCatalog(client);
+                    self.flushCatalogWaiters(null);
                     return;
                 };
             },
@@ -7465,89 +7457,166 @@ pub const Daemon = struct {
         return false;
     }
 
+    const CatalogFetchSlot = struct {
+        models: ?[]CatalogModel = null,
+        err: ?anyerror = null,
+
+        fn deinit(slot: *CatalogFetchSlot, gpa: std.mem.Allocator) void {
+            if (slot.models) |models| {
+                for (models) |model| gpa.free(model.id);
+                gpa.free(models);
+                slot.models = null;
+            }
+        }
+    };
+
+    fn addCatalogWaiter(self: *Daemon, client_id: u64) bool {
+        for (self.catalog_waiters.items) |existing| {
+            if (existing == client_id) return true;
+        }
+        self.catalog_waiters.append(self.gpa, client_id) catch return false;
+        return true;
+    }
+
+    fn flushCatalogWaiters(self: *Daemon, err: ?anyerror) void {
+        defer self.catalog_waiters.clearRetainingCapacity();
+        for (self.catalog_waiters.items) |client_id| {
+            if (self.lookupClient(client_id)) |client| {
+                if (err) |e| {
+                    var msg_buf: [128]u8 = undefined;
+                    self.sendTo(client, .{ .err = .{
+                        .code = "catalog",
+                        .msg = std.fmt.bufPrint(&msg_buf, "model catalog fetch failed: {t} — picker shows favorites", .{e}) catch "model catalog fetch failed — picker shows favorites",
+                    } });
+                }
+                self.sendCatalog(client);
+            }
+        }
+    }
+
     /// Worker thread: merge remote OpenRouter models with the installed
-    /// Codex app-server catalog, then hand owned ids to the dispatcher.
+    /// guest catalogs in parallel, then hand owned ids to the dispatcher.
     /// Total failure falls back to favorites with a visible reason.
-    fn catalogFetchMain(self: *Daemon, client_id: u64) void {
+    fn catalogFetchMain(self: *Daemon) void {
         var fetch_err: ?anyerror = null;
         const models = self.fetchCatalog() catch |e| blk: {
             fetch_err = e;
             break :blk self.gpa.alloc(CatalogModel, 0) catch return;
         };
-        self.events.push(self.io, .{ .catalog_ready = .{ .client_id = client_id, .models = models, .err = fetch_err } }) catch {
+        self.events.push(self.io, .{ .catalog_ready = .{ .models = models, .err = fetch_err } }) catch {
             for (models) |m| self.gpa.free(m.id);
             self.gpa.free(models);
         };
     }
 
+    fn fetchCodexCatalogSlot(self: *Daemon, slot: *CatalogFetchSlot) void {
+        var child_environ = permissions.toolEnvironment(self.gpa, self.environ) catch |err| {
+            slot.err = err;
+            return;
+        };
+        defer child_environ.deinit();
+        const models = codex.fetchModels(
+            self.gpa,
+            self.io,
+            &child_environ,
+            &self.catalog_cancel,
+        ) catch |err| {
+            slot.err = err;
+            return;
+        };
+        defer self.gpa.free(models);
+        const converted = self.gpa.alloc(CatalogModel, models.len) catch |err| {
+            for (models) |model| self.gpa.free(model.id);
+            slot.err = err;
+            return;
+        };
+        for (models, 0..) |model, i| converted[i] = .{ .id = model.id };
+        slot.models = converted;
+    }
+
+    fn fetchAgyCatalogSlot(self: *Daemon, slot: *CatalogFetchSlot) void {
+        var child_environ = permissions.toolEnvironment(self.gpa, self.environ) catch |err| {
+            slot.err = err;
+            return;
+        };
+        defer child_environ.deinit();
+        const models = agy.fetchModels(
+            self.gpa,
+            self.io,
+            &child_environ,
+            &self.catalog_cancel,
+        ) catch |err| {
+            slot.err = err;
+            return;
+        };
+        defer self.gpa.free(models);
+        const converted = self.gpa.alloc(CatalogModel, models.len) catch |err| {
+            for (models) |model| self.gpa.free(model.id);
+            slot.err = err;
+            return;
+        };
+        for (models, 0..) |model, i| converted[i] = .{ .id = model.id };
+        slot.models = converted;
+    }
+
     fn fetchCatalog(self: *Daemon) ![]CatalogModel {
+        var openrouter_slot: CatalogFetchSlot = .{};
+        defer openrouter_slot.deinit(self.gpa);
+        var codex_slot: CatalogFetchSlot = .{};
+        defer codex_slot.deinit(self.gpa);
+        var agy_slot: CatalogFetchSlot = .{};
+        defer agy_slot.deinit(self.gpa);
+
+        const codex_thread: ?std.Thread = if (self.codexAvailable())
+            std.Thread.spawn(.{}, fetchCodexCatalogSlot, .{ self, &codex_slot }) catch blk: {
+                fetchCodexCatalogSlot(self, &codex_slot);
+                break :blk null;
+            }
+        else
+            null;
+
+        const agy_thread: ?std.Thread = if (self.agyAvailable())
+            std.Thread.spawn(.{}, fetchAgyCatalogSlot, .{ self, &agy_slot }) catch blk: {
+                fetchAgyCatalogSlot(self, &agy_slot);
+                break :blk null;
+            }
+        else
+            null;
+
+        openrouter_slot.models = self.fetchOpenRouterCatalog() catch |err| blk: {
+            openrouter_slot.err = err;
+            break :blk null;
+        };
+
+        if (codex_thread) |thread| thread.join();
+        if (agy_thread) |thread| thread.join();
+
         var out: std.ArrayList(CatalogModel) = .empty;
         errdefer {
             for (out.items) |model| self.gpa.free(model.id);
             out.deinit(self.gpa);
         }
+        const slots = [_]*CatalogFetchSlot{ &openrouter_slot, &codex_slot, &agy_slot };
         var any_source = false;
         var last_err: ?anyerror = null;
-
-        const openrouter_models = self.fetchOpenRouterCatalog() catch |err| blk: {
-            last_err = err;
-            break :blk null;
-        };
-        if (openrouter_models) |models| {
-            defer self.gpa.free(models);
-            try out.appendSlice(self.gpa, models);
-            any_source = true;
-        }
-
-        if (self.codexAvailable()) {
-            var child_environ = try permissions.toolEnvironment(self.gpa, self.environ);
-            defer child_environ.deinit();
-            const codex_models = codex.fetchModels(
-                self.gpa,
-                self.io,
-                &child_environ,
-                &self.catalog_cancel,
-            ) catch |err| blk: {
-                last_err = err;
-                break :blk null;
-            };
-            if (codex_models) |models| {
-                defer self.gpa.free(models);
-                var transferred: usize = 0;
-                errdefer for (models[transferred..]) |model| self.gpa.free(model.id);
-                for (models) |model| {
-                    try out.append(self.gpa, .{ .id = model.id });
-                    transferred += 1;
-                }
+        var total_models: usize = 0;
+        for (slots) |slot| {
+            if (slot.models) |models| {
+                total_models += models.len;
                 any_source = true;
+            } else if (slot.err) |err| {
+                last_err = err;
             }
         }
-
-        if (self.agyAvailable()) {
-            var child_environ = try permissions.toolEnvironment(self.gpa, self.environ);
-            defer child_environ.deinit();
-            const agy_models = agy.fetchModels(
-                self.gpa,
-                self.io,
-                &child_environ,
-                &self.catalog_cancel,
-            ) catch |err| blk: {
-                last_err = err;
-                break :blk null;
-            };
-            if (agy_models) |models| {
-                defer self.gpa.free(models);
-                var transferred: usize = 0;
-                errdefer for (models[transferred..]) |model| self.gpa.free(model.id);
-                for (models) |model| {
-                    try out.append(self.gpa, .{ .id = model.id });
-                    transferred += 1;
-                }
-                any_source = true;
-            }
-        }
-
         if (!any_source) return last_err orelse error.CatalogUnavailable;
+        try out.ensureTotalCapacity(self.gpa, total_models);
+        for (slots) |slot| {
+            if (slot.models) |models| {
+                out.appendSliceAssumeCapacity(models);
+                self.gpa.free(models);
+                slot.models = null;
+            }
+        }
         std.sort.insertion(CatalogModel, out.items, {}, struct {
             fn lessThan(_: void, a: CatalogModel, b: CatalogModel) bool {
                 return std.mem.lessThan(u8, a.id, b.id);
@@ -8421,6 +8490,7 @@ pub const Daemon = struct {
 
         for (self.catalog.items) |m| self.gpa.free(m.id);
         self.catalog.deinit(self.gpa);
+        self.catalog_waiters.deinit(self.gpa);
         // Cancel running turns. Resolve child rendezvous before joining: the
         // dispatcher is no longer consuming turn_done events, so a parent
         // parked in task.wait must not depend on its child completion event.

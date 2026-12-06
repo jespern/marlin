@@ -259,8 +259,7 @@ pub fn handleKey(app: *App, key: vaxis.Key) !void {
                     app.search.pending = false;
                     app.clearSearchHits();
                 }
-                app.picker = null;
-                app.picker_filter.clearRetainingCapacity();
+                app.closePicker();
             }
             return;
         }
@@ -285,6 +284,7 @@ pub fn handleKey(app: *App, key: vaxis.Key) !void {
                     app.picker = null;
                     app.applyPickerItem(pick);
                     app.picker_filter.clearRetainingCapacity();
+                    app.syncAnimationTicker();
                 }
             } else if (app.typedModelFallback(n)) |typed| {
                 // Nothing listed matches, but the text is a model id: a
@@ -292,6 +292,7 @@ pub fn handleKey(app: *App, key: vaxis.Key) !void {
                 app.picker = null;
                 app.applyPickerItem(typed);
                 app.picker_filter.clearRetainingCapacity();
+                app.syncAnimationTicker();
             }
         } else if (isArchivePickerKey(app.picker_kind, key)) {
             if (n > 0) app.archivePickerSession(items[@min(sel, n - 1)]);

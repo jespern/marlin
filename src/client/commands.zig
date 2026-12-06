@@ -504,7 +504,7 @@ pub fn runCommand(self: *App, cmd: []const u8) void {
             // Always ask the daemon for the current catalog (its remote list
             // is cached for 1h, while local/guest models like agy_models are
             // rebuilt fresh on each request).
-            self.conn.send(.{ .model_list = .{} }) catch {};
+            self.requestModelCatalog();
             return;
         }
         self.applyModel(m);
