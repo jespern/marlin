@@ -8,6 +8,11 @@ const keeper = @import("keeper.zig");
 
 pub const Error = error{ KeeperFailed, KeeperUnavailable, OutOfMemory, NameTooLong };
 
+pub const SubagentHandover = struct {
+    id: []const u8,
+    started_at_ms: i64 = 0,
+};
+
 /// A kept turn the daemon follows again after a restart.
 pub const Attach = struct {
     /// The keeper's journal directory.
@@ -18,6 +23,49 @@ pub const Attach = struct {
     inputs_sent: u32,
     /// The turn's invocation round the guest runs in.
     round: u32,
+    /// Antigravity: turn phase at detach (`waiting_background`, `reactive_active`,
+    /// `reactive_settling`, or empty for `prompt_active`).
+    phase: []const u8 = "",
+    /// Wall clock ms when the predecessor detached (for handover window checks).
+    detached_at_ms: i64 = 0,
+    /// Antigravity: subagents active at detach so the successor re-adopts them.
+    active_subagents: []const SubagentHandover = &.{},
+
+    pub fn dupe(self: Attach, gpa: std.mem.Allocator) !Attach {
+        const dir = try gpa.dupe(u8, self.dir);
+        errdefer gpa.free(dir);
+        const phase = try gpa.dupe(u8, self.phase);
+        errdefer gpa.free(phase);
+        const subs = try gpa.alloc(SubagentHandover, self.active_subagents.len);
+        var built: usize = 0;
+        errdefer {
+            for (subs[0..built]) |s| gpa.free(s.id);
+            gpa.free(subs);
+        }
+        for (self.active_subagents, 0..) |s, i| {
+            subs[i] = .{
+                .id = try gpa.dupe(u8, s.id),
+                .started_at_ms = s.started_at_ms,
+            };
+            built = i + 1;
+        }
+        return .{
+            .dir = dir,
+            .replay_until = self.replay_until,
+            .inputs_sent = self.inputs_sent,
+            .round = self.round,
+            .phase = phase,
+            .detached_at_ms = self.detached_at_ms,
+            .active_subagents = subs,
+        };
+    }
+
+    pub fn deinit(self: Attach, gpa: std.mem.Allocator) void {
+        gpa.free(self.dir);
+        gpa.free(self.phase);
+        for (self.active_subagents) |s| gpa.free(s.id);
+        gpa.free(self.active_subagents);
+    }
 };
 
 /// Where a running kept turn is published, so the daemon can detach it.
@@ -81,6 +129,9 @@ pub const TurnFile = struct {
 pub const DetachFile = struct {
     consumed: u64,
     inputs_sent: u32,
+    phase: []const u8 = "",
+    detached_at_ms: i64 = 0,
+    active_subagents: []const SubagentHandover = &.{},
 };
 
 /// Write `name` in `dir` whole (aside, then renamed into place).

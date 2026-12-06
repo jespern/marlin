@@ -2662,7 +2662,15 @@ pub const Daemon = struct {
         const detached = try std.json.parseFromSliceLeaky(loop.kept.DetachFile, arena, Io.Dir.cwd().readFileAlloc(self.io, detach_path, arena, .limited(64 * 1024)) catch return error.NotHandedOver, opts);
         const session = (try self.getOrLoadSession(turn.sid)) orelse return error.SessionGone;
         try self.startTurnJobFull(session, "", &.{}, true, null, false, null, .{
-            .attach = .{ .dir = path, .replay_until = detached.consumed, .inputs_sent = detached.inputs_sent, .round = turn.round },
+            .attach = .{
+                .dir = path,
+                .replay_until = detached.consumed,
+                .inputs_sent = detached.inputs_sent,
+                .round = turn.round,
+                .phase = detached.phase,
+                .detached_at_ms = detached.detached_at_ms,
+                .active_subagents = detached.active_subagents,
+            },
             .turn_id = turn.turn_id,
             .started_at_ms = turn.started_at_ms,
         });
@@ -3104,8 +3112,8 @@ pub const Daemon = struct {
         if (session.pause_requested.load(.acquire) or self.pending_reboot != null) return error.SessionPaused;
         const job = try self.gpa.create(TurnJob);
         errdefer self.gpa.destroy(job);
-        const attach_dir: ?[]u8 = if (attach) |a| try self.gpa.dupe(u8, a.attach.dir) else null;
-        errdefer if (attach_dir) |dir| self.gpa.free(dir);
+        const owned_attach: ?loop.kept.Attach = if (attach) |a| try a.attach.dupe(self.gpa) else null;
+        errdefer if (owned_attach) |a| a.deinit(self.gpa);
         const cwd = try self.gpa.dupe(u8, session.cwd);
         errdefer self.gpa.free(cwd);
         const model = try self.gpa.dupe(u8, session.model);
@@ -3155,8 +3163,7 @@ pub const Daemon = struct {
         if (attach) |a| {
             job.turn_id = a.turn_id;
             job.started_at_ms = a.started_at_ms;
-            job.attach = a.attach;
-            job.attach.?.dir = attach_dir.?;
+            job.attach = owned_attach;
         }
         session.kept_slot = .{};
         session.detaching = false;
@@ -3382,7 +3389,7 @@ pub const Daemon = struct {
             @memset(job.otel_headers, 0);
             self.gpa.free(job.otel_headers);
             freeMediaRefs(self.gpa, job.attachments);
-            if (job.attach) |a| self.gpa.free(a.dir);
+            if (job.attach) |a| a.deinit(self.gpa);
             self.gpa.destroy(job);
         }
 

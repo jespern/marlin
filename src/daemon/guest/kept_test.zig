@@ -41,3 +41,40 @@ test "a journal line longer than the reader's buffer is read whole" {
     try std.testing.expectEqualStrings("last\n", (try shared.takeEventLine(reader, arena, &acc, shared.max_event_line_bytes)).?);
     try std.testing.expectEqual(@as(?[]const u8, null), try shared.takeEventLine(reader, arena, &acc, shared.max_event_line_bytes));
 }
+
+test "Attach dupe/deinit and DetachFile preserve Antigravity handover state" {
+    const gpa = std.testing.allocator;
+    const orig = kept.Attach{
+        .dir = "/tmp/k",
+        .replay_until = 512,
+        .inputs_sent = 2,
+        .round = 1,
+        .phase = "waiting_background",
+        .detached_at_ms = 1_700_000_000_000,
+        .active_subagents = &.{
+            .{ .id = "sub-1", .started_at_ms = 1_699_999_900_000 },
+            .{ .id = "sub-2", .started_at_ms = 1_699_999_950_000 },
+        },
+    };
+    const cloned = try orig.dupe(gpa);
+    defer cloned.deinit(gpa);
+    try std.testing.expectEqualStrings("/tmp/k", cloned.dir);
+    try std.testing.expectEqualStrings("waiting_background", cloned.phase);
+    try std.testing.expectEqual(@as(i64, 1_700_000_000_000), cloned.detached_at_ms);
+    try std.testing.expectEqual(@as(usize, 2), cloned.active_subagents.len);
+    try std.testing.expectEqualStrings("sub-1", cloned.active_subagents[0].id);
+    try std.testing.expectEqual(@as(i64, 1_699_999_900_000), cloned.active_subagents[0].started_at_ms);
+
+    // Backwards-compatible decode of older detach.json without new fields.
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const legacy = try std.json.parseFromSliceLeaky(
+        kept.DetachFile,
+        arena_state.allocator(),
+        "{\"consumed\":42,\"inputs_sent\":1}",
+        .{ .ignore_unknown_fields = true },
+    );
+    try std.testing.expectEqual(@as(u64, 42), legacy.consumed);
+    try std.testing.expectEqualStrings("", legacy.phase);
+    try std.testing.expectEqual(@as(usize, 0), legacy.active_subagents.len);
+}

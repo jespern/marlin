@@ -282,3 +282,79 @@ test "watcher tracks parent transcript busy state, undelivered messages, and rea
     try std.testing.expect(!watcher.isParentBusy());
     try std.testing.expect(!watcher.hasPendingPromptWakeup());
 }
+
+test "watcher handover re-adopts active subagents, preserves model and start time, and ignores prior-turn subagents" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const brain = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(brain);
+
+    try tmp.dir.createDirPath(io, "sess-h/.system_generated/subagents");
+    try tmp.dir.createDirPath(io, "sess-h/.system_generated/messages");
+    try tmp.dir.createDirPath(io, "sub-active/.system_generated/logs");
+
+    // Old dormant subagent from an earlier turn (not in handover.active_subagents).
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "sess-h/.system_generated/subagents/sub-old.json",
+        .data =
+        \\{"conversationId":"sub-old","subagentDescriptor":{"typeName":"research","role":"Old Auditor"},"state":"SUBAGENT_STATE_ALIVE"}
+        ,
+    });
+    // Subagent actively running at /reboot.
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "sess-h/.system_generated/subagents/sub-active.json",
+        .data =
+        \\{"conversationId":"sub-active","subagentDescriptor":{"typeName":"research","role":"Web Security Auditor"},"state":"SUBAGENT_STATE_ALIVE"}
+        ,
+    });
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "sub-active/.system_generated/logs/transcript.jsonl",
+        .data =
+        \\{"step_index":1,"type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","tool_calls":[{"name":"read_file","args":{"Path":"\"src/client/web.zig\""}}]}
+        ++ "\n",
+    });
+
+    var snap = Snapshot{ .gpa = gpa };
+    defer snap.deinit();
+    var tracker = guest_activity.Tracker.init(gpa, Snapshot.publish, &snap);
+    tracker.io = io;
+    defer tracker.deinit();
+
+    // detached_at_ms = 0 skips mtime-based discovery so sub-old is treated as pre-turn.
+    var watcher = try agy_watch.Watcher.initWithHandover(gpa, io, &tracker, "sess-h", brain, null, .{
+        .detached_at_ms = 0,
+        .active_subagents = &.{.{ .id = "sub-active", .started_at_ms = 123_456 }},
+    });
+    defer watcher.deinit();
+
+    try std.testing.expectEqual(@as(usize, 1), watcher.activeSubagentCount());
+    try std.testing.expect(snap.find("sub-old") == null);
+    const active = snap.find("sub-active").?;
+    try std.testing.expectEqualStrings("Web Security Auditor", active.name);
+    try std.testing.expectEqualStrings("gemini-4-neon-high", active.model);
+    try std.testing.expectEqualStrings("→ read_file src/client/web.zig\n", active.output);
+
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const handed = try watcher.snapshotActiveSubagents(arena_state.allocator());
+    try std.testing.expectEqual(@as(usize, 1), handed.len);
+    try std.testing.expectEqualStrings("sub-active", handed[0].id);
+    try std.testing.expectEqual(@as(i64, 123_456), handed[0].started_at_ms);
+
+    // An unread reply written during the reboot window still finishes sub-active on refresh.
+    try tmp.dir.writeFile(io, .{ .sub_path = "sess-h/.system_generated/messages/read.json", .data = "{}" });
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "sess-h/.system_generated/messages/msg-after.json",
+        .data =
+        \\{"id":"msg-after","sender":"sub-active","recipient":"sess-h","priority":"MESSAGE_PRIORITY_HIGH","content":"DONE"}
+        ,
+    });
+    watcher.refresh();
+    try std.testing.expectEqual(@as(usize, 0), watcher.activeSubagentCount());
+    try std.testing.expect(watcher.hasPendingPromptWakeup());
+}

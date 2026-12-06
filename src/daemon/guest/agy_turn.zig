@@ -218,6 +218,11 @@ pub const TurnPhase = enum {
     /// The reactive wakeup emitted `usage_update` with no open background work;
     /// waiting briefly for a subsequent `tool_call` or silence (turn done).
     reactive_settling,
+
+    pub fn parse(name: []const u8) ?TurnPhase {
+        if (name.len == 0) return null;
+        return std.meta.stringToEnum(TurnPhase, name);
+    }
 };
 
 pub const TurnState = struct {
@@ -802,6 +807,7 @@ pub fn runAgyTurn(
     });
 
     var rounds: u32 = 1;
+    var prompts_sent: u32 = 1;
     var tokens_in: u64 = 0;
     var tokens_out: u64 = 0;
     var final_text: std.ArrayList(u8) = .empty;
@@ -818,7 +824,16 @@ pub fn runAgyTurn(
     activity.io = io;
     defer activity.deinit();
     if (replaying) activity.mute();
-    var bg_watch = try agy_watch.Watcher.init(gpa, io, &activity, session_id, null, opts.tool_environ);
+    const handover_phase: ?TurnPhase = if (attach) |a| TurnPhase.parse(a.phase) else null;
+    var bg_watch = try agy_watch.Watcher.initWithHandover(
+        gpa,
+        io,
+        &activity,
+        session_id,
+        null,
+        opts.tool_environ,
+        if (attach) |a| .{ .detached_at_ms = a.detached_at_ms, .active_subagents = a.active_subagents } else null,
+    );
     defer bg_watch.deinit();
     if (!replaying) bg_watch.start();
     var turn_state = TurnState{};
@@ -829,6 +844,13 @@ pub fn runAgyTurn(
     var line_acc: std.ArrayList(u8) = .empty;
     defer line_acc.deinit(gpa);
     events: while (!done) {
+        if (replaying and kept.?.consumed() >= replay_until) {
+            replaying = false;
+            if (handover_phase) |hp| turn_state.phase = hp;
+            bg_watch.refresh();
+            try goLive(opts, ap, &activity, &line_writer, turn_state.phase);
+            bg_watch.start();
+        }
         if (!replaying and (turn_state.phase == .waiting_background or
             turn_state.phase == .reactive_settling or
             (turn_state.phase == .reactive_active and turn_state.awaiting_wakeup)))
@@ -856,6 +878,7 @@ pub fn runAgyTurn(
                     turn_state.onPromptSent();
                     publishPhase(opts, .provider);
                     rounds += 1;
+                    prompts_sent += 1;
                     continue :events;
                 };
                 bg_watch.refresh();
@@ -890,6 +913,7 @@ pub fn runAgyTurn(
                             turn_state.onPromptSent();
                             publishPhase(opts, .provider);
                             rounds += 1;
+                            prompts_sent += 1;
                             continue :events;
                         }
                         done = true;
@@ -912,9 +936,17 @@ pub fn runAgyTurn(
                 break;
             },
             error.OutOfMemory => return error.OutOfMemory,
-        } orelse break;
+        } orelse {
+            if (!replaying and turn_state.phase == .reactive_settling) {
+                _ = try pending.flushMessage(ap, true, &final_text);
+                done = true;
+            }
+            break;
+        };
         if (replaying and kept.?.consumed() > replay_until) {
             replaying = false;
+            if (handover_phase) |hp| turn_state.phase = hp;
+            bg_watch.refresh();
             try goLive(opts, ap, &activity, &line_writer, turn_state.phase);
             bg_watch.start();
         }
@@ -943,10 +975,44 @@ pub fn runAgyTurn(
                     done = true;
                     break :events;
                 }
-                if (!replaying) bg_watch.refresh();
-                const pending_wakeup = if (replaying) false else bg_watch.hasPendingPromptWakeup();
+                if (replaying and kept.?.consumed() >= replay_until) {
+                    // Caught up right at the handover point on this prompt
+                    // response: restore the predecessor's phase and re-adopt
+                    // on-disk subagents before deciding whether the turn ends.
+                    replaying = false;
+                    if (handover_phase) |hp| turn_state.phase = hp;
+                    bg_watch.refresh();
+                    try goLive(opts, ap, &activity, &line_writer, turn_state.phase);
+                    bg_watch.start();
+                    if (turn_state.phase == .waiting_background or
+                        turn_state.phase == .reactive_active or
+                        turn_state.phase == .reactive_settling)
+                    {
+                        continue :events;
+                    }
+                }
+                if (replaying) {
+                    // More journal lines follow this prompt response: either a
+                    // steer prompt was sent (`prompts_sent < inputs_sent`), or
+                    // reactive updates arrived after entering waiting_background.
+                    const expected_prompts: u32 = if (attach) |a| a.inputs_sent else 0;
+                    if (expected_prompts > prompts_sent) {
+                        prompt_id = try wire.request(line_arena, "session/prompt", .{
+                            .sessionId = session_id,
+                            .prompt = &[_]TextBlock{.{ .text = "" }},
+                        });
+                        turn_state.onPromptSent();
+                        rounds += 1;
+                        prompts_sent += 1;
+                    } else {
+                        turn_state.phase = .waiting_background;
+                    }
+                    continue :events;
+                }
+                bg_watch.refresh();
+                const pending_wakeup = bg_watch.hasPendingPromptWakeup();
                 bg_watch.clearWakeupSignal();
-                const open_bg = calls.openCount() + if (replaying) @as(usize, 0) else bg_watch.activeSubagentCount();
+                const open_bg = calls.openCount() + bg_watch.activeSubagentCount();
                 switch (turn_state.onPromptEnd(open_bg, pending_wakeup)) {
                     .enter_background => {
                         try noteBackgroundWait(gpa, opts, ap, open_bg, backgroundDescription(&calls, &bg_watch, &bg_desc_buf));
@@ -956,13 +1022,9 @@ pub fn runAgyTurn(
                     .enter_provider, .finish_turn => {},
                 }
                 // ACP has no steering into a running prompt: what the user
-                // queued meanwhile is the next prompt. Replaying, the journal
-                // says whether the first daemon sent one: it did when more
-                // of it follows.
-                var follow_up: ?block.Input = if (replaying)
-                    (if (kept.?.consumed() < replay_until) block.Input{ .text = try gpa.dupe(u8, "") } else null)
-                else if (opts.poll_steer) |poll| poll(opts.on_delta_ctx, gpa) else null;
-                if (!replaying and follow_up == null and !tryCloseSteering(opts))
+                // queued meanwhile is the next prompt.
+                var follow_up: ?block.Input = if (opts.poll_steer) |poll| poll(opts.on_delta_ctx, gpa) else null;
+                if (follow_up == null and !tryCloseSteering(opts))
                     follow_up = if (opts.poll_steer) |poll| poll(opts.on_delta_ctx, gpa) else null;
                 if (follow_up) |text| {
                     defer text.deinit(gpa);
@@ -974,6 +1036,7 @@ pub fn runAgyTurn(
                     });
                     turn_state.onPromptSent();
                     rounds += 1;
+                    prompts_sent += 1;
                 } else done = true;
             },
             // The daemon that read it first answered it.
@@ -1017,6 +1080,8 @@ pub fn runAgyTurn(
         }
         if (replaying and kept.?.consumed() >= replay_until) {
             replaying = false;
+            if (handover_phase) |hp| turn_state.phase = hp;
+            bg_watch.refresh();
             try goLive(opts, ap, &activity, &line_writer, turn_state.phase);
             bg_watch.start();
         }
@@ -1034,9 +1099,13 @@ pub fn runAgyTurn(
         watcher.done.store(true, .release);
         if (watcher_thread) |t| t.join();
         const k = kept.?;
+        const active_subs = bg_watch.snapshotActiveSubagents(arena) catch &.{};
         kept_mod.writeJson(gpa, io, k.dir, kept_mod.detach_name, kept_mod.DetachFile{
             .consumed = @max(detach_offset, replay_until),
-            .inputs_sent = 0,
+            .inputs_sent = prompts_sent,
+            .phase = @tagName(turn_state.phase),
+            .detached_at_ms = nowMs(io),
+            .active_subagents = active_subs,
         }) catch |err| std.log.err("guest keeper: could not record the handover point: {t}", .{err});
         if (opts.kept_slot) |slot| slot.set(io, null);
         kept_owned = false;

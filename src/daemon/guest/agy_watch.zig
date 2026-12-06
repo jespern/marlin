@@ -16,7 +16,13 @@ const std = @import("std");
 const Io = std.Io;
 const guest_activity = @import("activity.zig");
 const file_watch = @import("file_watch.zig");
+const kept_mod = @import("kept.zig");
 const nowMs = @import("../loop.zig").nowMs;
+
+pub const Handover = struct {
+    detached_at_ms: i64 = 0,
+    active_subagents: []const kept_mod.SubagentHandover = &.{},
+};
 
 const fallback_poll_ms: i64 = 400;
 const max_read_bytes: usize = 256 * 1024;
@@ -153,6 +159,7 @@ const Subagent = struct {
     id: []u8,
     role: []u8,
     type_name: []u8,
+    started_at_ms: i64 = 0,
     active: bool = true,
     transcript_path: ?[]u8 = null,
     transcript_handle: ?file_watch.Handle = null,
@@ -228,6 +235,18 @@ pub const Watcher = struct {
         brain_override: ?[]const u8,
         environ: ?*const std.process.Environ.Map,
     ) !Watcher {
+        return initWithHandover(gpa, io, tracker, session_id, brain_override, environ, null);
+    }
+
+    pub fn initWithHandover(
+        gpa: std.mem.Allocator,
+        io: Io,
+        tracker: *guest_activity.Tracker,
+        session_id: []const u8,
+        brain_override: ?[]const u8,
+        environ: ?*const std.process.Environ.Map,
+        handover: ?Handover,
+    ) !Watcher {
         const brain: ?[]u8 = if (brain_override) |dir|
             try gpa.dupe(u8, dir)
         else
@@ -241,8 +260,25 @@ pub const Watcher = struct {
             .session_id = try gpa.dupe(u8, session_id),
             .notifier = .init(),
         };
-        self.seedExisting();
+        if (handover) |h| {
+            self.seedForHandover(h);
+        } else {
+            self.seedExisting();
+        }
         return self;
+    }
+
+    pub fn snapshotActiveSubagents(self: *Watcher, arena: std.mem.Allocator) ![]kept_mod.SubagentHandover {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        var out: std.ArrayList(kept_mod.SubagentHandover) = .empty;
+        for (self.subagents.items) |sub| if (sub.active) {
+            try out.append(arena, .{
+                .id = try arena.dupe(u8, sub.id),
+                .started_at_ms = sub.started_at_ms,
+            });
+        };
+        return out.items;
     }
 
     pub fn start(self: *Watcher) void {
@@ -312,6 +348,98 @@ pub const Watcher = struct {
         self.seedParentTranscript();
     }
 
+    /// Handover across `/reboot`: keep pre-turn artifacts ignored, but re-adopt
+    /// subagents that were active at detach and leave anything written around
+    /// or after detach (or still unread in `read.json`) unseen so `refresh()`
+    /// catches completions and spawns from the restart window.
+    fn seedForHandover(self: *Watcher, handover: Handover) void {
+        self.seedDir("tasks", &self.seen_tasks);
+        self.seedSubagentsForHandover(handover);
+        self.seedMessagesForHandover(handover);
+        self.seedParentTranscript();
+    }
+
+    fn fileMtimeMs(io: Io, dir: Io.Dir, name: []const u8) ?i64 {
+        const st = dir.statFile(io, name, .{}) catch return null;
+        return @intCast(@divTrunc(st.mtime.nanoseconds, std.time.ns_per_ms));
+    }
+
+    fn isHandoverSubagent(handover: Handover, filename: []const u8) bool {
+        if (!std.mem.endsWith(u8, filename, ".json")) return false;
+        const stem = filename[0 .. filename.len - ".json".len];
+        for (handover.active_subagents) |sub| {
+            if (std.mem.eql(u8, sub.id, stem)) return true;
+        }
+        return false;
+    }
+
+    fn seedSubagentsForHandover(self: *Watcher, handover: Handover) void {
+        const brain = self.brain_dir orelse return;
+        if (self.session_id.len == 0) return;
+        const path = std.fs.path.join(self.gpa, &.{ brain, self.session_id, ".system_generated", "subagents" }) catch return;
+        defer self.gpa.free(path);
+        const cutoff_ms: ?i64 = if (handover.detached_at_ms > 0) handover.detached_at_ms - 2_000 else null;
+        if (Io.Dir.cwd().openDir(self.io, path, .{ .iterate = true })) |opened| {
+            var dir = opened;
+            defer dir.close(self.io);
+            var it = dir.iterate();
+            while (it.next(self.io) catch null) |entry| {
+                if (entry.kind != .file) continue;
+                if (isHandoverSubagent(handover, entry.name)) continue;
+                if (cutoff_ms) |cutoff| {
+                    if (fileMtimeMs(self.io, dir, entry.name)) |mtime| {
+                        if (mtime >= cutoff) continue;
+                    }
+                }
+                _ = markSeen(self.gpa, &self.seen_subagents, entry.name) catch {};
+            }
+        } else |_| {}
+
+        for (handover.active_subagents) |sub| {
+            const filename = std.fmt.allocPrint(self.gpa, "{s}.json", .{sub.id}) catch continue;
+            defer self.gpa.free(filename);
+            _ = markSeen(self.gpa, &self.seen_subagents, filename) catch {};
+            self.loadSubagentByIdLocked(sub.id, sub.started_at_ms, true);
+        }
+    }
+
+    fn seedMessagesForHandover(self: *Watcher, handover: Handover) void {
+        const brain = self.brain_dir orelse return;
+        if (self.session_id.len == 0) return;
+        const path = std.fs.path.join(self.gpa, &.{ brain, self.session_id, ".system_generated", "messages" }) catch return;
+        defer self.gpa.free(path);
+        var dir = Io.Dir.cwd().openDir(self.io, path, .{ .iterate = true }) catch return;
+        defer dir.close(self.io);
+
+        var read_parsed: ?std.json.Parsed(std.json.Value) = null;
+        defer if (read_parsed) |*p| p.deinit();
+        if (dir.readFileAlloc(self.io, "read.json", self.gpa, .limited(max_meta_bytes))) |raw| {
+            defer self.gpa.free(raw);
+            if (std.json.parseFromSlice(std.json.Value, self.gpa, raw, .{})) |parsed| {
+                if (parsed.value == .object) read_parsed = parsed else parsed.deinit();
+            } else |_| {}
+        } else |_| {}
+
+        const cutoff_ms: ?i64 = if (handover.detached_at_ms > 0) handover.detached_at_ms - 2_000 else null;
+        var it = dir.iterate();
+        while (it.next(self.io) catch null) |entry| {
+            if (entry.kind != .file) continue;
+            if (!std.mem.endsWith(u8, entry.name, ".json") or std.mem.eql(u8, entry.name, "read.json")) continue;
+            const msg_id = entry.name[0 .. entry.name.len - ".json".len];
+            // Unread messages stay unseen so scanMessagesLocked records them.
+            if (read_parsed) |p| {
+                const is_read = if (p.value.object.get(msg_id)) |flag| flag == .bool and flag.bool else false;
+                if (!is_read) continue;
+            }
+            if (cutoff_ms) |cutoff| {
+                if (fileMtimeMs(self.io, dir, entry.name)) |mtime| {
+                    if (mtime >= cutoff) continue;
+                }
+            }
+            _ = markSeen(self.gpa, &self.seen_messages, entry.name) catch {};
+        }
+    }
+
     fn seedParentTranscript(self: *Watcher) void {
         const brain = self.brain_dir orelse return;
         if (self.session_id.len == 0) return;
@@ -361,12 +489,13 @@ pub const Watcher = struct {
             // came from a prior turn, load its descriptor from disk.
             for (self.subagents.items) |*sub| if (std.mem.eql(u8, sub.id, recipient_id)) {
                 sub.active = true;
-                self.tracker.start(sub.id, "", .agent, sub.role, sub.type_name, nowMs(self.io)) catch {};
+                sub.started_at_ms = nowMs(self.io);
+                self.tracker.start(sub.id, "", .agent, sub.role, sub.type_name, sub.started_at_ms) catch {};
                 self.armSubagentTranscript(sub);
                 self.notifier.wake();
                 return;
             };
-            self.loadSubagentByIdLocked(recipient_id);
+            self.loadSubagentByIdLocked(recipient_id, 0, false);
         }
         self.notifier.wake();
     }
@@ -822,11 +951,11 @@ pub const Watcher = struct {
             const parsed = std.json.parseFromSlice(std.json.Value, self.gpa, raw, .{}) catch continue;
             defer parsed.deinit();
             _ = markSeen(self.gpa, &self.seen_subagents, entry.name) catch {};
-            self.registerSubagentLocked(parsed.value);
+            self.registerSubagentLocked(parsed.value, 0, false);
         }
     }
 
-    fn loadSubagentByIdLocked(self: *Watcher, id: []const u8) void {
+    fn loadSubagentByIdLocked(self: *Watcher, id: []const u8, started_at_ms: i64, read_now: bool) void {
         const brain = self.brain_dir orelse return;
         const filename = std.fmt.allocPrint(self.gpa, "{s}.json", .{id}) catch return;
         defer self.gpa.free(filename);
@@ -836,10 +965,10 @@ pub const Watcher = struct {
         defer self.gpa.free(raw);
         const parsed = std.json.parseFromSlice(std.json.Value, self.gpa, raw, .{}) catch return;
         defer parsed.deinit();
-        self.registerSubagentLocked(parsed.value);
+        self.registerSubagentLocked(parsed.value, started_at_ms, read_now);
     }
 
-    fn registerSubagentLocked(self: *Watcher, value: std.json.Value) void {
+    fn registerSubagentLocked(self: *Watcher, value: std.json.Value, started_at_ms: i64, read_now: bool) void {
         const id = strField(value, "conversationId") orelse return;
         for (self.subagents.items) |sub| if (std.mem.eql(u8, sub.id, id)) return;
         const state = strField(value, "state") orelse "";
@@ -848,6 +977,7 @@ pub const Watcher = struct {
         const type_name = if (desc) |d| strField(d, "typeName") orelse "" else "";
         const already_replied = self.early_replies.contains(id);
         const active = std.mem.eql(u8, state, "SUBAGENT_STATE_ALIVE") and !already_replied;
+        const started = if (started_at_ms > 0) started_at_ms else nowMs(self.io);
         const owned_id = self.gpa.dupe(u8, id) catch return;
         errdefer self.gpa.free(owned_id);
         const owned_role = self.gpa.dupe(u8, role) catch return;
@@ -858,12 +988,14 @@ pub const Watcher = struct {
             .id = owned_id,
             .role = owned_role,
             .type_name = owned_type,
+            .started_at_ms = started,
             .active = active,
         }) catch return;
         if (active) {
             const sub = &self.subagents.items[self.subagents.items.len - 1];
-            self.tracker.start(sub.id, "", .agent, sub.role, sub.type_name, nowMs(self.io)) catch {};
+            self.tracker.start(sub.id, "", .agent, sub.role, sub.type_name, started) catch {};
             self.armSubagentTranscript(sub);
+            if (read_now) self.readSubagentTranscript(sub);
         }
     }
 

@@ -296,3 +296,122 @@ test "runAgyTurn waits when background command finishes mid-step before usage_up
 
     try std.testing.expectEqualStrings("commit abc1234 landed", result.text);
 }
+
+test "runAgyTurn handover at end_turn in waiting_background preserves subagents and follows reactive reply" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+
+    // Pre-populate Antigravity's on-disk subagent state from before /reboot.
+    try tmp.dir.createDirPath(io, ".gemini/antigravity-cli/brain/s-handover/.system_generated/subagents");
+    try tmp.dir.createDirPath(io, ".gemini/antigravity-cli/brain/s-handover/.system_generated/messages");
+    try tmp.dir.createDirPath(io, ".gemini/antigravity-cli/brain/sub-1/.system_generated/logs");
+    try tmp.dir.writeFile(io, .{
+        .sub_path = ".gemini/antigravity-cli/brain/s-handover/.system_generated/subagents/sub-1.json",
+        .data =
+        \\{"conversationId":"sub-1","subagentDescriptor":{"typeName":"research","role":"Web Security Auditor"},"state":"SUBAGENT_STATE_ALIVE"}
+        ,
+    });
+    try tmp.dir.writeFile(io, .{
+        .sub_path = ".gemini/antigravity-cli/brain/sub-1/.system_generated/logs/transcript.jsonl",
+        .data =
+        \\{"step_index":1,"type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","tool_calls":[{"name":"read_file","args":{"Path":"\"src/client/web.zig\""}}]}
+        ++ "\n",
+    });
+
+    // Keeper journal: predecessor detached right after session/prompt end_turn
+    // while waiting_background; reactive synthesis arrived after handover.
+    const prefix =
+        \\{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}
+    ++ "\n" ++
+        \\{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-handover","configOptions":[]}}
+    ++ "\n" ++
+        \\{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-handover","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"waiting_sub"}}}}
+    ++ "\n" ++
+        \\{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":10,"outputTokens":2}}}
+    ++ "\n";
+    const after_handover =
+        \\{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-handover","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"final audit report"}}}}
+    ++ "\n" ++
+        \\{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-handover","update":{"sessionUpdate":"usage_update","used":88,"size":1000}}}
+    ++ "\n";
+    const keeper_dir = try std.fs.path.join(gpa, &.{ root, "keeper" });
+    defer gpa.free(keeper_dir);
+    try tmp.dir.createDirPath(io, "keeper");
+    try tmp.dir.writeFile(io, .{ .sub_path = "keeper/out", .data = prefix ++ after_handover });
+
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    try env.put("HOME", root);
+    try env.put("PATH", "/usr/bin:/bin");
+
+    const msg_path = try std.fs.path.join(gpa, &.{ root, ".gemini", "antigravity-cli", "brain", "s-handover", ".system_generated", "messages", "msg-1.json" });
+    defer gpa.free(msg_path);
+
+    const ActivityProbe = struct {
+        io: Io,
+        msg_path: []const u8,
+        saw_subagent: bool = false,
+        saw_model: bool = false,
+        saw_started: bool = false,
+        fn onActivity(ctx: ?*anyopaque, items: []const @import("../../core/proto.zig").GuestActivity) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx.?));
+            for (items) |it| {
+                if (std.mem.eql(u8, it.id, "sub-1")) {
+                    const first = !self.saw_subagent;
+                    self.saw_subagent = true;
+                    if (std.mem.eql(u8, it.model, "gemini-4-neon-high")) self.saw_model = true;
+                    if (it.started_at_ms == 55_000) self.saw_started = true;
+                    // Once sub-1 is live on the successor, deliver its reply so
+                    // the turn settles cleanly after the reactive synthesis.
+                    if (first) {
+                        Io.Dir.cwd().writeFile(self.io, .{
+                            .sub_path = self.msg_path,
+                            .data =
+                            \\{"id":"msg-1","sender":"sub-1","recipient":"s-handover","priority":"MESSAGE_PRIORITY_HIGH","content":"SUB_DONE"}
+                            ,
+                        }) catch {};
+                    }
+                }
+            }
+        }
+    };
+    var probe = ActivityProbe{ .io = io, .msg_path = msg_path };
+
+    var store = try Store.open(gpa, null);
+    defer store.close();
+    try store.createSession(1, 0, root, "agy/default", .auto);
+    const result = try loop.runTurn(gpa, io, &store, .{
+        .session_id = 1,
+        .cwd = root,
+        .endpoint = .{ .url = "", .bearer = null, .model = "default", .backend = .{ .guest = .agy } },
+        .cfg = .{ .guest_max_runtime_ms = 10_000 },
+        .tool_environ = &env,
+        .approval_mode = .auto,
+        .on_delta_ctx = &probe,
+        .on_guest_activity = ActivityProbe.onActivity,
+        .guest_attach = .{
+            .dir = keeper_dir,
+            .replay_until = prefix.len,
+            .inputs_sent = 1,
+            .round = 1,
+            .phase = "waiting_background",
+            .detached_at_ms = 0,
+            .active_subagents = &.{.{ .id = "sub-1", .started_at_ms = 55_000 }},
+        },
+    }, "", &.{});
+    defer gpa.free(result.text);
+
+    // Subagent re-adopted with model & original start time, and turn stayed
+    // alive past replay_until to receive the reactive synthesis.
+    try std.testing.expect(probe.saw_subagent);
+    try std.testing.expect(probe.saw_model);
+    try std.testing.expect(probe.saw_started);
+    try std.testing.expectEqualStrings("final audit report", result.text);
+}
