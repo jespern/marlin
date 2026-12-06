@@ -139,3 +139,17 @@ test "credentials store is 0600 and keyed by name and URL" {
     const stat = try std.Io.Dir.cwd().statFile(io, path, .{});
     try std.testing.expectEqual(@as(u32, 0o600), @as(u32, @intCast(stat.permissions.toMode() & 0o777)));
 }
+
+test "remote OAuth rejects loopback endpoints and saturates hostile expires_in values" {
+    try std.testing.expect(!oauth.secureEndpointForServer("http://127.0.0.1:8377/send", false));
+    try std.testing.expect(!oauth.secureEndpointForServer("https://127.0.0.1/token", false));
+    try std.testing.expect(oauth.secureEndpointForServer("https://auth.example.com/token", false));
+    try std.testing.expect(oauth.secureEndpointForServer("http://127.0.0.1:8377/token", true));
+
+    // Extreme integers/floats must clamp safely without overflow or @intFromFloat panic.
+    const now: i64 = 1_700_000_000_000;
+    try std.testing.expect(oauth.parseExpiresAt(now, .{ .integer = std.math.maxInt(i64) }).? >= now);
+    try std.testing.expectEqual(@as(?i64, now), oauth.parseExpiresAt(now, .{ .integer = -100 }));
+    try std.testing.expect(oauth.parseExpiresAt(now, .{ .float = 1e30 }).? >= now);
+    try std.testing.expectEqual(@as(?i64, now), oauth.parseExpiresAt(now, .{ .float = std.math.nan(f64) }));
+}

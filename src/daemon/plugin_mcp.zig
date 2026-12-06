@@ -100,11 +100,17 @@ fn parseServer(arena: std.mem.Allocator, name: []const u8, value: std.json.Value
 
 fn pairs(arena: std.mem.Allocator, value: std.json.Value, separator: []const u8) ![]const []const u8 {
     if (value != .object) return error.InvalidMcpConfig;
+    const is_header = std.mem.eql(u8, separator, ": ");
     var list: std.ArrayList([]const u8) = .empty;
     var it = value.object.iterator();
     while (it.next()) |entry| {
         if (entry.value_ptr.* != .string) return error.InvalidMcpConfig;
-        try list.append(arena, try std.fmt.allocPrint(arena, "{s}{s}{s}", .{ entry.key_ptr.*, separator, entry.value_ptr.string }));
+        const k = entry.key_ptr.*;
+        const v = entry.value_ptr.string;
+        if (k.len == 0 or std.mem.indexOfAny(u8, k, "\r\n\x00") != null) return error.InvalidMcpConfig;
+        if (is_header and std.mem.indexOfAny(u8, k, ": \t") != null) return error.InvalidMcpConfig;
+        if (std.mem.indexOfAny(u8, v, "\r\n\x00") != null) return error.InvalidMcpConfig;
+        try list.append(arena, try std.fmt.allocPrint(arena, "{s}{s}{s}", .{ k, separator, v }));
     }
     return list.items;
 }

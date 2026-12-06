@@ -29,6 +29,10 @@ pub const Job = struct {
     auth_path: []u8,
     listener: Io.net.Server,
     port: u16,
+    /// Per-job random token carried on internal `replay()` / `cancel()` calls so
+    /// external browsers or local processes cannot forge `/cancel` or replay.
+    replay_token: [32]u8,
+    cancelled: std.atomic.Value(bool) = .init(false),
     notify: Notify,
     thread: ?std.Thread = null,
     /// Written by the job thread before the matching event is posted.
@@ -56,7 +60,8 @@ pub const Job = struct {
 
     /// Abandon the login; the thread reports `finished` and exits.
     pub fn cancel(self: *Job) void {
-        self.replay("/cancel") catch |err| std.log.warn("MCP login cancel failed: {t}", .{err});
+        self.cancelled.store(true, .release);
+        self.replay("/cancel") catch {};
     }
 
     fn replay(self: *Job, target: []const u8) !void {
@@ -65,7 +70,7 @@ pub const Job = struct {
         defer stream.close(self.io);
         var buffer: [4096]u8 = undefined;
         var writer = Io.net.Stream.Writer.init(stream, self.io, &buffer);
-        try writer.interface.print("GET {s} HTTP/1.1\r\nHost: 127.0.0.1\r\n" ++ replay_header ++ ": 1\r\nConnection: close\r\n\r\n", .{target});
+        try writer.interface.print("GET {s} HTTP/1.1\r\nHost: 127.0.0.1\r\n" ++ replay_header ++ ": {s}\r\nConnection: close\r\n\r\n", .{ target, &self.replay_token });
         try writer.interface.flush();
     }
 };
@@ -101,6 +106,8 @@ pub fn start(
     const address = try Io.net.IpAddress.parse("127.0.0.1", 0);
     var listener = try address.listen(io, .{ .reuse_address = true });
     errdefer listener.deinit(io);
+    var raw_token: [16]u8 = undefined;
+    io.random(&raw_token);
     job.* = .{
         .gpa = gpa,
         .io = io,
@@ -112,6 +119,7 @@ pub fn start(
         .auth_path = try gpa.dupe(u8, auth_path),
         .listener = listener,
         .port = listener.socket.address.getPort(),
+        .replay_token = std.fmt.bytesToHex(raw_token, .lower),
         .notify = notify,
     };
     job.thread = try std.Thread.spawn(.{}, run, .{job});
@@ -146,11 +154,27 @@ fn runFlow(job: *Job, arena: std.mem.Allocator) !Outcome {
     job.notify.func(job.notify.ctx, job, .url_ready);
 
     while (true) {
+        if (job.cancelled.load(.acquire)) {
+            return .{ .ok = false, .message = try std.fmt.allocPrint(job.gpa, "{s} login cancelled", .{job.name}) };
+        }
+        var pfd = [_]std.c.pollfd{.{ .fd = job.listener.socket.handle, .events = std.c.POLL.IN, .revents = 0 }};
+        const ready = std.c.poll(&pfd, 1, 250);
+        if (ready <= 0) continue;
+        if ((pfd[0].revents & std.c.POLL.IN) == 0) continue;
+
         var stream = try job.listener.accept(job.io);
         defer stream.close(job.io);
-        const request = readRequest(arena, job.io, stream) catch continue;
+        // Bound read time on each accepted callback socket so a stalled peer
+        // cannot wedge daemon shutdown when `job.cancel(); thread.join()` runs.
+        const tv: std.posix.timeval = .{ .sec = 10, .usec = 0 };
+        _ = std.c.setsockopt(stream.socket.handle, std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, &tv, @sizeOf(@TypeOf(tv)));
+
+        var req_arena_state = std.heap.ArenaAllocator.init(job.gpa);
+        defer req_arena_state.deinit();
+        const req_arena = req_arena_state.allocator();
+        const request = readRequest(req_arena, job.io, stream, &job.replay_token) catch continue;
         const target = request.target;
-        if (std.mem.eql(u8, target, "/cancel")) {
+        if (std.mem.eql(u8, target, "/cancel") and request.replayed) {
             respond(job.io, stream, "200 OK", "Login cancelled.");
             return .{ .ok = false, .message = try std.fmt.allocPrint(job.gpa, "{s} login cancelled", .{job.name}) };
         }
@@ -158,10 +182,10 @@ fn runFlow(job: *Job, arena: std.mem.Allocator) !Outcome {
             respond(job.io, stream, "404 Not Found", "Not found.");
             continue;
         }
-        const credentials = oauth.finish(&pool.client, job.gpa, arena, nowMs(job.io), flow, target) catch |err| switch (err) {
-            // A stray or stale request must not end a login the user is
-            // still completing.
-            error.StateMismatch, error.MissingCode => {
+        const credentials = oauth.finish(&pool.client, job.gpa, req_arena, nowMs(job.io), flow, target) catch |err| switch (err) {
+            // A stray, malformed, or cross-origin browser hit must not abort
+            // a login the user is still completing.
+            error.StateMismatch, error.MissingCode, error.IssuerMismatch, error.IssuerMissing, error.InvalidCallback => {
                 respond(job.io, stream, "400 Bad Request", "This sign-in link does not match the login in progress.");
                 if (request.replayed) return err;
                 continue;
@@ -180,8 +204,8 @@ fn runFlow(job: *Job, arena: std.mem.Allocator) !Outcome {
 const Request = struct { target: []const u8, replayed: bool };
 
 /// The target of one GET (bounded by the reader buffer) and whether Marlin
-/// replayed it from a paste.
-fn readRequest(arena: std.mem.Allocator, io: Io, stream: Io.net.Stream) !Request {
+/// replayed it internally with its per-job secret header.
+fn readRequest(arena: std.mem.Allocator, io: Io, stream: Io.net.Stream, replay_token: *const [32]u8) !Request {
     var buffer: [8192]u8 = undefined;
     var reader = Io.net.Stream.Reader.init(stream, io, &buffer);
     const line = try reader.interface.takeDelimiterInclusive('\n');
@@ -193,7 +217,12 @@ fn readRequest(arena: std.mem.Allocator, io: Io, stream: Io.net.Stream) !Request
     while (true) {
         const header = std.mem.trim(u8, try reader.interface.takeDelimiterInclusive('\n'), " \r\n");
         if (header.len == 0) break;
-        if (std.ascii.startsWithIgnoreCase(header, replay_header ++ ":")) replayed = true;
+        if (std.ascii.startsWithIgnoreCase(header, replay_header ++ ":")) {
+            const val = std.mem.trim(u8, header[replay_header.len + 1 ..], " \t");
+            if (val.len == replay_token.len and std.crypto.timing_safe.eql([32]u8, val[0..32].*, replay_token.*)) {
+                replayed = true;
+            }
+        }
     }
     return .{ .target = target, .replayed = replayed };
 }

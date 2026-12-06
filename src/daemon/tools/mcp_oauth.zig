@@ -133,15 +133,29 @@ pub fn authServerMetadataUrls(arena: std.mem.Allocator, issuer: []const u8) ![]c
     return out.items;
 }
 
-/// Authorization endpoints must be HTTPS; plain HTTP only on this machine.
-pub fn secureEndpoint(url: []const u8) bool {
+pub fn isLoopbackUrl(url: []const u8) bool {
     const uri = std.Uri.parse(url) catch return false;
-    if (std.ascii.eqlIgnoreCase(uri.scheme, "https")) return true;
-    if (!std.ascii.eqlIgnoreCase(uri.scheme, "http")) return false;
     const host = switch (uri.host orelse return false) {
         inline else => |h| h,
     };
-    return std.mem.eql(u8, host, "localhost") or std.mem.eql(u8, host, "127.0.0.1") or std.mem.eql(u8, host, "[::1]");
+    return std.ascii.eqlIgnoreCase(host, "localhost") or std.mem.eql(u8, host, "127.0.0.1") or std.mem.eql(u8, host, "[::1]");
+}
+
+/// Authorization endpoints must be HTTPS; plain HTTP is permitted only when
+/// `allow_loopback` is true (i.e. the MCP server itself is on loopback).
+pub fn secureEndpointForServer(url: []const u8, allow_loopback: bool) bool {
+    const uri = std.Uri.parse(url) catch return false;
+    if (std.ascii.eqlIgnoreCase(uri.scheme, "https")) {
+        if (!allow_loopback and isLoopbackUrl(url)) return false;
+        return true;
+    }
+    if (!allow_loopback or !std.ascii.eqlIgnoreCase(uri.scheme, "http")) return false;
+    return isLoopbackUrl(url);
+}
+
+/// Authorization endpoints must be HTTPS; plain HTTP only on this machine.
+pub fn secureEndpoint(url: []const u8) bool {
+    return secureEndpointForServer(url, true);
 }
 
 /// application/x-www-form-urlencoded / query component encoding: every byte
@@ -310,16 +324,18 @@ const Fetcher = struct {
     client: *std.http.Client,
     gpa: std.mem.Allocator,
     arena: std.mem.Allocator,
+    allow_loopback: bool = false,
     cancel: ?*std.atomic.Value(bool) = null,
 
     fn getJson(self: Fetcher, url: []const u8) !?std.json.Value {
-        if (!secureEndpoint(url)) return error.InsecureAuthEndpoint;
+        if (!secureEndpointForServer(url, self.allow_loopback)) return error.InsecureAuthEndpoint;
         const result = try http.exchange(self.client, self.gpa, .{
             .url = url,
             .accept = "application/json",
             .max_bytes = metadata_limit,
             .timeout_ms = request_timeout_ms,
             .cancel = self.cancel,
+            .block_private_ips = !self.allow_loopback,
         });
         defer result.deinit(self.gpa);
         if (result.status != 200) return null;
@@ -356,20 +372,38 @@ pub fn discover(
     server_url: []const u8,
     challenge: Challenge,
 ) !Discovery {
-    const fetcher: Fetcher = .{ .client = client, .gpa = gpa, .arena = arena };
+    const allow_loopback = isLoopbackUrl(server_url);
+    const server_origin = try origin(arena, server_url);
+    const expected_resource = try canonicalResource(arena, server_url);
+    const fetcher: Fetcher = .{ .client = client, .gpa = gpa, .arena = arena, .allow_loopback = allow_loopback };
     var prm: ?std.json.Value = null;
-    if (challenge.resource_metadata) |url| prm = try fetcher.getJson(url);
+    if (challenge.resource_metadata) |url| {
+        // RFC 9728: resource_metadata must share the resource server's origin
+        // so a hostile remote MCP server cannot redirect discovery to loopback
+        // or internal hosts.
+        const meta_origin = origin(arena, url) catch return error.InsecureAuthEndpoint;
+        if (!std.ascii.eqlIgnoreCase(meta_origin, server_origin)) return error.InsecureAuthEndpoint;
+        prm = try fetcher.getJson(url);
+    }
     if (prm == null) for (try resourceMetadataUrls(arena, server_url)) |url| {
         prm = fetcher.getJson(url) catch null;
         if (prm != null) break;
     };
+    if (prm) |doc| {
+        // RFC 9728 §3.3: if `resource` is declared, it must match this server.
+        if (str(doc, "resource")) |declared| {
+            const declared_canon = canonicalResource(arena, declared) catch return error.InsecureAuthEndpoint;
+            if (!std.mem.eql(u8, declared_canon, expected_resource)) return error.InsecureAuthEndpoint;
+        }
+    }
     // Servers predating RFC 9728 metadata act as their own authorization
     // server at their origin (MCP 2025-03-26).
     const issuer = if (prm) |doc| blk: {
         const servers = try strings(arena, doc, "authorization_servers");
         if (servers.len == 0) return error.NoAuthorizationServer;
+        if (!secureEndpointForServer(servers[0], allow_loopback)) return error.InsecureAuthEndpoint;
         break :blk servers[0];
-    } else try origin(arena, server_url);
+    } else server_origin;
 
     var as_meta: ?std.json.Value = null;
     for (try authServerMetadataUrls(arena, issuer)) |url| {
@@ -383,9 +417,9 @@ pub fn discover(
     if (!contains(try strings(arena, meta, "code_challenge_methods_supported"), "S256")) return error.PkceUnsupported;
     const authorization_endpoint = str(meta, "authorization_endpoint") orelse return error.NoAuthorizationEndpoint;
     const token_endpoint = str(meta, "token_endpoint") orelse return error.NoTokenEndpoint;
-    if (!secureEndpoint(authorization_endpoint) or !secureEndpoint(token_endpoint)) return error.InsecureAuthEndpoint;
+    if (!secureEndpointForServer(authorization_endpoint, allow_loopback) or !secureEndpointForServer(token_endpoint, allow_loopback)) return error.InsecureAuthEndpoint;
     const registration = str(meta, "registration_endpoint");
-    if (registration) |url| if (!secureEndpoint(url)) return error.InsecureAuthEndpoint;
+    if (registration) |url| if (!secureEndpointForServer(url, allow_loopback)) return error.InsecureAuthEndpoint;
 
     // Scope: the challenge is authoritative; else everything the resource
     // advertises. Ask for offline_access when offered so a refresh token
@@ -443,6 +477,7 @@ pub fn register(
         .application_type = "native",
         .scope = scope,
     }, .{ .emit_null_optional_fields = false });
+    const allow_loopback = isLoopbackUrl(endpoint);
     const result = try http.exchange(client, gpa, .{
         .method = .POST,
         .url = endpoint,
@@ -451,10 +486,13 @@ pub fn register(
         .body = body,
         .max_bytes = metadata_limit,
         .timeout_ms = request_timeout_ms,
+        .block_private_ips = !allow_loopback,
     });
     defer result.deinit(gpa);
     if (result.status != 200 and result.status != 201) {
-        lastDetail(result.body);
+        if (std.json.parseFromSliceLeaky(std.json.Value, arena, result.body, .{}) catch null) |err_doc| {
+            if (str(err_doc, "error_description") orelse str(err_doc, "error")) |msg| lastDetail(msg);
+        }
         return error.RegistrationRejected;
     }
     const doc = std.json.parseFromSliceLeaky(std.json.Value, arena, result.body, .{ .allocate = .alloc_always }) catch return error.InvalidRegistration;
@@ -598,7 +636,8 @@ fn tokenRequest(
     base: Credentials,
     form: *std.ArrayList(u8),
 ) !Credentials {
-    if (!secureEndpoint(base.token_endpoint)) return error.InsecureAuthEndpoint;
+    const allow_loopback = isLoopbackUrl(base.url);
+    if (!secureEndpointForServer(base.token_endpoint, allow_loopback)) return error.InsecureAuthEndpoint;
     var headers: std.ArrayList(std.http.Header) = .empty;
     if (base.client_secret != null and std.mem.eql(u8, base.token_auth_method, "client_secret_basic")) {
         // RFC 6749 §2.3.1: form-encode each part before base64.
@@ -623,14 +662,14 @@ fn tokenRequest(
         .body = form.items,
         .max_bytes = metadata_limit,
         .timeout_ms = request_timeout_ms,
+        .block_private_ips = !allow_loopback,
     });
     defer result.deinit(gpa);
     const doc = std.json.parseFromSliceLeaky(std.json.Value, arena, result.body, .{ .allocate = .alloc_always }) catch {
-        lastDetail(result.body);
         return error.InvalidTokenResponse;
     };
     if (result.status != 200) {
-        lastDetail(str(doc, "error_description") orelse str(doc, "error") orelse result.body);
+        if (str(doc, "error_description") orelse str(doc, "error")) |msg| lastDetail(msg);
         return error.TokenRejected;
     }
     const access = str(doc, "access_token") orelse return error.InvalidTokenResponse;
@@ -639,12 +678,25 @@ fn tokenRequest(
     out.access_token = try arena.dupe(u8, access);
     if (str(doc, "refresh_token")) |token| out.refresh_token = try arena.dupe(u8, token);
     if (str(doc, "scope")) |scope| out.scope = try arena.dupe(u8, scope);
-    out.expires_at_ms = if (doc.object.get("expires_in")) |v| switch (v) {
-        .integer => |n| now_ms + n * std.time.ms_per_s,
-        .float => |f| now_ms + @as(i64, @intFromFloat(f * std.time.ms_per_s)),
-        else => null,
-    } else null;
+    out.expires_at_ms = parseExpiresAt(now_ms, doc.object.get("expires_in"));
     return out;
+}
+
+/// Safely compute `now_ms + expires_in * 1000`, clamping to [0, 365 days] so
+/// hostile or absurd values never overflow or panic `@intFromFloat`.
+pub fn parseExpiresAt(now_ms: i64, value: ?std.json.Value) ?i64 {
+    const v = value orelse return null;
+    const max_secs: i64 = 365 * 24 * 60 * 60;
+    const secs: i64 = switch (v) {
+        .integer => |n| std.math.clamp(n, 0, max_secs),
+        .float => |f| blk: {
+            if (!std.math.isFinite(f) or f < 0) break :blk 0;
+            if (f >= @as(f64, @floatFromInt(max_secs))) break :blk max_secs;
+            break :blk @intFromFloat(f);
+        },
+        else => return null,
+    };
+    return now_ms +| (secs * std.time.ms_per_s);
 }
 
 // -------------------------------------------------------------- detail --

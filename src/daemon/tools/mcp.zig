@@ -509,8 +509,10 @@ pub const Server = struct {
         const response = try self.request(arena_state.allocator(), "initialize", params);
         self.legacy_list_changed = listChangedOffered(response);
         if (self.url != null) {
-            // Later requests carry the version the server chose.
-            const version = if (resultObject(response)) |result| stringField(result, "protocolVersion") orelse legacy_protocol else legacy_protocol;
+            // Later requests carry the version the server chose; validate
+            // printable ASCII so a hostile server cannot inject header CRLF.
+            const raw_version = if (resultObject(response)) |result| stringField(result, "protocolVersion") orelse legacy_protocol else legacy_protocol;
+            const version = if (isPrintableHeaderToken(raw_version)) raw_version else legacy_protocol;
             self.legacy_version_len = @min(version.len, self.legacy_version.len);
             @memcpy(self.legacy_version[0..self.legacy_version_len], version[0..self.legacy_version_len]);
         }
@@ -520,10 +522,20 @@ pub const Server = struct {
         if (self.url != null) self.http_ready = true;
     }
 
+    const max_tool_pages: usize = 64;
+    const max_tools_per_server: usize = 512;
+
     fn listAllTools(self: *Server) !void {
         var cursor: ?[]u8 = null;
         defer if (cursor) |value| self.gpa.free(value);
-        while (true) {
+        var seen_cursors: std.StringHashMapUnmanaged(void) = .empty;
+        defer {
+            var it = seen_cursors.keyIterator();
+            while (it.next()) |k| self.gpa.free(k.*);
+            seen_cursors.deinit(self.gpa);
+        }
+        var page: usize = 0;
+        while (page < max_tool_pages) : (page += 1) {
             var arena_state = std.heap.ArenaAllocator.init(self.gpa);
             defer arena_state.deinit();
             const arena = arena_state.allocator();
@@ -532,10 +544,18 @@ pub const Server = struct {
             const result = resultObject(response) orelse return error.InvalidMcpResponse;
             const tools_value = result.get("tools") orelse return error.InvalidMcpResponse;
             if (tools_value != .array) return error.InvalidMcpResponse;
-            for (tools_value.array.items) |value| try self.appendTool(value);
+            for (tools_value.array.items) |value| {
+                if (self.tools.items.len >= max_tools_per_server) break;
+                try self.appendTool(value);
+            }
+            if (self.tools.items.len >= max_tools_per_server) break;
 
             const next = result.get("nextCursor") orelse break;
             if (next != .string or next.string.len == 0) break;
+            if (seen_cursors.contains(next.string)) break;
+            const seen_key = try self.gpa.dupe(u8, next.string);
+            errdefer self.gpa.free(seen_key);
+            try seen_cursors.put(self.gpa, seen_key, {});
             if (cursor) |old| self.gpa.free(old);
             cursor = try self.gpa.dupe(u8, next.string);
         }
@@ -731,10 +751,10 @@ pub const Server = struct {
         var headers: std.ArrayList(std.http.Header) = .empty;
         for (self.headers) |line| {
             const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
-            try headers.append(arena, .{
-                .name = std.mem.trim(u8, line[0..colon], " \t"),
-                .value = std.mem.trim(u8, line[colon + 1 ..], " \t"),
-            });
+            const name = std.mem.trim(u8, line[0..colon], " \t");
+            const value = std.mem.trim(u8, line[colon + 1 ..], " \t");
+            if (!http.validHttpHeader(name, value)) continue;
+            try headers.append(arena, .{ .name = name, .value = value });
         }
         if (self.mode == .modern) {
             try headers.append(arena, .{ .name = "MCP-Protocol-Version", .value = current_protocol });
@@ -743,7 +763,9 @@ pub const Server = struct {
         } else if (!std.mem.eql(u8, method, "initialize")) {
             const version = if (self.legacy_version_len > 0) self.legacy_version[0..self.legacy_version_len] else legacy_protocol;
             try headers.append(arena, .{ .name = "MCP-Protocol-Version", .value = version });
-            if (self.session_id) |session| try headers.append(arena, .{ .name = "Mcp-Session-Id", .value = session });
+            if (self.session_id) |session| if (isPrintableHeaderToken(session)) {
+                try headers.append(arena, .{ .name = "Mcp-Session-Id", .value = session });
+            };
         }
 
         var sink: ResponseSink = .{ .gpa = self.gpa, .arena = arena, .id = id, .parser = .init(self.gpa) };
@@ -1394,6 +1416,12 @@ pub fn listenBody(arena: std.mem.Allocator) ![]const u8 {
 
 fn isCancelled(cancel: ?*const std.atomic.Value(bool)) bool {
     return if (cancel) |flag| flag.load(.acquire) else false;
+}
+
+fn isPrintableHeaderToken(s: []const u8) bool {
+    if (s.len == 0) return false;
+    for (s) |c| if (c < 0x21 or c > 0x7e) return false;
+    return true;
 }
 
 fn resultObject(response: std.json.Value) ?std.json.ObjectMap {

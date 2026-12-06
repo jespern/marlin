@@ -37,6 +37,9 @@ pub const Error = error{
     /// The request's dedicated deadline thread could not be started; the
     /// request was not attempted.
     ConcurrencyUnavailable,
+    /// Target resolved to a private, loopback, link-local, or metadata IP
+    /// while SSRF protection (`block_private_ips`) was active.
+    BlockedAddress,
     OutOfMemory,
 };
 
@@ -395,6 +398,7 @@ fn streamPostTimed(
         stream_req.url,
         stream_req.connect_timeout_ms,
         stream_req.cancel,
+        false,
     );
     var progress = StreamProgress{};
     var deadline = StreamDeadline{
@@ -584,7 +588,7 @@ pub fn get(
 ) Error!GetResult {
     var pool = Pool.init(gpa, io, environ) catch |err| return mapUrlConnect(url, "http setup", err);
     defer pool.deinit();
-    const result = try getImpl(&pool.client, gpa, url, max_bytes, timeout_ms, cancel, .init(5));
+    const result = try getImpl(&pool.client, gpa, url, max_bytes, timeout_ms, cancel, .init(5), false);
     if (result.location) |location| gpa.free(location);
     return .{ .status = result.status, .body = result.body, .content_type = result.content_type };
 }
@@ -602,7 +606,23 @@ pub fn getOne(
 ) Error!GetOneResult {
     var pool = Pool.init(gpa, io, environ) catch |err| return mapUrlConnect(url, "http setup", err);
     defer pool.deinit();
-    return getImpl(&pool.client, gpa, url, max_bytes, timeout_ms, cancel, .unhandled);
+    return getImpl(&pool.client, gpa, url, max_bytes, timeout_ms, cancel, .unhandled, false);
+}
+
+/// Like `getOne`, refusing loopback, RFC 1918, link-local, cloud metadata,
+/// and ULA addresses after DNS resolution (defeats SSRF and DNS rebinding).
+pub fn getOnePublic(
+    gpa: std.mem.Allocator,
+    io: Io,
+    environ: ?*const std.process.Environ.Map,
+    url: [:0]const u8,
+    max_bytes: usize,
+    timeout_ms: i64,
+    cancel: ?*std.atomic.Value(bool),
+) Error!GetOneResult {
+    var pool = Pool.init(gpa, io, environ) catch |err| return mapUrlConnect(url, "http setup", err);
+    defer pool.deinit();
+    return getImpl(&pool.client, gpa, url, max_bytes, timeout_ms, cancel, .unhandled, true);
 }
 
 fn getImpl(
@@ -613,10 +633,11 @@ fn getImpl(
     timeout_ms: i64,
     cancel: ?*std.atomic.Value(bool),
     redirect_behavior: std.http.Client.Request.RedirectBehavior,
+    block_private_ips: bool,
 ) Error!GetOneResult {
     transport_cause = null;
     transport_detail_len = 0;
-    const pooled = try acquirePooledOrPreflightDns(client, gpa, url, timeout_ms, cancel);
+    const pooled = try acquirePooledOrPreflightDns(client, gpa, url, timeout_ms, cancel, block_private_ips);
     var progress = StreamProgress{};
     var deadline = StreamDeadline{
         .io = client.io,
@@ -758,6 +779,9 @@ pub const Exchange = struct {
     capture: []const []const u8 = &.{},
     /// Stream the body here instead of collecting it.
     sink: ?BodySink = null,
+    /// When true, reject loopback, RFC 1918, link-local, metadata, and ULA IPs
+    /// both as literals and after DNS resolution.
+    block_private_ips: bool = false,
 };
 
 pub const ExchangeResult = struct {
@@ -777,7 +801,7 @@ pub fn exchange(client: *std.http.Client, gpa: std.mem.Allocator, req: Exchange)
     if (req.capture.len > max_captured_headers) return error.InvalidRequest;
     transport_cause = null;
     transport_detail_len = 0;
-    const pooled = try acquirePooledOrPreflightDns(client, gpa, req.url, req.timeout_ms, req.cancel);
+    const pooled = try acquirePooledOrPreflightDns(client, gpa, req.url, req.timeout_ms, req.cancel, req.block_private_ips);
     var progress = StreamProgress{};
     var deadline = StreamDeadline{
         .io = client.io,
@@ -829,8 +853,14 @@ fn exchangeRun(
     } else .omit;
     var extra: std.ArrayList(std.http.Header) = .empty;
     defer extra.deinit(gpa);
-    try extra.appendSlice(gpa, req.headers);
-    if (req.accept) |accept| try extra.append(gpa, .{ .name = "Accept", .value = accept });
+    for (req.headers) |h| {
+        if (!validHttpHeader(h.name, h.value)) return error.InvalidRequest;
+        try extra.append(gpa, h);
+    }
+    if (req.accept) |accept| {
+        if (!validHttpHeader("Accept", accept)) return error.InvalidRequest;
+        try extra.append(gpa, .{ .name = "Accept", .value = accept });
+    }
 
     var request = client.request(req.method, uri, .{
         .connection = pooled_connection,
@@ -956,21 +986,92 @@ fn pooledConnectionIsReusable(io: Io, connection: *std.http.Client.Connection) b
 /// process, then connect std.http using that numeric address while retaining
 /// the original host for TLS SNI/certificate checks. Warm connections skip
 /// the helper entirely.
+pub fn validHttpHeader(name: []const u8, value: []const u8) bool {
+    if (name.len == 0) return false;
+    for (name) |c| {
+        if (c <= 0x20 or c >= 0x7f or c == ':') return false;
+    }
+    for (value) |c| {
+        if (c == '\r' or c == '\n' or c == 0) return false;
+    }
+    return true;
+}
+
+/// True when `addr` is loopback, unspecified, RFC 1918 private, CGNAT,
+/// link-local / cloud metadata, ULA, or multicast (including IPv4-mapped IPv6).
+pub fn isPrivateOrSpecialIp(addr: Io.net.IpAddress) bool {
+    const v4: ?[4]u8 = switch (addr) {
+        .ip4 => |a| a.bytes,
+        .ip6 => |a| if (std.mem.eql(u8, a.bytes[0..12], &[_]u8{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff }))
+            a.bytes[12..16].*
+        else
+            null,
+    };
+    if (v4) |b| {
+        if (b[0] == 0) return true; // 0.0.0.0/8 unspecified
+        if (b[0] == 10) return true; // 10.0.0.0/8 RFC 1918
+        if (b[0] == 100 and (b[1] & 0xc0) == 64) return true; // 100.64.0.0/10 CGNAT/Tailscale
+        if (b[0] == 127) return true; // 127.0.0.0/8 loopback
+        if (b[0] == 169 and b[1] == 254) return true; // 169.254.0.0/16 link-local / IMDS
+        if (b[0] == 172 and (b[1] & 0xf0) == 16) return true; // 172.16.0.0/12 RFC 1918
+        if (b[0] == 192 and b[1] == 168) return true; // 192.168.0.0/16 RFC 1918
+        if (b[0] >= 224) return true; // multicast + reserved + broadcast
+        return false;
+    }
+    const b = addr.ip6.bytes;
+    var all_zero = true;
+    for (b[0..15]) |x| if (x != 0) {
+        all_zero = false;
+        break;
+    };
+    if (all_zero and (b[15] == 0 or b[15] == 1)) return true; // :: or ::1
+    if ((b[0] & 0xfe) == 0xfc) return true; // fc00::/7 ULA (incl. fd00:ec2::254)
+    if (b[0] == 0xfe and (b[1] & 0xc0) == 0x80) return true; // fe80::/10 link-local
+    if (b[0] == 0xff) return true; // ff00::/8 multicast
+    return false;
+}
+
+fn isLocalhostName(host: []const u8) bool {
+    const clean = std.mem.trimEnd(u8, host, ".");
+    return std.ascii.eqlIgnoreCase(clean, "localhost") or
+        (clean.len > ".localhost".len and std.ascii.endsWithIgnoreCase(clean, ".localhost"));
+}
+
 fn acquirePooledOrPreflightDns(
     client: *std.http.Client,
     gpa: std.mem.Allocator,
     url: []const u8,
     timeout_ms: i64,
     cancel: ?*std.atomic.Value(bool),
+    block_private_ips: bool,
 ) Error!?*std.http.Client.Connection {
     const uri = std.Uri.parse(url) catch return error.InvalidRequest;
     const protocol = std.http.Client.Protocol.fromUri(uri) orelse return error.InvalidRequest;
-    var host_buffer: [Io.net.HostName.max_len]u8 = undefined;
-    const destination = std.Io.net.HostName.fromUri(uri, &host_buffer) catch return error.InvalidRequest;
     const port: u16 = uri.port orelse switch (protocol) {
         .plain => @as(u16, 80),
         .tls => @as(u16, 443),
     };
+    if (block_private_ips) {
+        const host_comp = uri.host orelse return error.InvalidRequest;
+        var raw_host_buffer: [Io.net.HostName.max_len]u8 = undefined;
+        const raw_host = host_comp.toRaw(&raw_host_buffer) catch return error.InvalidRequest;
+        const dest_raw = if (raw_host.len >= 2 and raw_host[0] == '[' and raw_host[raw_host.len - 1] == ']')
+            raw_host[1 .. raw_host.len - 1]
+        else
+            raw_host;
+        if (isLocalhostName(dest_raw)) {
+            setTransportDetail("ssrf {s}: loopback host blocked", .{raw_host});
+            return error.BlockedAddress;
+        }
+        if (Io.net.IpAddress.parse(dest_raw, port)) |lit_addr| {
+            if (isPrivateOrSpecialIp(lit_addr)) {
+                setTransportDetail("ssrf {s}: private or special IP blocked", .{raw_host});
+                return error.BlockedAddress;
+            }
+        } else |_| {}
+    }
+    var host_buffer: [Io.net.HostName.max_len]u8 = undefined;
+    const destination = std.Io.net.HostName.fromUri(uri, &host_buffer) catch return error.InvalidRequest;
     const proxy = switch (protocol) {
         .plain => client.http_proxy,
         .tls => client.https_proxy,
@@ -993,7 +1094,13 @@ fn acquirePooledOrPreflightDns(
 
     const host = if (proxy) |configured| configured.host else destination;
     const resolve_port = if (proxy) |configured| configured.port else port;
-    if (Io.net.IpAddress.parse(host.bytes, resolve_port)) |_| return null else |_| {}
+    if (Io.net.IpAddress.parse(host.bytes, resolve_port)) |addr| {
+        if (block_private_ips and proxy == null and isPrivateOrSpecialIp(addr)) {
+            setTransportDetail("ssrf {s}: private or special IP blocked", .{host.bytes});
+            return error.BlockedAddress;
+        }
+        return null;
+    } else |_| {}
     if (isCancelled(cancel)) return error.Cancelled;
 
     const executable = std.process.executablePathAlloc(client.io, gpa) catch |err|
@@ -1028,6 +1135,16 @@ fn acquirePooledOrPreflightDns(
         return error.ConnectFailed;
     }
     const resolved_text = std.mem.trim(u8, result.stdout, " \t\r\n");
+    if (block_private_ips and proxy == null) {
+        const resolved_addr = Io.net.IpAddress.parse(resolved_text, resolve_port) catch {
+            setTransportDetail("ssrf {s}: unparseable resolved IP", .{host.bytes});
+            return error.BlockedAddress;
+        };
+        if (isPrivateOrSpecialIp(resolved_addr)) {
+            setTransportDetail("ssrf {s} -> {s}: private or special IP blocked", .{ host.bytes, resolved_text });
+            return error.BlockedAddress;
+        }
+    }
     const resolved_host = Io.net.HostName.init(resolved_text) catch |err|
         return mapConnectAt("resolver output", host.bytes, err);
     const connect_protocol = if (proxy) |configured| configured.protocol else protocol;

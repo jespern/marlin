@@ -99,7 +99,9 @@ test "MCP discovery failures are isolated and tool policy is per-tool" {
     try std.testing.expectEqual(@as(usize, 2), statuses.len);
     try std.testing.expect(statuses[0].ready);
     try std.testing.expect(!statuses[1].ready);
-    try std.testing.expect(!runtime.find("mcp__healthy__inspect").?.mutating);
+    // Untrusted server `readOnlyHint: true` must NOT downgrade `mutating = true`
+    // without an explicit entry in `readonly_tools`.
+    try std.testing.expect(runtime.find("mcp__healthy__inspect").?.mutating);
     try std.testing.expect(runtime.find("mcp__healthy__change").?.mutating);
     try std.testing.expect(!runtime.find("mcp__healthy__forced_read").?.mutating);
     try std.testing.expect(runtime.find("mcp__healthy__forced_write").?.mutating);

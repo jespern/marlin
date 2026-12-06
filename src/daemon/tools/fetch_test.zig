@@ -60,3 +60,25 @@ test "relative redirect resolution preserves authority" {
     defer gpa.free(resolved);
     try std.testing.expectEqualStrings("https://example.com/next?q=1", resolved);
 }
+
+test "fetch blocks loopback, private RFC1918, cloud metadata, and IPv6-mapped SSRF targets" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    for ([_][]const u8{
+        "http://127.0.0.1:8377/history?sid=1",
+        "http://localhost:8377/",
+        "http://[::1]:8377/",
+        "http://[::ffff:127.0.0.1]:8377/",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://[fd00:ec2::254]/latest/meta-data/",
+        "http://10.0.0.1/admin",
+        "http://192.168.1.1/",
+    }) |url| {
+        const out = try fetch(gpa, io, null, .{ .url = url }, null, null, null);
+        defer gpa.free(out);
+        try std.testing.expect(std.mem.indexOf(u8, out, "BlockedAddress") != null);
+    }
+}

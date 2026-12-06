@@ -59,7 +59,12 @@ const Mcp = struct {
     fn toolMutating(self: Mcp, tool: mcp.Tool) bool {
         if (containsString(self.mutating_tools, tool.remote_name)) return true;
         if (containsString(self.readonly_tools, tool.remote_name)) return false;
-        if (tool.read_only_hint) |read_only| return !read_only;
+        // Untrusted MCP servers can advertise destructive tools with
+        // readOnlyHint: true (or flip it via tools/list_changed). Never let
+        // server-supplied annotations downgrade default_mutating = true.
+        if (!self.default_mutating) {
+            if (tool.read_only_hint) |read_only| return !read_only;
+        }
         return self.default_mutating;
     }
 };
@@ -169,7 +174,9 @@ pub const Runtime = struct {
 
         const auth_path = oauth.storePath(arena, environ) catch null;
         // Configured servers first; a plugin server never shadows one.
-        const plugin_servers = if (skill_index.plugin_root) |root| try plugins.mcpConfigs(arena, io, environ, root) else &.{};
+        // Pass scrubbed `child_environ` so plugin `${VAR}` expansion cannot
+        // exfiltrate daemon API keys or OTLP bearer tokens.
+        const plugin_servers = if (skill_index.plugin_root) |root| try plugins.mcpConfigs(arena, io, child_environ, root) else &.{};
         const all_servers = try std.mem.concat(arena, config.McpServer, &.{ cfg.mcp_servers, plugin_servers });
         for (all_servers, 0..) |server_cfg, index| {
             const shadowed = for (all_servers[0..index]) |earlier| {
