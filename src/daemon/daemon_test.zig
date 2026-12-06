@@ -1248,7 +1248,7 @@ test "a changed MCP server is re-listed only once no turn is running" {
     defer runtime.deinit();
     r.daemon.extensions = runtime;
     const out = runtime.dispatch("mcp__grow__add", "{}", "/", null).?;
-    gpa.free(out.output);
+    out.deinit(gpa);
 
     r.session.state = .running;
     for (0..2) |_| try r.daemon.handleEvent(.{ .mcp_tools_changed = .{ .name = try gpa.dupe(u8, "grow") } });

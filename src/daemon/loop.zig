@@ -1157,8 +1157,9 @@ pub fn runTurn(
             // Capture-time redaction, BEFORE hashing/capping/blobbing: the
             // append-only store makes anything persisted immortal.
             if (try permissions.redactSecrets(gpa, opts.secrets, call.exec.?.output)) |clean| {
-                gpa.free(call.exec.?.output);
+                if (call.exec.?.output_owned) gpa.free(call.exec.?.output);
                 call.exec.?.output = clean;
+                call.exec.?.output_owned = true;
             }
             const exec = call.exec.?;
 
@@ -1813,35 +1814,35 @@ fn buildProviderBody(
 /// what the user picked or typed.
 pub fn runAskUser(gpa: std.mem.Allocator, io: Io, opts: RunOpts, args_json: []const u8) tools_registry.ExecOut {
     const gate = opts.question_gate orelse
-        return .{ .output = gpa.dupe(u8, "error: ask_user is unavailable in this session") catch @panic("oom"), .status = .denied };
+        return tools_registry.ExecOut.static("error: ask_user is unavailable in this session", .denied);
     const publish = opts.on_question orelse
-        return .{ .output = gpa.dupe(u8, "error: ask_user is unavailable in this session") catch @panic("oom"), .status = .denied };
+        return tools_registry.ExecOut.static("error: ask_user is unavailable in this session", .denied);
 
     const Args = struct { question: []const u8, options: []const []const u8 };
     const parsed = std.json.parseFromSlice(Args, gpa, args_json, .{ .ignore_unknown_fields = true }) catch {
-        return .{ .output = gpa.dupe(u8, "error: ask_user needs {question, options: [2..9 strings]}") catch @panic("oom"), .status = .err };
+        return tools_registry.ExecOut.static("error: ask_user needs {question, options: [2..9 strings]}", .err);
     };
     defer parsed.deinit();
     const question = std.mem.trim(u8, parsed.value.question, " \t\r\n");
     const options = parsed.value.options;
     if (question.len == 0 or options.len < 2 or options.len > 9) {
-        return .{ .output = gpa.dupe(u8, "error: ask_user needs a question and 2..9 options") catch @panic("oom"), .status = .err };
+        return tools_registry.ExecOut.static("error: ask_user needs a question and 2..9 options", .err);
     }
     // Same caps as the Claude Code bridge (parseQuestionOptions); the client's
     // picker buffers are sized to them so a picked option comes back whole.
     if (question.len > 4096) {
-        return .{ .output = gpa.dupe(u8, "error: ask_user question must be at most 4096 bytes") catch @panic("oom"), .status = .err };
+        return tools_registry.ExecOut.static("error: ask_user question must be at most 4096 bytes", .err);
     }
     for (options) |option| {
         if (std.mem.trim(u8, option, " \t\r\n").len == 0)
-            return .{ .output = gpa.dupe(u8, "error: ask_user options must be non-empty") catch @panic("oom"), .status = .err };
+            return tools_registry.ExecOut.static("error: ask_user options must be non-empty", .err);
         if (option.len > 1024)
-            return .{ .output = gpa.dupe(u8, "error: ask_user options must be at most 1024 bytes each") catch @panic("oom"), .status = .err };
+            return tools_registry.ExecOut.static("error: ask_user options must be at most 1024 bytes each", .err);
     }
 
     const id = ids.next(io);
     if (!gate.arm(io, id, opts.cancel)) {
-        return .{ .output = gpa.dupe(u8, "the question was not asked (turn interrupted)") catch @panic("oom"), .status = .err };
+        return tools_registry.ExecOut.static("the question was not asked (turn interrupted)", .err);
     }
     // Phase BEFORE publish, as the approval path does: a phase update is a
     // `running` status line, and arriving after the awaiting status it would
@@ -1852,14 +1853,14 @@ pub fn runAskUser(gpa: std.mem.Allocator, io: Io, opts: RunOpts, args_json: []co
         // Nobody will ever answer; unpark by dismiss+wait so the gate resets.
         gate.dismissPending(io);
         _ = gate.wait(io, id);
-        return .{ .output = gpa.dupe(u8, "error: the question could not reach any client") catch @panic("oom"), .status = .err };
+        return tools_registry.ExecOut.static("error: the question could not reach any client", .err);
     }
     const answer = gate.wait(io, id);
     if (opts.on_question_done) |cb| cb(opts.on_delta_ctx, id);
     if (answer) |text| {
         return .{ .output = text, .status = .ok };
     }
-    return .{ .output = gpa.dupe(u8, "the user dismissed the question without answering") catch @panic("oom"), .status = .err };
+    return tools_registry.ExecOut.static("the user dismissed the question without answering", .err);
 }
 
 fn runTool(gpa: std.mem.Allocator, io: Io, opts: RunOpts, parent_block_id: u64, name: []const u8, args_json: []const u8) tools_registry.ExecOut {
@@ -1875,20 +1876,17 @@ fn runTool(gpa: std.mem.Allocator, io: Io, opts: RunOpts, parent_block_id: u64, 
                 return runTaskBatch(gpa, io, opts, parent_block_id, args_json, cb);
             return cb(opts.on_delta_ctx, parent_block_id, args_json);
         }
-        return .{
-            .output = gpa.dupe(u8, "error: task is unavailable in this session") catch @panic("oom"),
-            .status = .denied,
-        };
+        return tools_registry.ExecOut.static("error: task is unavailable in this session", .denied);
     }
     if (std.mem.eql(u8, name, ask_user_tool.spec_name)) return runAskUser(gpa, io, opts, args_json);
     if (sessions_tool.isTool(name)) {
         if (opts.on_agent_tool) |cb| return cb(opts.on_delta_ctx, name, args_json);
-        return .{ .output = gpa.dupe(u8, "error: other sessions are unavailable here") catch @panic("oom"), .status = .denied };
+        return tools_registry.ExecOut.static("error: other sessions are unavailable here", .denied);
     }
     if (std.mem.eql(u8, name, skills.spec_name)) {
         if (opts.skill_index) |index| {
             const output = index.loadContent(gpa, args_json) catch |err|
-                std.fmt.allocPrint(gpa, "error: skill load failed: {t}", .{err}) catch @panic("oom");
+                return tools_registry.ExecOut.allocPrintOrStatic(gpa, .err, "error: skill load failed", "error: skill load failed: {t}", .{err});
             return .{ .output = output, .status = if (std.mem.startsWith(u8, output, "error:")) .err else .ok };
         }
     }
@@ -2007,10 +2005,7 @@ pub fn runTaskBatch(
 }
 
 fn taskBatchError(gpa: std.mem.Allocator, message: []const u8) tools_registry.ExecOut {
-    return .{
-        .output = std.fmt.allocPrint(gpa, "error: task_batch {s}", .{message}) catch @panic("oom"),
-        .status = .err,
-    };
+    return tools_registry.ExecOut.allocPrintOrStatic(gpa, .err, "error: task_batch failed (out of memory)", "error: task_batch {s}", .{message});
 }
 
 const PreparedCall = struct {

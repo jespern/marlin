@@ -11,8 +11,13 @@ const process_io = @import("../process_io.zig");
 pub const max_output_bytes: usize = 4 * 1024 * 1024;
 
 pub const Result = struct {
-    output: []u8,
+    output: []const u8,
+    output_owned: bool = true,
     status: block.ToolStatus,
+
+    pub fn deinit(self: Result, gpa: std.mem.Allocator) void {
+        if (self.output_owned) gpa.free(self.output);
+    }
 };
 
 /// Run a config-declared executable. `argv` is never interpreted by a shell;
@@ -40,7 +45,8 @@ pub fn run(
         .cancel = cancel,
     }) catch |err| {
         if (err == error.Cancelled) return .{
-            .output = gpa.dupe(u8, "exec tool interrupted by user") catch @panic("oom"),
+            .output = "exec tool interrupted by user",
+            .output_owned = false,
             .status = .interrupted,
         };
         return failure(gpa, "exec tool failed: {t}", .{err});
@@ -52,16 +58,16 @@ pub fn run(
         .signal => |signal| -@as(i64, @backingInt(signal)),
         else => -1,
     };
-    var output: []u8 = undefined;
-    if (result.stderr.len == 0) {
-        output = gpa.dupe(u8, result.stdout) catch @panic("oom");
-    } else {
-        output = std.fmt.allocPrint(gpa, "{s}{s}[stderr]\n{s}", .{
+    const output: []u8 = if (result.stderr.len == 0)
+        gpa.dupe(u8, result.stdout) catch
+            return .{ .output = "error: out of memory", .output_owned = false, .status = .err }
+    else
+        std.fmt.allocPrint(gpa, "{s}{s}[stderr]\n{s}", .{
             result.stdout,
             if (result.stdout.len > 0) "\n" else "",
             result.stderr,
-        }) catch @panic("oom");
-    }
+        }) catch
+            return .{ .output = "error: out of memory", .output_owned = false, .status = .err };
     if (result.timed_out) {
         const noted = std.fmt.allocPrint(gpa, "{s}\n[exec tool timed out after {d}ms; partial output above]", .{ output, timeout_ms }) catch
             return .{ .output = output, .status = .err };
@@ -77,8 +83,7 @@ pub fn run(
 }
 
 fn failure(gpa: std.mem.Allocator, comptime fmt: []const u8, args: anytype) Result {
-    return .{
-        .output = std.fmt.allocPrint(gpa, "error: " ++ fmt, args) catch @panic("oom"),
-        .status = .err,
-    };
+    const text = std.fmt.allocPrint(gpa, "error: " ++ fmt, args) catch
+        return .{ .output = "error: exec tool failed (out of memory)", .output_owned = false, .status = .err };
+    return .{ .output = text, .status = .err };
 }

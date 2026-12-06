@@ -124,14 +124,30 @@ pub fn repair(name: []const u8) ?*const Spec {
 }
 
 pub const ExecOut = struct {
-    output: []u8,
+    output: []const u8,
     status: block.ToolStatus,
+    output_owned: bool = true,
     payload_bytes: ?u64 = null,
     media: []MediaOutput = &.{},
     plan_items: ?[]block.PlanItem = null,
 
+    pub fn static(output: []const u8, status: block.ToolStatus) ExecOut {
+        return .{ .output = output, .status = status, .output_owned = false };
+    }
+
+    pub fn allocPrintOrStatic(
+        gpa: std.mem.Allocator,
+        status: block.ToolStatus,
+        fallback: []const u8,
+        comptime fmt: []const u8,
+        args: anytype,
+    ) ExecOut {
+        const text = std.fmt.allocPrint(gpa, fmt, args) catch return static(fallback, status);
+        return .{ .output = text, .status = status };
+    }
+
     pub fn deinit(self: ExecOut, gpa: std.mem.Allocator) void {
-        gpa.free(self.output);
+        if (self.output_owned) gpa.free(self.output);
         for (self.media) |item| item.deinit(gpa);
         if (self.media.len > 0) gpa.free(self.media);
         if (self.plan_items) |items| {
@@ -177,16 +193,16 @@ pub fn dispatch(
         (std.mem.eql(u8, name, bash.spec_name) or std.mem.eql(u8, name, search.grep_spec_name)))
     {
         child_environ = permissions.toolEnvironment(gpa, source_environ.?) catch |e| {
-            return .{ .output = errText(gpa, e), .status = .err };
+            return errOut(gpa, e);
         };
         has_child_environ = true;
     }
     if (has_child_environ and sandbox_options.backend != .unavailable) {
         const temp_root = sandbox_options.temp_root orelse {
-            return .{ .output = gpa.dupe(u8, "error: sandbox temp root unavailable") catch @panic("oom"), .status = .err };
+            return ExecOut.static("error: sandbox temp root unavailable", .err);
         };
         configureSandboxEnvironment(gpa, io, &child_environ, temp_root) catch |e| {
-            return .{ .output = errText(gpa, e), .status = .err };
+            return errOut(gpa, e);
         };
     }
     const child_environ_ptr: ?*const std.process.Environ.Map = if (has_child_environ) &child_environ else null;
@@ -196,24 +212,22 @@ pub fn dispatch(
         defer parsed.deinit();
         if (policy) |active| {
             var blocked = shell_network.inspect(gpa, parsed.value.command, active) catch |e| {
-                return .{ .output = errText(gpa, e), .status = .err };
+                return errOut(gpa, e);
             };
             if (blocked) |*denied| {
                 defer denied.deinit(gpa);
-                const output = std.fmt.allocPrint(
+                return ExecOut.allocPrintOrStatic(
                     gpa,
+                    .denied,
+                    "error: network policy blocked bash command; shell command was not run",
                     "error: network policy blocked bash command '{s}' from connecting to '{s}' via {s} (matched {s}); shell command was not run",
                     .{ denied.tool, denied.host, denied.source, denied.domain },
-                ) catch @panic("oom");
-                return .{ .output = output, .status = .denied };
+                );
             }
         }
         const r = bash.run(gpa, io, parsed.value, cwd, child_environ_ptr, sandbox_options, cancel) catch |e| {
-            if (e == error.Cancelled) return .{
-                .output = gpa.dupe(u8, "command interrupted by user") catch @panic("oom"),
-                .status = .interrupted,
-            };
-            return .{ .output = errText(gpa, e), .status = .err };
+            if (e == error.Cancelled) return ExecOut.static("command interrupted by user", .interrupted);
+            return errOut(gpa, e);
         };
         if (r.exit_code != 0) {
             const with_code = std.fmt.allocPrint(gpa, "{s}\n[exit code: {d}]", .{ r.output, r.exit_code }) catch
@@ -265,12 +279,12 @@ pub fn dispatch(
         const result = plan.run(gpa, args_json);
         return .{
             .output = result.output,
+            .output_owned = result.output_owned,
             .status = result.status,
             .plan_items = result.items,
         };
     }
-    const msg = std.fmt.allocPrint(gpa, "error: unknown tool '{s}'", .{name}) catch @panic("oom");
-    return .{ .output = msg, .status = .err };
+    return ExecOut.allocPrintOrStatic(gpa, .err, "error: unknown tool", "error: unknown tool '{s}'", .{name});
 }
 
 fn parseArgs(comptime T: type, gpa: std.mem.Allocator, args_json: []const u8) ?std.json.Parsed(T) {
@@ -280,34 +294,32 @@ fn parseArgs(comptime T: type, gpa: std.mem.Allocator, args_json: []const u8) ?s
 /// Convention: tool fns return `![]u8` where the text itself carries
 /// "error: ..." for model-visible failures.
 fn textResult(out_or_err: anyerror![]u8, gpa: std.mem.Allocator) ExecOut {
-    const out = out_or_err catch |e| return .{ .output = errText(gpa, e), .status = .err };
+    const out = out_or_err catch |e| return errOut(gpa, e);
     const is_err = std.mem.startsWith(u8, out, "error:");
     return .{ .output = out, .status = if (is_err) .err else .ok };
 }
 
 fn cancellableTextResult(out_or_err: anyerror![]u8, gpa: std.mem.Allocator) ExecOut {
     const out = out_or_err catch |e| {
-        if (e == error.Cancelled) return .{
-            .output = gpa.dupe(u8, "tool interrupted by user") catch @panic("oom"),
-            .status = .interrupted,
-        };
-        return .{ .output = errText(gpa, e), .status = .err };
+        if (e == error.Cancelled) return ExecOut.static("tool interrupted by user", .interrupted);
+        return errOut(gpa, e);
     };
     const is_err = std.mem.startsWith(u8, out, "error:");
     return .{ .output = out, .status = if (is_err) .err else .ok };
 }
 
 fn argError(gpa: std.mem.Allocator, args_json: []const u8) ExecOut {
-    const msg = std.fmt.allocPrint(
+    return ExecOut.allocPrintOrStatic(
         gpa,
+        .err,
+        "error: could not parse tool arguments as JSON",
         "error: could not parse tool arguments as JSON. Got: {s}\nRe-issue the call with valid JSON matching the schema.",
         .{args_json[0..@min(args_json.len, 500)]},
-    ) catch @panic("oom");
-    return .{ .output = msg, .status = .err };
+    );
 }
 
-fn errText(gpa: std.mem.Allocator, e: anyerror) []u8 {
-    return std.fmt.allocPrint(gpa, "error: {t}", .{e}) catch @panic("oom");
+fn errOut(gpa: std.mem.Allocator, e: anyerror) ExecOut {
+    return ExecOut.allocPrintOrStatic(gpa, .err, "error: out of memory", "error: {t}", .{e});
 }
 
 // ---------------------------------------------------------------- tests --

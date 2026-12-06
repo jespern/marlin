@@ -51,12 +51,13 @@ pub const Tool = struct {
 pub const HeaderParam = struct { argument: []u8, header: []u8 };
 
 pub const CallResult = struct {
-    output: []u8,
+    output: []const u8,
+    output_owned: bool = true,
     status: block.ToolStatus,
     media: []registry.MediaOutput = &.{},
 
     pub fn deinit(self: CallResult, gpa: std.mem.Allocator) void {
-        gpa.free(self.output);
+        if (self.output_owned) gpa.free(self.output);
         for (self.media) |item| item.deinit(gpa);
         if (self.media.len > 0) gpa.free(self.media);
     }
@@ -1026,17 +1027,14 @@ pub const Server = struct {
     }
 
     fn fail(self: *Server, comptime fmt: []const u8, args: anytype) CallResult {
-        return .{
-            .output = std.fmt.allocPrint(self.gpa, "error: " ++ fmt, args) catch @panic("oom"),
-            .status = .err,
-        };
+        const text = std.fmt.allocPrint(self.gpa, "error: " ++ fmt, args) catch
+            return .{ .output = "error: MCP call failed (out of memory)", .output_owned = false, .status = .err };
+        return .{ .output = text, .status = .err };
     }
 
     fn interrupted(self: *Server) CallResult {
-        return .{
-            .output = self.gpa.dupe(u8, "error: MCP call interrupted by user") catch @panic("oom"),
-            .status = .interrupted,
-        };
+        _ = self;
+        return .{ .output = "error: MCP call interrupted by user", .output_owned = false, .status = .interrupted };
     }
 };
 

@@ -47,26 +47,51 @@ pub fn load(gpa: std.mem.Allocator, io: Io, path: []const u8, cwd: []const u8) !
 }
 
 /// What the model reads back after a failed load.
-pub fn failureText(gpa: std.mem.Allocator, path: []const u8, err: anyerror) []u8 {
+pub fn failureText(gpa: std.mem.Allocator, path: []const u8, err: anyerror) ![]u8 {
     return switch (err) {
         error.NotAnImage => std.fmt.allocPrint(gpa, "error: {s} is not a PNG or JPEG image; convert it first (e.g. `sips -s format png` or ImageMagick)", .{path}),
         error.ImageTooLarge => std.fmt.allocPrint(gpa, "error: {s} is larger than 8 MB; save a smaller copy and show that", .{path}),
         error.FileNotFound => std.fmt.allocPrint(gpa, "error: {s} does not exist", .{path}),
         else => std.fmt.allocPrint(gpa, "error: could not read {s}: {t}", .{ path, err }),
-    } catch @panic("oom");
+    };
 }
 
 pub fn run(gpa: std.mem.Allocator, io: Io, args: Args, cwd: []const u8) registry.ExecOut {
-    const loaded = load(gpa, io, args.path, cwd) catch |err|
-        return .{ .output = failureText(gpa, args.path, err), .status = .err };
-    const media = gpa.alloc(registry.MediaOutput, 1) catch @panic("oom");
+    const loaded = load(gpa, io, args.path, cwd) catch |err| {
+        const text = failureText(gpa, args.path, err) catch
+            return registry.ExecOut.static("error: could not read image (out of memory)", .err);
+        return .{ .output = text, .status = .err };
+    };
+    const media = gpa.alloc(registry.MediaOutput, 1) catch {
+        gpa.free(loaded.bytes);
+        return registry.ExecOut.static("error: out of memory", .err);
+    };
+    const mime = gpa.dupe(u8, loaded.mime) catch {
+        gpa.free(media);
+        gpa.free(loaded.bytes);
+        return registry.ExecOut.static("error: out of memory", .err);
+    };
+    const name = gpa.dupe(u8, loaded.name) catch {
+        gpa.free(mime);
+        gpa.free(media);
+        gpa.free(loaded.bytes);
+        return registry.ExecOut.static("error: out of memory", .err);
+    };
     media[0] = .{
         .bytes = loaded.bytes,
-        .mime = gpa.dupe(u8, loaded.mime) catch @panic("oom"),
-        .name = gpa.dupe(u8, loaded.name) catch @panic("oom"),
+        .mime = mime,
+        .name = name,
+    };
+    const output = std.fmt.allocPrint(gpa, "Shown to the user: {s} ({Bi:.1})", .{ loaded.name, loaded.bytes.len }) catch {
+        return .{
+            .output = "Shown to the user",
+            .output_owned = false,
+            .status = .ok,
+            .media = media,
+        };
     };
     return .{
-        .output = std.fmt.allocPrint(gpa, "Shown to the user: {s} ({Bi:.1})", .{ loaded.name, loaded.bytes.len }) catch @panic("oom"),
+        .output = output,
         .status = .ok,
         .media = media,
     };

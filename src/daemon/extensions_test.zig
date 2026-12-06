@@ -61,7 +61,7 @@ test "runtime registers and dispatches exec tools and skills" {
     try std.testing.expect(runtime.find("skill") != null);
     try std.testing.expect(std.mem.indexOf(u8, runtime.systemPromptSuffix(), "demo: Demonstrate") != null);
     const result = runtime.dispatch("echo_json", "{\"ok\":true}", "/tmp", null).?;
-    defer gpa.free(result.output);
+    defer result.deinit(gpa);
     try std.testing.expectEqual(block.ToolStatus.ok, result.status);
     try std.testing.expectEqualStrings("{\"ok\":true}", result.output);
 }
@@ -122,7 +122,7 @@ test "a changed MCP server's tools are re-listed into the runtime's specs" {
     try std.testing.expect(runtime.find("mcp__grow__added") == null);
 
     const out = runtime.dispatch("mcp__grow__add", "{}", "/", null).?;
-    defer gpa.free(out.output);
+    defer out.deinit(gpa);
     try std.testing.expectEqual(@as(usize, 2), try runtime.refreshMcpTools("grow"));
     try std.testing.expect(runtime.find("mcp__grow__added") != null);
     try std.testing.expect(runtime.find("mcp__grow__add") != null);

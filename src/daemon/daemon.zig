@@ -159,7 +159,7 @@ const PluginJob = struct {
         const gpa = self.daemon.gpa;
         gpa.free(self.command.argument);
         gpa.free(self.cwd);
-        gpa.free(self.result.message);
+        self.result.deinit(gpa);
         gpa.destroy(self);
     }
 };
@@ -407,22 +407,24 @@ const TaskFuture = struct {
     mutex: Io.Mutex = .init,
     cond: Io.Condition = .init,
     done: bool = false,
-    output: ?[]u8 = null,
+    output: ?[]const u8 = null,
+    output_owned: bool = true,
     status: block.ToolStatus = .err,
 
     fn wait(self: *TaskFuture, io: Io) tools_registry.ExecOut {
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
         while (!self.done) self.cond.waitUncancelable(io, &self.mutex);
-        return .{ .output = self.output.?, .status = self.status };
+        return .{ .output = self.output.?, .output_owned = self.output_owned, .status = self.status };
     }
 
     /// Result ownership transfers to the waiting turn on success.
-    fn resolve(self: *TaskFuture, io: Io, output: []u8, status: block.ToolStatus) bool {
+    fn resolve(self: *TaskFuture, io: Io, output: []const u8, owned: bool, status: block.ToolStatus) bool {
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
         if (self.done) return false;
         self.output = output;
+        self.output_owned = owned;
         self.status = status;
         self.done = true;
         self.cond.signal(io);
@@ -442,7 +444,8 @@ const AgentResult = struct { text: []const u8, status: block.ToolStatus = .ok, p
 
 const BridgeTaskSlot = struct {
     done: bool = false,
-    output: ?[]u8 = null,
+    output: ?[]const u8 = null,
+    output_owned: bool = true,
     status: block.ToolStatus = .ok,
 };
 
@@ -457,7 +460,7 @@ const BridgeTaskBatch = struct {
     remaining: usize,
 
     pub fn deinit(self: *BridgeTaskBatch, gpa: std.mem.Allocator) void {
-        for (self.slots) |slot| if (slot.output) |output| gpa.free(output);
+        for (self.slots) |slot| if (slot.output) |output| if (slot.output_owned) gpa.free(output);
         gpa.free(self.slots);
         gpa.destroy(self);
     }
@@ -2092,7 +2095,7 @@ pub const Daemon = struct {
                         .err
                     else
                         .ok;
-                    const result_json = std.json.Stringify.valueAlloc(self.gpa, .{
+                    const encoded_result: struct { text: []const u8, owned: bool } = if (std.json.Stringify.valueAlloc(self.gpa, .{
                         .child_sid = td.sid,
                         .status = if (paused or td.interrupted)
                             @as([]const u8, "interrupted")
@@ -2102,15 +2105,18 @@ pub const Daemon = struct {
                             "completed",
                         .final_text = td.final_text orelse "",
                         .error_message = td.err_text,
-                    }, .{}) catch self.gpa.dupe(u8, "error: could not encode child result") catch @panic("oom");
+                    }, .{})) |json|
+                        .{ .text = json, .owned = true }
+                    else |_|
+                        .{ .text = "error: could not encode child result", .owned = false };
                     const result_delivered = switch (waiter) {
                         .future => |future| blk: {
-                            const delivered = future.resolve(self.io, result_json, outcome_status);
-                            if (!delivered) self.gpa.free(result_json);
+                            const delivered = future.resolve(self.io, encoded_result.text, encoded_result.owned, outcome_status);
+                            if (!delivered and encoded_result.owned) self.gpa.free(encoded_result.text);
                             break :blk delivered;
                         },
                         .bridge => |b| blk: {
-                            self.resolveBridgeTaskSlot(b.batch, b.index, result_json, outcome_status);
+                            self.resolveBridgeTaskSlot(b.batch, b.index, encoded_result.text, encoded_result.owned, outcome_status);
                             break :blk true;
                         },
                     };
@@ -2137,8 +2143,11 @@ pub const Daemon = struct {
                 defer self.gpa.free(cs.prompt);
                 defer if (cs.model) |m| self.gpa.free(m);
                 self.startChild(cs) catch |e| {
-                    const output = std.fmt.allocPrint(self.gpa, "error: could not start child session: {t}", .{e}) catch @panic("oom");
-                    if (!cs.future.resolve(self.io, output, .err)) self.gpa.free(output);
+                    if (std.fmt.allocPrint(self.gpa, "error: could not start child session: {t}", .{e})) |output| {
+                        if (!cs.future.resolve(self.io, output, true, .err)) self.gpa.free(output);
+                    } else |_| {
+                        _ = cs.future.resolve(self.io, "error: could not start child session", false, .err);
+                    }
                 };
             },
             .shutdown => {
@@ -4954,7 +4963,7 @@ pub const Daemon = struct {
 
     const ResolvedTaskModel = union(enum) {
         ok: []u8,
-        err: []u8,
+        err: struct { text: []const u8, owned: bool = true },
     };
 
     /// Validate a requested child task model BEFORE creating the child: an
@@ -4963,13 +4972,13 @@ pub const Daemon = struct {
     /// example openai/gpt-5.2) inherit the parent's gateway when it has one.
     fn resolveTaskModel(self: *Daemon, parent_model: []const u8, requested: []const u8) ResolvedTaskModel {
         if (requested.len == 0)
-            return .{ .err = self.gpa.dupe(u8, "error: task model must not be empty") catch @panic("oom") };
+            return .{ .err = .{ .text = "error: task model must not be empty", .owned = false } };
         if (registry.resolve(self.gpa, self.environ, self.cfg, requested)) |probe| {
             probe.deinit(self.gpa);
-            return .{ .ok = self.gpa.dupe(u8, requested) catch return .{ .err = self.gpa.dupe(u8, "error: out of memory") catch @panic("oom") } };
+            return .{ .ok = self.gpa.dupe(u8, requested) catch return .{ .err = .{ .text = "error: out of memory", .owned = false } } };
         } else |direct_err| {
             const qualified = task_tool.qualifyModel(self.gpa, parent_model, requested) catch |err| switch (err) {
-                error.OutOfMemory => return .{ .err = self.gpa.dupe(u8, "error: out of memory") catch @panic("oom") },
+                error.OutOfMemory => return .{ .err = .{ .text = "error: out of memory", .owned = false } },
                 error.InvalidModel, error.NoParentGateway => null,
             };
             if (qualified) |candidate| {
@@ -4984,8 +4993,8 @@ pub const Daemon = struct {
                 self.gpa,
                 "error: task model '{s}' is not resolvable ({t}); use a full registry id like 'openrouter/{s}' or omit model to inherit this session's",
                 .{ requested, direct_err, requested },
-            ) catch return .{ .err = self.gpa.dupe(u8, "error: out of memory") catch @panic("oom") };
-            return .{ .err = msg };
+            ) catch return .{ .err = .{ .text = "error: out of memory", .owned = false } };
+            return .{ .err = .{ .text = msg, .owned = true } };
         }
     }
 
@@ -5646,9 +5655,10 @@ pub const Daemon = struct {
 
     fn pluginMain(job: *PluginJob) void {
         const self = job.daemon;
-        job.result = pluginExecute(job) catch |err| .{
-            .ok = false,
-            .message = std.fmt.allocPrint(self.gpa, "Plugin command failed: {t}", .{err}) catch @panic("oom"),
+        job.result = pluginExecute(job) catch |err| blk: {
+            const msg = std.fmt.allocPrint(self.gpa, "Plugin command failed: {t}", .{err}) catch
+                break :blk .{ .ok = false, .message = "Plugin command failed (out of memory)", .message_owned = false };
+            break :blk .{ .ok = false, .message = msg, .message_owned = true };
         };
         self.events.push(self.io, .{ .plugin_ready = job }) catch job.deinit();
     }
@@ -5972,7 +5982,7 @@ pub const Daemon = struct {
             if (args.model) |requested| {
                 switch (self.resolveTaskModel(job.model, requested)) {
                     .ok => |resolved| model = resolved,
-                    .err => |msg| return .{ .output = msg, .status = .err },
+                    .err => |msg| return .{ .output = msg.text, .output_owned = msg.owned, .status = .err },
                 }
             }
 
@@ -6489,8 +6499,11 @@ pub const Daemon = struct {
     fn finishAgentTool(self: *Daemon, reply: AgentReply, output: []const u8, status: block.ToolStatus) void {
         switch (reply) {
             .future => |future| {
-                const owned = self.gpa.dupe(u8, output) catch @panic("oom");
-                if (!future.resolve(self.io, owned, status)) self.gpa.free(owned);
+                if (self.gpa.dupe(u8, output)) |owned| {
+                    if (!future.resolve(self.io, owned, true, status)) self.gpa.free(owned);
+                } else |_| {
+                    _ = future.resolve(self.io, "error: out of memory", false, .err);
+                }
             },
             .client => |c| if (self.lookupClient(c.client_id)) |client|
                 self.sendTo(client, .{ .agent_tool_result = .{ .request_id = c.request_id, .output = output, .status = status } }),
@@ -6846,8 +6859,8 @@ pub const Daemon = struct {
                 switch (self.resolveTaskModel(parent.model, requested)) {
                     .ok => |resolved| model = resolved,
                     .err => |msg| {
-                        defer self.gpa.free(msg);
-                        return .{ .text = try arena.dupe(u8, msg), .status = .err };
+                        defer if (msg.owned) self.gpa.free(msg.text);
+                        return .{ .text = try arena.dupe(u8, msg.text), .status = .err };
                     },
                 }
             }
@@ -6906,7 +6919,8 @@ pub const Daemon = struct {
             if (std.mem.trim(u8, args.prompt, " \t\r\n").len == 0) {
                 batch.slots[index] = .{
                     .done = true,
-                    .output = self.gpa.dupe(u8, "error: task prompt must not be empty") catch @panic("oom"),
+                    .output = "error: task prompt must not be empty",
+                    .output_owned = false,
                     .status = .err,
                 };
                 batch.remaining -= 1;
@@ -6915,7 +6929,8 @@ pub const Daemon = struct {
             if (args.max_rounds == 0 or args.max_rounds > 32) {
                 batch.slots[index] = .{
                     .done = true,
-                    .output = self.gpa.dupe(u8, "error: task max_rounds must be between 1 and 32") catch @panic("oom"),
+                    .output = "error: task max_rounds must be between 1 and 32",
+                    .output_owned = false,
                     .status = .err,
                 };
                 batch.remaining -= 1;
@@ -6927,7 +6942,7 @@ pub const Daemon = struct {
                 switch (self.resolveTaskModel(parent.model, requested)) {
                     .ok => |resolved| model = resolved,
                     .err => |msg| {
-                        batch.slots[index] = .{ .done = true, .output = msg, .status = .err };
+                        batch.slots[index] = .{ .done = true, .output = msg.text, .output_owned = msg.owned, .status = .err };
                         batch.remaining -= 1;
                         continue;
                     },
@@ -6942,11 +6957,11 @@ pub const Daemon = struct {
                 args.max_rounds,
                 .{ .bridge = .{ .batch = batch, .index = index } },
             ) catch |e| {
-                batch.slots[index] = .{
-                    .done = true,
-                    .output = std.fmt.allocPrint(self.gpa, "error: could not start child session: {t}", .{e}) catch @panic("oom"),
-                    .status = .err,
-                };
+                if (std.fmt.allocPrint(self.gpa, "error: could not start child session: {t}", .{e})) |output| {
+                    batch.slots[index] = .{ .done = true, .output = output, .output_owned = true, .status = .err };
+                } else |_| {
+                    batch.slots[index] = .{ .done = true, .output = "error: could not start child session", .output_owned = false, .status = .err };
+                }
                 batch.remaining -= 1;
             };
         }
@@ -6993,16 +7008,18 @@ pub const Daemon = struct {
         self: *Daemon,
         batch: *BridgeTaskBatch,
         index: usize,
-        result_json: []u8,
+        result_json: []const u8,
+        result_owned: bool,
         outcome_status: block.ToolStatus,
     ) void {
         const slot = &batch.slots[index];
         if (slot.done) {
-            self.gpa.free(result_json);
+            if (result_owned) self.gpa.free(result_json);
             return;
         }
         slot.done = true;
         slot.output = result_json;
+        slot.output_owned = result_owned;
         slot.status = outcome_status;
         batch.remaining -= 1;
         if (batch.remaining > 0) return;
@@ -8502,8 +8519,7 @@ pub const Daemon = struct {
                 session.task_waiter = null;
                 switch (waiter) {
                     .future => |future| {
-                        const output = self.gpa.dupe(u8, "error: child interrupted by daemon shutdown") catch continue;
-                        if (!future.resolve(self.io, output, .interrupted)) self.gpa.free(output);
+                        _ = future.resolve(self.io, "error: child interrupted by daemon shutdown", false, .interrupted);
                     },
                     .bridge => {},
                 }
@@ -8575,8 +8591,7 @@ pub const Daemon = struct {
             .agent_tool => |value| {
                 self.gpa.free(value.name);
                 self.gpa.free(value.args_json);
-                const output = self.gpa.dupe(u8, "error: Marlin is shutting down") catch @panic("oom");
-                if (!value.future.resolve(self.io, output, .err)) self.gpa.free(output);
+                _ = value.future.resolve(self.io, "error: Marlin is shutting down", false, .err);
             },
             .turn_activity => |value| self.gpa.free(value.line),
             .turn_awaiting => |value| self.gpa.free(value.line),
@@ -8599,8 +8614,7 @@ pub const Daemon = struct {
             .child_start => |value| {
                 defer self.gpa.free(value.prompt);
                 defer if (value.model) |model| self.gpa.free(model);
-                const output = self.gpa.dupe(u8, "error: child interrupted by daemon shutdown") catch return;
-                if (!value.future.resolve(self.io, output, .interrupted)) self.gpa.free(output);
+                _ = value.future.resolve(self.io, "error: child interrupted by daemon shutdown", false, .interrupted);
             },
         }
     }
@@ -8863,8 +8877,7 @@ fn agentStateLabel(state: proto.SessionState) []const u8 {
 }
 
 fn taskError(gpa: std.mem.Allocator, message: []const u8) tools_registry.ExecOut {
-    const output = std.fmt.allocPrint(gpa, "error: {s}", .{message}) catch @panic("oom");
-    return .{ .output = output, .status = .err };
+    return tools_registry.ExecOut.allocPrintOrStatic(gpa, .err, "error: task failed (out of memory)", "error: {s}", .{message});
 }
 
 fn taskTitle(prompt: []const u8) []const u8 {

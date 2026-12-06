@@ -338,7 +338,15 @@ const Manager = struct {
     }
 };
 
-pub const Result = struct { ok: bool, message: []u8 };
+pub const Result = struct {
+    ok: bool,
+    message: []const u8,
+    message_owned: bool = true,
+
+    pub fn deinit(self: Result, gpa: std.mem.Allocator) void {
+        if (self.message_owned) gpa.free(self.message);
+    }
+};
 
 pub fn run(gpa: std.mem.Allocator, io: Io, environ: *const std.process.Environ.Map, root: []const u8, cwd: []const u8, command: Command, cancel: ?*const std.atomic.Value(bool)) !Result {
     var arena_state = std.heap.ArenaAllocator.init(gpa);

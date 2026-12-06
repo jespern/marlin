@@ -16,13 +16,7 @@ test "plan update validates and owns a revision" {
     const result = run(gpa,
         \\{"explanation":"starting","plan":[{"step":"Inspect","status":"in_progress"},{"step":"Implement","status":"pending"}]}
     );
-    defer {
-        gpa.free(result.output);
-        if (result.items) |items| {
-            for (items) |item| gpa.free(@constCast(item.step));
-            gpa.free(items);
-        }
-    }
+    defer result.deinit(gpa);
     try std.testing.expectEqual(block.ToolStatus.ok, result.status);
     try std.testing.expectEqual(@as(usize, 2), result.items.?.len);
     try std.testing.expectEqual(block.PlanStatus.in_progress, result.items.?[0].status);
@@ -33,7 +27,7 @@ test "plan update rejects two active steps" {
     const result = run(gpa,
         \\{"plan":[{"step":"One","status":"in_progress"},{"step":"Two","status":"in_progress"}]}
     );
-    defer gpa.free(result.output);
+    defer result.deinit(gpa);
     try std.testing.expectEqual(block.ToolStatus.err, result.status);
     try std.testing.expect(result.items == null);
 }
@@ -43,7 +37,15 @@ test "plan update requires an active step while work remains" {
     const result = run(gpa,
         \\{"plan":[{"step":"One","status":"pending"},{"step":"Two","status":"pending"}]}
     );
-    defer gpa.free(result.output);
+    defer result.deinit(gpa);
     try std.testing.expectEqual(block.ToolStatus.err, result.status);
     try std.testing.expect(std.mem.indexOf(u8, result.output, "exactly one") != null);
+}
+
+test "plan update returns static fallback on OOM" {
+    const result = run(std.testing.failing_allocator, "{}");
+    defer result.deinit(std.testing.failing_allocator);
+    try std.testing.expectEqual(block.ToolStatus.err, result.status);
+    try std.testing.expect(!result.output_owned);
+    try std.testing.expect(std.mem.startsWith(u8, result.output, "error:"));
 }

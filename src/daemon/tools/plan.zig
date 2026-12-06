@@ -21,9 +21,18 @@ const Args = struct {
 };
 
 pub const Result = struct {
-    output: []u8,
+    output: []const u8,
+    output_owned: bool = true,
     status: block.ToolStatus,
     items: ?[]block.PlanItem = null,
+
+    pub fn deinit(self: Result, gpa: std.mem.Allocator) void {
+        if (self.output_owned) gpa.free(self.output);
+        if (self.items) |items| {
+            for (items) |item| gpa.free(@constCast(item.step));
+            gpa.free(items);
+        }
+    }
 };
 
 pub fn run(gpa: std.mem.Allocator, args_json: []const u8) Result {
@@ -92,8 +101,7 @@ pub fn run(gpa: std.mem.Allocator, args_json: []const u8) Result {
 }
 
 fn fail(gpa: std.mem.Allocator, message: []const u8) Result {
-    return .{
-        .output = std.fmt.allocPrint(gpa, "error: plan_update {s}", .{message}) catch @panic("oom"),
-        .status = .err,
-    };
+    const text = std.fmt.allocPrint(gpa, "error: plan_update {s}", .{message}) catch
+        return .{ .output = "error: plan_update failed (out of memory)", .output_owned = false, .status = .err };
+    return .{ .output = text, .status = .err };
 }

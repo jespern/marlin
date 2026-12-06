@@ -377,11 +377,11 @@ pub const Runtime = struct {
                 entry.timeout_ms,
                 cancel,
             );
-            return .{ .output = result.output, .status = result.status };
+            return .{ .output = result.output, .output_owned = result.output_owned, .status = result.status };
         }
         if (std.mem.eql(u8, name, skills.spec_name) and self.skill_index.items.items.len > 0) {
             const output = self.skill_index.loadContent(self.gpa, args_json) catch |err|
-                std.fmt.allocPrint(self.gpa, "error: skill load failed: {t}", .{err}) catch @panic("oom");
+                return ExecOut.allocPrintOrStatic(self.gpa, .err, "error: skill load failed", "error: skill load failed: {t}", .{err});
             return .{
                 .output = output,
                 .status = if (std.mem.startsWith(u8, output, "error:")) .err else .ok,
@@ -390,7 +390,7 @@ pub const Runtime = struct {
         for (self.mcp_servers.items) |entry| {
             if (entry.server.findPublicTool(name)) {
                 const result = entry.server.call(name, args_json, cancel);
-                return .{ .output = result.output, .status = result.status, .media = result.media };
+                return .{ .output = result.output, .output_owned = result.output_owned, .status = result.status, .media = result.media };
             }
         }
         return null;

@@ -470,7 +470,7 @@ fn handleShowImage(gpa: std.mem.Allocator, id: std.json.Value, p: std.json.Value
     };
     const Text = struct { type: []const u8 = "text", text: []const u8 };
     const loaded = loader(decider.ctx, gpa, path) catch |err| {
-        const text = show_image.failureText(gpa, path, err);
+        const text = show_image.failureText(gpa, path, err) catch return null;
         defer gpa.free(text);
         const result = std.json.Stringify.valueAlloc(gpa, .{ .content = &[_]Text{.{ .text = text }}, .isError = true }, .{}) catch return null;
         defer gpa.free(result);

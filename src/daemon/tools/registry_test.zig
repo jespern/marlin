@@ -42,7 +42,7 @@ test "dispatch: unknown tool returns error text, not crash" {
     defer threaded.deinit();
     const io = threaded.io();
     const r = dispatch(gpa, io, "bogus", "{}", "/tmp", null, .{}, null, null);
-    defer gpa.free(r.output);
+    defer r.deinit(gpa);
     try std.testing.expectEqual(block.ToolStatus.err, r.status);
     try std.testing.expect(std.mem.indexOf(u8, r.output, "unknown tool") != null);
 }
@@ -53,8 +53,27 @@ test "dispatch: bad args json returns error text" {
     defer threaded.deinit();
     const io = threaded.io();
     const r = dispatch(gpa, io, "read_file", "{not json", "/tmp", null, .{}, null, null);
-    defer gpa.free(r.output);
+    defer r.deinit(gpa);
     try std.testing.expectEqual(block.ToolStatus.err, r.status);
+}
+
+test "dispatch: error formatting falls back to static text on OOM" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    const unknown = dispatch(std.testing.failing_allocator, io, "bogus", "{}", "/tmp", null, .{}, null, null);
+    defer unknown.deinit(std.testing.failing_allocator);
+    try std.testing.expectEqual(block.ToolStatus.err, unknown.status);
+    try std.testing.expect(!unknown.output_owned);
+    try std.testing.expectEqualStrings("error: unknown tool", unknown.output);
+
+    const bad_args = dispatch(std.testing.failing_allocator, io, "read_file", "{not json", "/tmp", null, .{}, null, null);
+    defer bad_args.deinit(std.testing.failing_allocator);
+    try std.testing.expectEqual(block.ToolStatus.err, bad_args.status);
+    try std.testing.expect(!bad_args.output_owned);
+    try std.testing.expect(std.mem.startsWith(u8, bad_args.output, "error:"));
 }
 
 test "sandbox subprocess environment routes XDG cache into writable temp" {
@@ -94,7 +113,7 @@ test "dispatch: file tools observe a turn already cancelled" {
         null,
         &cancel,
     );
-    defer gpa.free(r.output);
+    defer r.deinit(gpa);
     try std.testing.expectEqual(block.ToolStatus.interrupted, r.status);
 }
 
@@ -124,7 +143,7 @@ test "dispatch: bash policy denies atomically and null policy bypasses screening
         &policy,
         null,
     );
-    defer gpa.free(denied.output);
+    defer denied.deinit(gpa);
     try std.testing.expectEqual(block.ToolStatus.denied, denied.status);
     try std.testing.expect(std.mem.indexOf(u8, denied.output, "sub.blocked.test") != null);
     try std.testing.expect(std.mem.indexOf(u8, denied.output, "shell command was not run") != null);
@@ -148,7 +167,7 @@ test "dispatch: bash policy denies atomically and null policy bypasses screening
         null,
         null,
     );
-    defer gpa.free(bypassed.output);
+    defer bypassed.deinit(gpa);
     try std.testing.expectEqual(block.ToolStatus.ok, bypassed.status);
     try std.testing.expectEqualStrings("bypassed", bypassed.output);
 }
@@ -176,7 +195,7 @@ test "dispatch: tool subprocess cannot see provider credentials" {
         null,
         null,
     );
-    defer gpa.free(r.output);
+    defer r.deinit(gpa);
 
     try std.testing.expectEqual(block.ToolStatus.ok, r.status);
     try std.testing.expectEqualStrings("unset|visible", r.output);
@@ -200,7 +219,7 @@ test "dispatch: cancelled subprocess and walker tools are reported as interrupte
         null,
         &cancel,
     );
-    defer gpa.free(r.output);
+    defer r.deinit(gpa);
     try std.testing.expectEqual(block.ToolStatus.interrupted, r.status);
     try std.testing.expectEqualStrings("command interrupted by user", r.output);
 
@@ -216,7 +235,7 @@ test "dispatch: cancelled subprocess and walker tools are reported as interrupte
         null,
         &cancel,
     );
-    defer gpa.free(globbed.output);
+    defer globbed.deinit(gpa);
     try std.testing.expectEqual(block.ToolStatus.interrupted, globbed.status);
     try std.testing.expectEqualStrings("tool interrupted by user", globbed.output);
 }

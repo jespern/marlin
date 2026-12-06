@@ -838,7 +838,7 @@ fn answerQuestions(
         const text = muse.strField(question, "question") orelse "";
         const args = try std.json.Stringify.valueAlloc(arena, .{ .question = text, .options = labels.items }, .{});
         const out = loop.runAskUser(gpa, io, opts, args);
-        defer gpa.free(out.output);
+        defer out.deinit(gpa);
         if (out.status != .ok) {
             _ = try wire.request(arena, "userInput/cancel", .{
                 .commandId = try wire.commandId(arena),

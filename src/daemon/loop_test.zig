@@ -356,14 +356,14 @@ test "ask_user publishes its phase before the question and returns the full opti
     const long_option = "Run the private server under Wine on this Mac (headless server + plugin with Debug=3, connect a client, capture) — this is the only way to get a real byte-exact transcript locally";
     const args = "{\"question\":\"Which route?\",\"options\":[\"" ++ long_option ++ "\",\"Skip\"]}";
     const out = loop.runAskUser(gpa, io, opts, args);
-    defer gpa.free(out.output);
+    defer out.deinit(gpa);
     try std.testing.expectEqual(block.ToolStatus.ok, out.status);
     try std.testing.expectEqualStrings(long_option, out.output);
     try std.testing.expectEqualStrings("aqt", probe.events[0..probe.len]);
 
     const too_long = "{\"question\":\"?\",\"options\":[\"" ++ (repeat("x", 1025)) ++ "\",\"y\"]}";
     const rejected = loop.runAskUser(gpa, io, opts, too_long);
-    defer gpa.free(rejected.output);
+    defer rejected.deinit(gpa);
     try std.testing.expectEqual(block.ToolStatus.err, rejected.status);
     try std.testing.expectEqual(@as(usize, 3), probe.len);
 }
@@ -1283,7 +1283,7 @@ test "task_batch runs bounded children concurrently and preserves result order" 
     }, 9,
         \\{"tasks":[{"prompt":"first"},{"prompt":"second"},{"prompt":"third"}]}
     , BatchProbe.call);
-    defer gpa.free(result.output);
+    defer result.deinit(gpa);
 
     try std.testing.expectEqual(block.ToolStatus.ok, result.status);
     try std.testing.expect(probe.peak.load(.acquire) > 1);

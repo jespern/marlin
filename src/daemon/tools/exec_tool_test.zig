@@ -27,7 +27,7 @@ test "exec tool receives JSON on stdin" {
         2_000,
         null,
     );
-    defer gpa.free(result.output);
+    defer result.deinit(gpa);
     try std.testing.expectEqual(block.ToolStatus.ok, result.status);
     try std.testing.expectEqualStrings("seen:{\"value\":42}", result.output);
 }
@@ -37,7 +37,18 @@ test "exec tool makes nonzero exit model-visible" {
     var threaded: std.Io.Threaded = .init(gpa, .{});
     defer threaded.deinit();
     const result = run(gpa, threaded.io(), &.{ "sh", "-c", "printf nope; exit 7" }, "{}", "/tmp", null, 2_000, null);
-    defer gpa.free(result.output);
+    defer result.deinit(gpa);
     try std.testing.expectEqual(block.ToolStatus.err, result.status);
     try std.testing.expect(std.mem.indexOf(u8, result.output, "exit code: 7") != null);
+}
+
+test "exec tool returns static fallback on OOM" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const result = run(std.testing.failing_allocator, threaded.io(), &.{}, "{}", "/tmp", null, 2_000, null);
+    defer result.deinit(std.testing.failing_allocator);
+    try std.testing.expectEqual(block.ToolStatus.err, result.status);
+    try std.testing.expect(!result.output_owned);
+    try std.testing.expect(std.mem.startsWith(u8, result.output, "error:"));
 }
