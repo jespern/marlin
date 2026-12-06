@@ -40,6 +40,10 @@ test "host gate: loopback and configured hosts pass, rebinding shapes do not" {
     try std.testing.expect(hostAllowed(hosts, "localhost:8377"));
     try std.testing.expect(hostAllowed(hosts, "localhost"));
     try std.testing.expect(hostAllowed(hosts, "127.0.0.1:8377"));
+    try std.testing.expect(hostAllowed(hosts, "[::1]:8377"));
+    try std.testing.expect(hostAllowed(hosts, "[::1]"));
+    try std.testing.expect(!hostAllowed(hosts, "0.0.0.0:8377"));
+    try std.testing.expect(!hostAllowed(hosts, "[fe80::1]:8377"));
     try std.testing.expect(hostAllowed(hosts, "marlin.example.com"));
     try std.testing.expect(hostAllowed(hosts, "MARLIN.example.com:443"));
     try std.testing.expect(hostAllowed(hosts, "marlin.example.com."));
@@ -64,6 +68,8 @@ test "a configured host may carry the proxy's port; only the name is matched" {
 test "origin gate: absent or same-host origins pass, cross-site does not" {
     try std.testing.expect(originAllowed(hosts, null)); // same-origin / curl
     try std.testing.expect(originAllowed(hosts, "http://localhost:8377"));
+    try std.testing.expect(originAllowed(hosts, "http://[::1]:8377"));
+    try std.testing.expect(!originAllowed(hosts, "http://0.0.0.0:8377"));
     try std.testing.expect(originAllowed(hosts, "https://marlin.example.com"));
     try std.testing.expect(!originAllowed(hosts, "https://attacker.example"));
     try std.testing.expect(!originAllowed(hosts, "null"));
@@ -192,4 +198,61 @@ test "the web bridge refuses every shell message, attaching and listing too" {
     };
     for (refused) |msg| try std.testing.expect(!web.allowedOverWeb(msg));
     try std.testing.expect(web.allowedOverWeb(.{ .session_list = .{} }));
+}
+
+test "parseListenAddrs parses multiple IPs, deduplicates, and reports errors" {
+    const gpa = std.testing.allocator;
+    switch (try web.parseListenAddrs(gpa, &.{ "127.0.0.1", "172.16.1.42", "127.0.0.1" }, 8377)) {
+        .ok => |addrs| {
+            defer gpa.free(addrs);
+            try std.testing.expectEqual(@as(usize, 2), addrs.len);
+            try std.testing.expect(web.isLoopback(addrs[0]));
+            try std.testing.expect(!web.isLoopback(addrs[1]));
+            try std.testing.expect(!web.allLoopback(addrs));
+        },
+        else => return error.TestUnexpectedResult,
+    }
+    try std.testing.expectEqual(web.ParseListenResult.empty, try web.parseListenAddrs(gpa, &.{}, 8377));
+    switch (try web.parseListenAddrs(gpa, &.{ "127.0.0.1", "not-an-ip" }, 8377)) {
+        .invalid => |bad| try std.testing.expectEqualStrings("not-an-ip", bad),
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "formatStartupLine never advertises 0.0.0.0 or :: as a clickable URL" {
+    var buf: [256]u8 = undefined;
+
+    try std.testing.expect(web.isUnspecified(ip("0.0.0.0", 8377)));
+    try std.testing.expect(web.isUnspecified(ip("::", 8377)));
+    try std.testing.expect(!web.isUnspecified(ip("127.0.0.1", 8377)));
+    try std.testing.expect(!web.isUnspecified(ip("::1", 8377)));
+
+    try std.testing.expectEqualStrings(
+        "marlin web ui on http://127.0.0.1:8377/",
+        web.formatStartupLine(&buf, &.{ip("127.0.0.1", 8377)}, &.{}),
+    );
+    try std.testing.expectEqualStrings(
+        "marlin web ui on http://[::1]:8377/",
+        web.formatStartupLine(&buf, &.{ip("::1", 8377)}, &.{}),
+    );
+    try std.testing.expectEqualStrings(
+        "marlin web ui on http://127.0.0.1:8377/ (listening on 0.0.0.0:8377)",
+        web.formatStartupLine(&buf, &.{ip("0.0.0.0", 8377)}, &.{}),
+    );
+    try std.testing.expectEqualStrings(
+        "marlin web ui on http://[::1]:8377/ (listening on [::]:8377)",
+        web.formatStartupLine(&buf, &.{ip("::", 8377)}, &.{}),
+    );
+    try std.testing.expectEqualStrings(
+        "marlin web ui on http://127.0.0.1:8377/ (listening on 127.0.0.1:8377, 172.16.1.42:8377)",
+        web.formatStartupLine(&buf, &.{ ip("127.0.0.1", 8377), ip("172.16.1.42", 8377) }, &.{}),
+    );
+    try std.testing.expectEqualStrings(
+        "marlin web ui on https://marlin.example.com/ (listening on 172.16.1.42:8377)",
+        web.formatStartupLine(&buf, &.{ip("172.16.1.42", 8377)}, &.{"marlin.example.com"}),
+    );
+    try std.testing.expectEqualStrings(
+        "marlin web ui on 172.16.1.42:8377",
+        web.formatStartupLine(&buf, &.{ip("172.16.1.42", 8377)}, &.{}),
+    );
 }

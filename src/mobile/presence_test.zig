@@ -47,7 +47,8 @@ test "web companion is opt-in by default; LAN exposure stays opt-in too" {
     const cfg: config.Config = .{};
     try std.testing.expect(!cfg.web_enabled);
     try std.testing.expect(cfg.web_push);
-    try std.testing.expectEqualStrings("127.0.0.1", cfg.web_listen);
+    try std.testing.expectEqual(@as(usize, 1), cfg.web_listen.len);
+    try std.testing.expectEqualStrings("127.0.0.1", cfg.web_listen[0]);
     try std.testing.expectEqual(@as(usize, 0), cfg.web_hosts.len);
     try std.testing.expect(cfg.web_proxy == null);
 }

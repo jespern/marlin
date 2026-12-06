@@ -79,7 +79,7 @@ pub const Document = struct {
     voice_mode: ?[]const u8 = null,
     voice_model: ?[]const u8 = null,
     voice_stt_bin: ?[]const u8 = null,
-    web_listen: ?[]const u8 = null,
+    web_listen: ?[]const []const u8 = null,
     web_hosts: ?[]const []const u8 = null,
     web_proxy: ?[]const u8 = null,
     web_push: ?bool = null,
@@ -256,7 +256,11 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8) !Document {
                     if (port == 0) return error.InvalidValue;
                     doc.web_port = port;
                 }
-                if (std.mem.eql(u8, key, "listen")) doc.web_listen = try string(arena, value);
+                if (std.mem.eql(u8, key, "listen")) {
+                    const addrs = try stringOrArray(arena, value);
+                    if (addrs.len == 0) return error.InvalidValue;
+                    doc.web_listen = addrs;
+                }
                 if (std.mem.eql(u8, key, "hosts")) doc.web_hosts = try stringArray(arena, value);
                 if (std.mem.eql(u8, key, "proxy")) doc.web_proxy = try string(arena, value);
                 if (std.mem.eql(u8, key, "push")) doc.web_push = try boolean(value);
@@ -521,6 +525,10 @@ pub fn parseDurationMs(raw: []const u8) !u64 {
 }
 
 fn command(arena: std.mem.Allocator, value: []const u8) ![]const []const u8 {
+    return stringOrArray(arena, value);
+}
+
+fn stringOrArray(arena: std.mem.Allocator, value: []const u8) ![]const []const u8 {
     if (value.len > 0 and value[0] == '[') return stringArray(arena, value);
     const one = try arena.alloc([]const u8, 1);
     one[0] = try string(arena, value);

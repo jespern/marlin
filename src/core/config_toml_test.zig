@@ -98,7 +98,8 @@ test "web exposure and ui tab_bar flags parse" {
         \\default = "local/qwen"
     );
     try std.testing.expect(doc.web_enabled.?);
-    try std.testing.expectEqualStrings("0.0.0.0", doc.web_listen.?);
+    try std.testing.expectEqual(@as(usize, 1), doc.web_listen.?.len);
+    try std.testing.expectEqualStrings("0.0.0.0", doc.web_listen.?[0]);
     try std.testing.expectEqual(@as(usize, 2), doc.web_hosts.?.len);
     try std.testing.expectEqualStrings("victory.local", doc.web_hosts.?[1]);
     try std.testing.expectEqualStrings("192.168.1.1", doc.web_proxy.?);
@@ -111,6 +112,22 @@ test "web exposure and ui tab_bar flags parse" {
     try std.testing.expectEqualStrings("strings", doc.ui_screensaver_effect.?);
     try std.testing.expectEqualStrings("ctrl+b", doc.ui_shell_prefix.?);
     try std.testing.expectEqualStrings("local/qwen", doc.model_default.?);
+}
+
+test "web listen accepts an IP array and rejects an empty list" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const doc = try parse(arena_state.allocator(),
+        \\[web]
+        \\listen = ["127.0.0.1", "172.16.1.42"]
+    );
+    try std.testing.expectEqual(@as(usize, 2), doc.web_listen.?.len);
+    try std.testing.expectEqualStrings("127.0.0.1", doc.web_listen.?[0]);
+    try std.testing.expectEqualStrings("172.16.1.42", doc.web_listen.?[1]);
+    try std.testing.expectError(error.InvalidValue, parse(arena_state.allocator(),
+        \\[web]
+        \\listen = []
+    ));
 }
 
 test "council tables parse name and roster" {

@@ -112,9 +112,11 @@ pub const Config = struct {
     web_enabled: bool = false,
     web_port: u16 = 8377,
 
-    /// Address the bridge listens on. Loopback by default; set a LAN address
-    /// (or "0.0.0.0") so a reverse proxy can reach it (docs/MOBILE.md).
-    web_listen: []const u8 = "127.0.0.1",
+    /// Addresses the bridge listens on. Loopback by default; list loopback
+    /// alongside a specific LAN address (e.g. `["127.0.0.1", "172.16.1.42"]`)
+    /// or use `"0.0.0.0"` with `proxy` so a reverse proxy can reach it
+    /// (docs/MOBILE.md).
+    web_listen: []const []const u8 = &.{"127.0.0.1"},
     /// Public names the bridge answers to besides loopback, e.g.
     /// ["marlin.example.com"]. A request under one of these names must carry
     /// a paired device cookie; the first is the address /web advertises.

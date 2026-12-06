@@ -163,10 +163,18 @@ pub fn serve(
             };
         }
     }
-    var addr = Io.net.IpAddress.parse(cfg.web_listen, port) catch {
-        std.log.err("[web] listen = \"{s}\" is not an IP address", .{cfg.web_listen});
-        return 2;
+    const listen_addrs = switch (try parseListenAddrs(gpa, cfg.web_listen, port)) {
+        .ok => |addrs| addrs,
+        .empty => {
+            std.log.err("[web] listen must name at least one IP address", .{});
+            return 2;
+        },
+        .invalid => |bad| {
+            std.log.err("[web] listen = \"{s}\" is not an IP address", .{bad});
+            return 2;
+        },
     };
+    defer gpa.free(listen_addrs);
     const proxy: ?Io.net.IpAddress = if (cfg.web_proxy) |text| Io.net.IpAddress.parse(text, 0) catch {
         std.log.err("[web] proxy = \"{s}\" is not an IP address", .{text});
         return 2;
@@ -190,11 +198,17 @@ pub fn serve(
         if (watch) |t| t.detach();
     }
 
-    var server = addr.listen(io, .{ .reuse_address = true }) catch |e| {
-        std.log.err("cannot listen on {f}: {t}", .{ addr, e });
-        return 1;
-    };
-    defer server.deinit(io);
+    const servers = try gpa.alloc(Io.net.Server, listen_addrs.len);
+    defer gpa.free(servers);
+    var bound: usize = 0;
+    defer for (servers[0..bound]) |*s| s.deinit(io);
+    for (listen_addrs) |addr| {
+        servers[bound] = addr.listen(io, .{ .reuse_address = true }) catch |e| {
+            std.log.err("cannot listen on {f}: {t}", .{ addr, e });
+            return 1;
+        };
+        bound += 1;
+    }
 
     const pairing_root = pairing.stateRoot(gpa, environ) catch null;
     defer if (pairing_root) |root| gpa.free(root);
@@ -204,10 +218,11 @@ pub fn serve(
         .push_enabled = cfg.web_push and environ.get("MARLIN_REMOTE") == null,
         .pairing_root = pairing_root,
     };
-    std.log.info("marlin web ui on http://{f}/", .{addr});
+    var startup_buf: [512]u8 = undefined;
+    std.log.info("{s}", .{formatStartupLine(&startup_buf, listen_addrs, cfg.web_hosts)});
     if (cfg.web_hosts.len > 0) {
         std.log.info("phone: https://{s}/ (paired devices only)", .{cfg.web_hosts[0]});
-    } else if (!isLoopback(addr)) {
+    } else if (!allLoopback(listen_addrs)) {
         std.log.warn("listening beyond loopback with no [web] hosts: remote requests are refused", .{});
     }
 
@@ -216,39 +231,56 @@ pub fn serve(
         for (wake_fds) |fd| _ = std.c.fcntl(fd, std.c.F.SETFD, @as(c_int, std.c.FD_CLOEXEC));
         accept_wake.store(wake_fds[1], .release);
     }
-    while (!draining.load(.acquire)) {
-        if (wake_fds[0] >= 0) {
-            var ready = [_]std.c.pollfd{
-                .{ .fd = server.socket.handle, .events = std.c.POLL.IN, .revents = 0 },
-                .{ .fd = wake_fds[0], .events = std.c.POLL.IN, .revents = 0 },
+    defer {
+        accept_wake.store(-1, .release);
+        if (wake_fds[0] >= 0) _ = std.c.close(wake_fds[0]);
+        if (wake_fds[1] >= 0) _ = std.c.close(wake_fds[1]);
+    }
+    const has_wake = wake_fds[0] >= 0;
+    const pollfds = try gpa.alloc(std.c.pollfd, bound + @intFromBool(has_wake));
+    defer gpa.free(pollfds);
+    for (servers[0..bound], 0..) |s, idx| {
+        pollfds[idx] = .{ .fd = s.socket.handle, .events = std.c.POLL.IN, .revents = 0 };
+    }
+    if (has_wake) {
+        pollfds[bound] = .{ .fd = wake_fds[0], .events = std.c.POLL.IN, .revents = 0 };
+    }
+    accept_loop: while (!draining.load(.acquire)) {
+        for (pollfds) |*p| p.revents = 0;
+        if (std.c.poll(pollfds.ptr, @intCast(pollfds.len), -1) < 0) continue; // EINTR
+        if (has_wake and pollfds[bound].revents != 0) break;
+        for (servers[0..bound], 0..) |*server, idx| {
+            const revents = pollfds[idx].revents;
+            if (revents == 0) continue;
+            if ((revents & std.c.POLL.IN) == 0) break :accept_loop;
+            var stream = server.accept(io) catch {
+                if (draining.load(.acquire)) break :accept_loop;
+                continue;
             };
-            if (std.c.poll(&ready, ready.len, -1) < 0) continue; // EINTR
-            if (ready[1].revents != 0) break;
-            if (ready[0].revents == 0) continue;
+            const peer = stream.socket.address;
+            if (!peerAllowed(proxy, peer)) {
+                std.log.warn("refused {f}: not the [web] proxy", .{peer});
+                stream.close(io);
+                continue;
+            }
+            const ctx = gpa.create(ConnCtx) catch {
+                stream.close(io);
+                continue;
+            };
+            ctx.* = .{ .gpa = gpa, .io = io, .environ = environ, .self_exe = self_exe, .stream = stream, .peer = peer, .settings = &settings };
+            const thread = std.Thread.spawn(.{}, connMain, .{ctx}) catch {
+                stream.close(io);
+                gpa.destroy(ctx);
+                continue;
+            };
+            thread.detach();
         }
-        var stream = server.accept(io) catch break;
-        const peer = stream.socket.address;
-        if (!peerAllowed(proxy, peer)) {
-            std.log.warn("refused {f}: not the [web] proxy", .{peer});
-            stream.close(io);
-            continue;
-        }
-        const ctx = gpa.create(ConnCtx) catch {
-            stream.close(io);
-            continue;
-        };
-        ctx.* = .{ .gpa = gpa, .io = io, .environ = environ, .self_exe = self_exe, .stream = stream, .peer = peer, .settings = &settings };
-        const thread = std.Thread.spawn(.{}, connMain, .{ctx}) catch {
-            stream.close(io);
-            gpa.destroy(ctx);
-            continue;
-        };
-        thread.detach();
     }
     if (draining.load(.acquire)) {
         // Refuse new connections now; the successor's companion takes the
         // port once this process is gone.
-        server.deinit(io);
+        for (servers[0..bound]) |*s| s.deinit(io);
+        bound = 0;
         if (open_connections.load(.acquire) > 0)
             connections_done.waitTimeout(io, .{ .duration = .{ .raw = .fromMilliseconds(drain_grace_ms), .clock = .awake } }) catch {};
         std.process.exit(0);
@@ -1110,11 +1142,16 @@ fn headerValue(req: *const std.http.Server.Request, name: []const u8) ?[]const u
 
 /// The name part of a Host header: port and trailing dot stripped.
 fn hostName(raw: []const u8) []const u8 {
+    if (raw.len > 0 and raw[0] == '[') {
+        if (std.mem.indexOfScalar(u8, raw, ']')) |close| return raw[0 .. close + 1];
+    }
     return std.mem.trimEnd(u8, raw[0 .. std.mem.lastIndexOfScalar(u8, raw, ':') orelse raw.len], ".");
 }
 
 fn isLoopbackName(host: []const u8) bool {
-    return std.ascii.eqlIgnoreCase(host, "localhost") or std.mem.eql(u8, host, "127.0.0.1");
+    return std.ascii.eqlIgnoreCase(host, "localhost") or
+        std.mem.eql(u8, host, "127.0.0.1") or
+        std.mem.eql(u8, host, "[::1]");
 }
 
 /// A Host header is ours when it names loopback or one of `[web] hosts`
@@ -1177,7 +1214,16 @@ fn ip4Bytes(addr: Io.net.IpAddress) ?[4]u8 {
     };
 }
 
+const ip4_unspecified = [4]u8{ 0, 0, 0, 0 };
+const ip6_unspecified = [16]u8{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 const ip6_loopback = [16]u8{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
+
+pub fn isUnspecified(addr: Io.net.IpAddress) bool {
+    return switch (addr) {
+        .ip4 => |a| std.mem.eql(u8, &a.bytes, &ip4_unspecified),
+        .ip6 => |a| std.mem.eql(u8, &a.bytes, &ip6_unspecified),
+    };
+}
 
 pub fn isLoopback(addr: Io.net.IpAddress) bool {
     if (ip4Bytes(addr)) |bytes| return bytes[0] == 127;
@@ -1185,6 +1231,87 @@ pub fn isLoopback(addr: Io.net.IpAddress) bool {
         .ip6 => |a| std.mem.eql(u8, &a.bytes, &ip6_loopback),
         .ip4 => unreachable,
     };
+}
+
+pub fn allLoopback(addrs: []const Io.net.IpAddress) bool {
+    for (addrs) |addr| if (!isLoopback(addr)) return false;
+    return true;
+}
+
+pub const ParseListenResult = union(enum) {
+    ok: []Io.net.IpAddress,
+    empty,
+    invalid: []const u8,
+};
+
+/// Parse and deduplicate `[web] listen` IP entries at `port`.
+pub fn parseListenAddrs(gpa: std.mem.Allocator, raw: []const []const u8, port: u16) !ParseListenResult {
+    if (raw.len == 0) return .empty;
+    var out: std.ArrayList(Io.net.IpAddress) = .empty;
+    errdefer out.deinit(gpa);
+    for (raw) |entry| {
+        const addr = Io.net.IpAddress.parse(entry, port) catch {
+            out.deinit(gpa);
+            return .{ .invalid = entry };
+        };
+        var duplicate = false;
+        for (out.items) |existing| {
+            if (sameHost(existing, addr)) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (!duplicate) try out.append(gpa, addr);
+    }
+    return .{ .ok = try out.toOwnedSlice(gpa) };
+}
+
+fn localBrowserAddr(addrs: []const Io.net.IpAddress) ?Io.net.IpAddress {
+    for (addrs) |addr| {
+        if (isLoopback(addr)) return addr;
+    }
+    for (addrs) |addr| {
+        if (isUnspecified(addr)) {
+            return switch (addr) {
+                .ip4 => Io.net.IpAddress.parse("127.0.0.1", addr.getPort()) catch unreachable,
+                .ip6 => Io.net.IpAddress.parse("::1", addr.getPort()) catch unreachable,
+            };
+        }
+    }
+    return null;
+}
+
+fn writeAddrList(w: *Io.Writer, addrs: []const Io.net.IpAddress) !void {
+    for (addrs, 0..) |addr, idx| {
+        if (idx > 0) try w.writeAll(", ");
+        try w.print("{f}", .{addr});
+    }
+}
+
+/// Format the startup log line ("marlin web ui on ..."). Wildcards (`0.0.0.0`
+/// and `::`) are never emitted as clickable browser URLs: when bound to a
+/// wildcard or multiple addresses, the clickable URL is loopback (or the first
+/// configured public host if loopback isn't bound) and the actual bound
+/// sockets follow in parentheses.
+pub fn formatStartupLine(buf: []u8, addrs: []const Io.net.IpAddress, hosts: []const []const u8) []const u8 {
+    var w: Io.Writer = .fixed(buf);
+    if (localBrowserAddr(addrs)) |local| {
+        w.print("marlin web ui on http://{f}/", .{local}) catch return w.buffered();
+        const exact_single = addrs.len == 1 and sameHost(addrs[0], local);
+        if (!exact_single) {
+            w.writeAll(" (listening on ") catch return w.buffered();
+            writeAddrList(&w, addrs) catch return w.buffered();
+            w.writeAll(")") catch return w.buffered();
+        }
+    } else if (hosts.len > 0) {
+        w.print("marlin web ui on https://{s}/ (listening on ", .{hosts[0]}) catch return w.buffered();
+        writeAddrList(&w, addrs) catch return w.buffered();
+        w.writeAll(")") catch return w.buffered();
+    } else {
+        w.writeAll("marlin web ui on ") catch return w.buffered();
+        writeAddrList(&w, addrs) catch return w.buffered();
+    }
+    return w.buffered();
 }
 
 /// Same host, any port.

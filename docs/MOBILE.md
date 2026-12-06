@@ -9,15 +9,18 @@ an HTTPS reverse proxy in front of it, give it a name, and pair the phone once.
 ```toml
 [web]
 enabled = true               # default false; or run /web enable
-listen = "0.0.0.0"           # default 127.0.0.1; see below
+listen = ["127.0.0.1", "192.168.1.20"]   # default "127.0.0.1"; see below
 hosts = ["marlin.example.com"]
 proxy = "192.168.1.1"        # the reverse proxy; nothing else on the LAN may connect
 push = true                  # default
 ```
 
-- `listen` is the address the bridge binds. Loopback by default. Use
-  `"0.0.0.0"` with `proxy` so the proxy can reach it while loopback keeps
-  working; a single LAN address would stop loopback.
+- `listen` is the address (or list of addresses) the bridge binds. Loopback
+  (`"127.0.0.1"`) by default. Pass a list like `["127.0.0.1", "<LAN IP>"]`
+  so the reverse proxy can reach the LAN address without exposing the port on
+  other interfaces while loopback keeps working. If the machine's LAN IP
+  moves via DHCP, you can use `"0.0.0.0"` with `proxy` instead so non-proxy
+  peers are still refused on accept.
 - `hosts` are the names the bridge answers to besides loopback. The first is
   the address the Web tab and the phone app advertise; add the proxy's port
   when it is not 443 (`"marlin.example.com:8443"`). Only the name is matched.
@@ -87,7 +90,7 @@ addresses are reachable either way. The Mac itself runs no Tailscale.
 
    ```toml
    [web]
-   listen = "0.0.0.0"
+   listen = ["127.0.0.1", "<Mac LAN IP>"] # or "0.0.0.0" if the LAN IP moves
    hosts = ["marlin.example.com"]
    proxy = "<OPNsense LAN IP>"
    ```
