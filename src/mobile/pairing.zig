@@ -6,9 +6,10 @@
 //! protocol); the web bridge redeems them and verifies cookies. Both are
 //! processes on the daemon's host and share one private file:
 //! `$XDG_STATE_HOME/marlin/web/pairing.json` (default ~/.local/state). Only
-//! a SHA-256 of each device token is stored. Writes are atomic renames, so a
-//! reader never sees a torn file; a code issued in the same instant as a
-//! redemption can lose one of the two updates, which costs a retry.
+//! a SHA-256 of each device token is stored. Writes are atomic renames and
+//! read-modify-write transitions hold an exclusive lock file (`pairing.lock`),
+//! so concurrent issue/redeem/revoke calls across processes never clobber one
+//! another.
 
 const std = @import("std");
 const Io = std.Io;
@@ -27,6 +28,7 @@ pub const cookie_name = "marlin_device";
 pub const cookie_max_age_s: u64 = 400 * 24 * 60 * 60;
 pub const token_len = 64;
 const file_name = "pairing.json";
+const lock_name = "pairing.lock";
 
 pub const Code = struct { digits: []const u8, expires_ms: i64, failures: u8 = 0 };
 pub const Device = struct { id: u32, name: []const u8, token_sha256: []const u8, paired_ms: i64 };
@@ -60,6 +62,8 @@ pub fn save(gpa: std.mem.Allocator, io: Io, root: []const u8, state: State) !voi
 
 /// Replace any outstanding code with a fresh one and return it.
 pub fn issue(gpa: std.mem.Allocator, io: Io, root: []const u8, now_ms: i64) ![code_digits]u8 {
+    const lock = try webpush.lockStateFile(io, root, lock_name);
+    defer lock.close(io);
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     var state = try load(arena_state.allocator(), io, root);
@@ -103,8 +107,10 @@ pub fn redeemState(arena: std.mem.Allocator, state: *State, attempt: []const u8,
 pub const Redeemed = struct { token: [token_len]u8, id: u32 };
 
 /// Redeem `attempt` for a new device token, or null for a wrong, expired,
-/// or burned code. The caller serializes redemptions within its process.
+/// or burned code. Serialized across processes via `pairing.lock`.
 pub fn redeem(gpa: std.mem.Allocator, io: Io, root: []const u8, attempt: []const u8, name: []const u8, now_ms: i64) !?Redeemed {
+    const lock = try webpush.lockStateFile(io, root, lock_name);
+    defer lock.close(io);
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -141,6 +147,8 @@ pub fn stateHasToken(state: State, token: *const [token_len]u8) bool {
 
 /// Forget one device. False when no device has that id.
 pub fn revoke(gpa: std.mem.Allocator, io: Io, root: []const u8, id: u32) !bool {
+    const lock = try webpush.lockStateFile(io, root, lock_name);
+    defer lock.close(io);
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();

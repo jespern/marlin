@@ -91,7 +91,40 @@ pub fn workspaceWriteAllowed(
         .{ .ignore_unknown_fields = true },
     ) catch return false;
     defer parsed.deinit();
+    if (isProtectedRealPath(gpa, io, cwd, parsed.value.path)) return false;
     return realPathInWorkspace(gpa, io, cwd, parsed.value.path);
+}
+
+/// Symlink-safe protected-path check for one requested path: inspects both
+/// the lexical path and the real target resolved through its deepest existing
+/// ancestor. Fails closed (returns true) when resolution fails, so an
+/// unprovable path never bypasses credential protection.
+pub fn isProtectedRealPath(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    cwd: []const u8,
+    requested: []const u8,
+) bool {
+    if (isProtectedPath(requested)) return true;
+    var assessed = assessPath(gpa, cwd, requested) catch return true;
+    defer assessed.deinit(gpa);
+    if (assessed.protected) return true;
+
+    var candidate: []const u8 = assessed.resolved;
+    var hops: usize = 0;
+    while (hops < 64) : (hops += 1) {
+        if (std.Io.Dir.realPathFileAbsoluteAlloc(io, candidate, gpa)) |real| {
+            defer gpa.free(real);
+            const suffix = assessed.resolved[candidate.len..];
+            if (suffix.len == 0) return isProtectedPath(real);
+            const full = std.fs.path.join(gpa, &.{ real, std.mem.trimStart(u8, suffix, std.fs.path.sep_str) }) catch return true;
+            defer gpa.free(full);
+            return isProtectedPath(full);
+        } else |_| {
+            candidate = std.fs.path.dirname(candidate) orelse return true;
+        }
+    }
+    return true;
 }
 
 /// Symlink-safe workspace containment for one requested path: lexical
@@ -174,7 +207,7 @@ pub fn ccAutoAllow(
         const path = parsed.value.file_path orelse
             parsed.value.notebook_path orelse
             parsed.value.path orelse return false;
-        if (isProtectedPath(path)) return false;
+        if (isProtectedRealPath(gpa, io, cwd, path)) return false;
         return realPathInWorkspace(gpa, io, cwd, path);
     }
 

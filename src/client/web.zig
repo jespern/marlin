@@ -353,13 +353,19 @@ fn handleRequest(ctx: *ConnCtx, req: *std.http.Server.Request) !void {
     var head: Head = .{ .method = req.head.method, .version = req.head.version };
     head.target_len = @min(req.head.target.len, head.target_buf.len);
     @memcpy(head.target_buf[0..head.target_len], req.head.target[0..head.target_len]);
-    head.client_len = clientAddress(&head.client_buf, ctx.settings.proxy, ctx.peer, headerValue(req, "x-forwarded-for")).len;
+    const trusted_proxy = isLoopback(ctx.peer) or (ctx.settings.proxy != null and sameHost(ctx.settings.proxy.?, ctx.peer));
+    const forwarded_for = headerValue(req, "x-forwarded-for");
+    const forwarded_host = headerValue(req, "x-forwarded-host");
+    const forwarded_proto = headerValue(req, "x-forwarded-proto");
+    const forwarded = headerValue(req, "forwarded");
+    head.client_len = clientAddress(&head.client_buf, ctx.settings.proxy, ctx.peer, forwarded_for).len;
     if (headerValue(req, "user-agent")) |ua| {
         const n = @min(ua.len, head.user_agent_buf.len);
         @memcpy(head.user_agent_buf[0..n], ua[0..n]);
         head.user_agent = head.user_agent_buf[0..n];
     }
-    head.https = if (headerValue(req, "x-forwarded-proto")) |proto_name| std.ascii.eqlIgnoreCase(proto_name, "https") else false;
+    head.https = if (trusted_proxy) (if (forwarded_proto) |proto_name| std.ascii.eqlIgnoreCase(proto_name, "https") else false) else false;
+    const proxy_headers = hasProxyHeaders(forwarded_for, forwarded_host, forwarded_proto, forwarded);
     const target = head.target();
     const path = target[0 .. std.mem.indexOfScalar(u8, target, '?') orelse target.len];
     var access = Access{};
@@ -387,9 +393,11 @@ fn handleRequest(ctx: *ConnCtx, req: *std.http.Server.Request) !void {
         return;
     }
 
-    // Loopback asking for itself is trusted, as it always was. Anything
-    // addressed to a public name is a remote device and must be paired.
-    const local = isLocal(ctx.peer, host);
+    // Loopback asking directly for itself is trusted, as it always was.
+    // Anything addressed to a public name — or carrying reverse-proxy
+    // forwarding headers from a misconfigured local proxy — is remote and
+    // must be paired.
+    const local = isLocal(ctx.peer, host, proxy_headers);
     var token_buf: [pairing.token_len]u8 = undefined;
     const device: ?[]const u8 = if (local) null else knownDevice(ctx, &token_buf, headerValue(req, "cookie"));
     const paired = local or device != null;
@@ -1002,7 +1010,11 @@ fn serveShell(ctx: *ConnCtx, req: *std.http.Server.Request, target: []const u8, 
     var ws = try req.respondWebSocket(.{ .key = key });
     try ws.output.flush();
     access.* = .{ .status = .switching_protocols, .bytes = 0 };
-    try web_shell.serve(ctx.gpa, ctx.io, ctx.environ, ctx.self_exe, ctx.stream, &ws, params);
+    const device_guard: ?web_shell.DeviceGuard = if (ctx.settings.pairing_root) |root|
+        .{ .root = root, .token = device.? }
+    else
+        null;
+    try web_shell.serve(ctx.gpa, ctx.io, ctx.environ, ctx.self_exe, ctx.stream, &ws, params, device_guard);
 }
 
 fn serveHistory(ctx: *ConnCtx, req: *std.http.Server.Request, target: []const u8, access: *Access) !void {
@@ -1104,10 +1116,25 @@ pub fn originAllowed(hosts: []const []const u8, origin_header: ?[]const u8) bool
     return hostAllowed(hosts, rest);
 }
 
-/// The local machine: a loopback peer asking for a loopback name. Both
-/// halves matter — a LAN peer can claim `Host: localhost`, and a proxy on
-/// this machine connects from loopback on behalf of a remote phone.
-pub fn isLocal(peer: Io.net.IpAddress, host_header: ?[]const u8) bool {
+/// True when a request carries standard reverse-proxy forwarding headers.
+/// Used to prevent a local proxy that rewrote `Host: localhost` from being
+/// mistaken for a direct loopback browser.
+pub fn hasProxyHeaders(
+    forwarded_for: ?[]const u8,
+    forwarded_host: ?[]const u8,
+    forwarded_proto: ?[]const u8,
+    forwarded: ?[]const u8,
+) bool {
+    return forwarded_for != null or forwarded_host != null or forwarded_proto != null or forwarded != null;
+}
+
+/// The local machine: a direct loopback peer asking for a loopback name, with
+/// no reverse-proxy forwarding headers. All three halves matter — a LAN peer
+/// can claim `Host: localhost`, a local proxy forwards for a remote phone
+/// under a public Host, and a misconfigured local proxy can even rewrite
+/// `Host: localhost` while attaching X-Forwarded-*.
+pub fn isLocal(peer: Io.net.IpAddress, host_header: ?[]const u8, proxy_headers: bool) bool {
+    if (proxy_headers) return false;
     return isLoopback(peer) and isLoopbackName(hostName(host_header orelse return false));
 }
 

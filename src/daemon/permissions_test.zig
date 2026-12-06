@@ -187,6 +187,31 @@ test "cc bridge policy: workspace edits allowed on a real tree" {
     const args = try std.fmt.allocPrint(gpa, "{{\"file_path\":\"{s}/src/new.zig\"}}", .{ws});
     defer gpa.free(args);
     try std.testing.expect(ccAutoAllow(gpa, io, ws, "Write", args));
+
+    // Symlink inside the workspace targeting a protected file (.env) must not
+    // bypass protected-path checks in either ccAutoAllow or workspaceWriteAllowed.
+    const env_file = try std.fs.path.join(gpa, &.{ ws, ".env" });
+    defer gpa.free(env_file);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = env_file, .data = "SECRET=1\n" });
+    const link_path = try std.fs.path.join(gpa, &.{ ws, "notes.txt" });
+    defer gpa.free(link_path);
+    try std.Io.Dir.cwd().symLink(io, env_file, link_path, .{});
+
+    const cc_symlink_args = try std.fmt.allocPrint(gpa, "{{\"file_path\":\"{s}\"}}", .{link_path});
+    defer gpa.free(cc_symlink_args);
+    try std.testing.expect(!ccAutoAllow(gpa, io, ws, "Edit", cc_symlink_args));
+    try std.testing.expect(!ccAutoAllow(gpa, io, ws, "Write", cc_symlink_args));
+
+    const native_symlink_args = try std.fmt.allocPrint(gpa, "{{\"path\":\"{s}\"}}", .{link_path});
+    defer gpa.free(native_symlink_args);
+    try std.testing.expect(!workspaceWriteAllowed(gpa, io, ws, native_symlink_args));
+
+    // And project_permissions.allowsEdit must refuse the same symlink target.
+    const project_permissions = @import("project_permissions.zig");
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const real_ws = try std.Io.Dir.realPathFileAbsoluteAlloc(io, ws, arena_state.allocator());
+    try std.testing.expect(!project_permissions.allowsEdit(arena_state.allocator(), io, &.{real_ws}, ws, native_symlink_args));
 }
 
 test "cc bridge never guesses whether a Bash approval can escape the vendor sandbox" {

@@ -120,3 +120,42 @@ test "device names come from the user agent" {
     try std.testing.expectEqualStrings("browser", pairing.deviceName(null));
     try std.testing.expectEqualStrings("browser", pairing.deviceName("curl/8.7.1"));
 }
+
+test "concurrent issue and revoke serialize through the lock file without losing revocations" {
+    const gpa = std.testing.allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var tmp = try temp_dir.Dir.initFromProcess(gpa, io, "pairing-lock");
+    defer tmp.deinit();
+    const root = try std.fs.path.join(gpa, &.{ tmp.path, "web" });
+    defer gpa.free(root);
+
+    // Pair 8 devices first.
+    var ids: [8]u32 = undefined;
+    var tokens: [8][pairing.token_len]u8 = undefined;
+    for (0..8) |i| {
+        const code = try pairing.issue(gpa, io, root, 1000 + @as(i64, @intCast(i)));
+        const redeemed = (try pairing.redeem(gpa, io, root, &code, "iPhone", 2000 + @as(i64, @intCast(i)))).?;
+        ids[i] = redeemed.id;
+        tokens[i] = redeemed.token;
+    }
+
+    // Concurrently revoke half the devices on one thread while issuing fresh
+    // codes on another. None of the revoked devices may survive.
+    const Worker = struct {
+        fn issueMany(alloc: std.mem.Allocator, wio: Io, dir: []const u8) void {
+            for (0..20) |i| {
+                _ = pairing.issue(alloc, wio, dir, 5000 + @as(i64, @intCast(i))) catch unreachable;
+            }
+        }
+    };
+    const t = try std.Thread.spawn(.{}, Worker.issueMany, .{ gpa, io, root });
+    for (0..4) |i| {
+        try std.testing.expect(try pairing.revoke(gpa, io, root, ids[i]));
+    }
+    t.join();
+
+    for (0..4) |i| try std.testing.expect(!try pairing.verify(gpa, io, root, &tokens[i]));
+    for (4..8) |i| try std.testing.expect(try pairing.verify(gpa, io, root, &tokens[i]));
+}

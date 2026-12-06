@@ -71,14 +71,22 @@ test "origin gate: absent or same-host origins pass, cross-site does not" {
     try std.testing.expect(!originAllowed(&.{}, "https://marlin.example.com"));
 }
 
-test "only loopback asking for a loopback name skips pairing" {
-    try std.testing.expect(web.isLocal(ip("127.0.0.1", 50000), "127.0.0.1:8377"));
-    try std.testing.expect(web.isLocal(ip("::1", 50000), "localhost:8377"));
+test "only direct loopback asking for a loopback name skips pairing" {
+    try std.testing.expect(web.isLocal(ip("127.0.0.1", 50000), "127.0.0.1:8377", false));
+    try std.testing.expect(web.isLocal(ip("::1", 50000), "localhost:8377", false));
     // A LAN peer claiming a loopback Host is still remote.
-    try std.testing.expect(!web.isLocal(ip("192.168.1.30", 50000), "localhost"));
+    try std.testing.expect(!web.isLocal(ip("192.168.1.30", 50000), "localhost", false));
     // A proxy on this machine forwarding a phone's request is remote too.
-    try std.testing.expect(!web.isLocal(ip("127.0.0.1", 50000), "marlin.example.com"));
-    try std.testing.expect(!web.isLocal(ip("127.0.0.1", 50000), null));
+    try std.testing.expect(!web.isLocal(ip("127.0.0.1", 50000), "marlin.example.com", false));
+    try std.testing.expect(!web.isLocal(ip("127.0.0.1", 50000), null, false));
+    // A misconfigured local reverse proxy that rewrites Host to localhost
+    // still carries forwarding headers and must NOT bypass pairing.
+    try std.testing.expect(!web.isLocal(ip("127.0.0.1", 50000), "localhost:8377", true));
+    try std.testing.expect(web.hasProxyHeaders("1.2.3.4", null, null, null));
+    try std.testing.expect(web.hasProxyHeaders(null, "marlin.example.com", null, null));
+    try std.testing.expect(web.hasProxyHeaders(null, null, "https", null));
+    try std.testing.expect(web.hasProxyHeaders(null, null, null, "for=1.2.3.4"));
+    try std.testing.expect(!web.hasProxyHeaders(null, null, null, null));
 }
 
 test "with a proxy configured, only it and loopback may connect" {

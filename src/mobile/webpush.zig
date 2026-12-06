@@ -74,6 +74,21 @@ pub fn subscriptionFilename(endpoint: []const u8) [77]u8 {
     return name;
 }
 
+/// Exclusive cross-process lock file inside `dir_path` (0600). Closing the
+/// returned file releases the lock. Serializes read-modify-write state files
+/// shared between the daemon and web companion.
+pub fn lockStateFile(io: Io, dir_path: []const u8, name: []const u8) !Io.File {
+    try Io.Dir.cwd().createDirPath(io, dir_path);
+    var path_buf: [1024]u8 = undefined;
+    const path = std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ dir_path, name }) catch return error.NameTooLong;
+    return Io.Dir.cwd().createFile(io, path, .{
+        .read = true,
+        .truncate = false,
+        .lock = .exclusive,
+        .permissions = @fromBackingInt(@intCast(0o600)),
+    });
+}
+
 /// 0600 exclusive write via a unique temp name. `first_wins` links (keeps an
 /// existing file — VAPID keys must never be replaced once a phone has paired
 /// against them); otherwise renames (subscriptions update in place).

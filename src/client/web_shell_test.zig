@@ -1,5 +1,7 @@
 const std = @import("std");
 const vt = @import("ghostty-vt");
+const pairing = @import("../mobile/pairing.zig");
+const temp_dir = @import("../testing/temp_dir.zig");
 const web_shell = @import("web_shell.zig");
 
 test "the /shell query attaches to a shell or opens one, sizes clamped" {
@@ -76,4 +78,23 @@ test "a frame is the scrollback and screen as styled rows, with the cursor" {
     try std.testing.expect(alt.value.frame.app_cursor);
     try std.testing.expectEqual(@as(usize, 0), alt.value.frame.history);
     try std.testing.expect(std.mem.indexOf(u8, alt.value.frame.lines[0], "full") != null);
+}
+
+test "shell device guard detects immediate device revocation" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var tmp = try temp_dir.Dir.initFromProcess(gpa, io, "web-shell-guard");
+    defer tmp.deinit();
+    const root = try std.fs.path.join(gpa, &.{ tmp.path, "web" });
+    defer gpa.free(root);
+
+    const code = try pairing.issue(gpa, io, root, 1000);
+    const redeemed = (try pairing.redeem(gpa, io, root, &code, "iPhone", 2000)).?;
+    const guard: web_shell.DeviceGuard = .{ .root = root, .token = &redeemed.token };
+
+    try std.testing.expect(web_shell.deviceStillPaired(gpa, io, guard));
+    try std.testing.expect(try pairing.revoke(gpa, io, root, redeemed.id));
+    try std.testing.expect(!web_shell.deviceStillPaired(gpa, io, guard));
 }

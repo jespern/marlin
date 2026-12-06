@@ -16,7 +16,19 @@ const Io = std.Io;
 const vt = @import("ghostty-vt");
 const proto = @import("../core/proto.zig");
 const attach = @import("attach.zig");
+const pairing = @import("../mobile/pairing.zig");
 const shell_term = @import("shell_term.zig");
+
+/// Pairing state monitored for a live `/shell` WebSocket so revoking the
+/// device tears down the shell immediately, matching `/events`.
+pub const DeviceGuard = struct {
+    root: []const u8,
+    token: []const u8,
+};
+
+pub fn deviceStillPaired(gpa: std.mem.Allocator, io: Io, guard: DeviceGuard) bool {
+    return pairing.verify(gpa, io, guard.root, guard.token) catch false;
+}
 
 /// Scrollback rows above the screen in each frame of a shell at its prompt.
 pub const history_rows: usize = 200;
@@ -125,6 +137,7 @@ const View = struct {
     /// The daemon's side: written by both threads (input, acks).
     conn_mutex: Io.Mutex = .init,
     phone: Io.net.Stream,
+    device_guard: ?DeviceGuard = null,
     shell_id: std.atomic.Value(u64) = .init(0),
     done: std.atomic.Value(bool) = .init(false),
 
@@ -191,6 +204,12 @@ const View = struct {
                     self.sendPhoneJson(.{ .exited = .{ .code = e.code, .signal = e.signal } });
                     return;
                 },
+                .web_devices_changed => if (self.device_guard) |guard| {
+                    if (!deviceStillPaired(self.gpa, self.io, guard)) {
+                        self.sendPhoneJson(.{ .err = .{ .code = "unpaired", .msg = "this device was unpaired" } });
+                        return;
+                    }
+                },
                 .err => |e| if (e.request_id == 1) {
                     self.sendPhoneJson(.{ .err = .{ .code = e.code, .msg = e.msg } });
                     return;
@@ -227,13 +246,19 @@ pub fn serve(
     phone: Io.net.Stream,
     ws: *std.http.Server.WebSocket,
     params: Params,
+    device_guard: ?DeviceGuard,
 ) !void {
     const conn = try attach.connect(gpa, io, environ, self_exe);
     defer conn.deinit();
-    var view: View = .{ .gpa = gpa, .io = io, .conn = conn, .ws = ws, .phone = phone };
+    var view: View = .{ .gpa = gpa, .io = io, .conn = conn, .ws = ws, .phone = phone, .device_guard = device_guard };
     if (!conn.remote_shell) {
         view.sendPhoneJson(.{ .err = .{ .code = "no_shells", .msg = "the daemon has no shell sessions; update it" } });
         return;
+    }
+    if (device_guard != null) {
+        // Subscribe to session-watch broadcasts so `web_devices_changed`
+        // wakes the pump immediately when this phone is unpaired.
+        view.sendDaemon(.{ .session_watch = .{ .incremental = true } });
     }
     if (params.shell_id) |id| {
         view.shell_id.store(id, .release);

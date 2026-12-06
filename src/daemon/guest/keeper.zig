@@ -47,19 +47,32 @@ const Keeper = struct {
     io: Io,
     gpa: std.mem.Allocator,
     dir: []const u8,
-    /// The connected daemon's socket, or -1.
-    client: std.atomic.Value(i32) = .init(-1),
+    /// The connected daemon's socket, or -1. Guarded by `client_mutex` across
+    /// writes, shutdown, and close so a closed fd can never be reused under a
+    /// racing `note()` write.
+    client_mutex: Io.Mutex = .init,
+    client: i32 = -1,
     stdin_fd: std.atomic.Value(i32) = .init(-1),
     in_journal: std.posix.fd_t = -1,
     ended: std.atomic.Value(bool) = .init(false),
     pid: std.posix.pid_t = 0,
 
-    /// One byte to the daemon, if one is listening; a full or closed socket
-    /// loses nothing, since the daemon reads the journal itself.
+    /// One byte to the daemon, if one is listening; non-blocking so a stalled
+    /// daemon never blocks journal copying. A full or closed socket loses
+    /// nothing, since the daemon reads the journal itself.
     fn note(self: *Keeper, byte: u8) void {
-        const fd = self.client.load(.acquire);
+        self.client_mutex.lockUncancelable(self.io);
+        defer self.client_mutex.unlock(self.io);
+        const fd = self.client;
         if (fd < 0) return;
-        _ = std.c.write(fd, @ptrCast(&byte), 1);
+        _ = std.c.send(fd, @ptrCast(&byte), 1, std.c.MSG.DONTWAIT);
+    }
+
+    fn shutdownClient(self: *Keeper) void {
+        self.client_mutex.lockUncancelable(self.io);
+        defer self.client_mutex.unlock(self.io);
+        const prior = self.client;
+        if (prior >= 0) _ = std.c.shutdown(prior, std.c.SHUT.RDWR);
     }
 
     fn closeStdin(self: *Keeper) void {
@@ -155,16 +168,24 @@ fn listen(dir: []const u8) !std.posix.fd_t {
 
 /// Serve one daemon connection: greet with the pid, then forward its lines.
 fn serve(k: *Keeper, fd: std.posix.fd_t) void {
+    defer {
+        k.client_mutex.lockUncancelable(k.io);
+        if (k.client == fd) k.client = -1;
+        _ = std.c.close(fd);
+        k.client_mutex.unlock(k.io);
+    }
     var greet_buf: [32]u8 = undefined;
     const greet = std.fmt.bufPrint(&greet_buf, "p{d}\n", .{k.pid}) catch return;
     writeAll(fd, greet) catch return;
-    k.client.store(fd, .release);
-    defer {
-        _ = k.client.cmpxchgStrong(fd, -1, .acq_rel, .acquire);
-        _ = std.c.close(fd);
+    k.client_mutex.lockUncancelable(k.io);
+    k.client = fd;
+    // Ended while it connected: send the exit note under the lock so it
+    // cannot be missed or reordered ahead of the greeting.
+    if (k.ended.load(.acquire)) {
+        const byte = note_exit;
+        _ = std.c.send(fd, @ptrCast(&byte), 1, std.c.MSG.DONTWAIT);
     }
-    // Ended while it connected: say so now, it may have missed the note.
-    if (k.ended.load(.acquire)) k.note(note_exit);
+    k.client_mutex.unlock(k.io);
     var line: std.ArrayList(u8) = .empty;
     defer line.deinit(k.gpa);
     var buf: [64 * 1024]u8 = undefined;
@@ -213,8 +234,7 @@ const Accept = struct {
             }
             _ = std.c.fcntl(fd, std.c.F.SETFD, @as(c_int, std.c.FD_CLOEXEC));
             // One daemon at a time: a newer connection is the successor.
-            const prior = a.keeper.client.load(.acquire);
-            if (prior >= 0) _ = std.c.shutdown(prior, std.c.SHUT.RDWR);
+            a.keeper.shutdownClient();
             const t = std.Thread.spawn(.{}, serve, .{ a.keeper, fd }) catch {
                 _ = std.c.close(fd);
                 continue;
@@ -237,9 +257,17 @@ pub fn run(gpa: std.mem.Allocator, io: Io, args: []const [:0]const u8) !u8 {
 
     var k = Keeper{ .io = io, .gpa = gpa, .dir = dir };
     const out_fd = try openJournal(dir, out_name);
+    defer _ = std.c.close(out_fd);
     const err_fd = try openJournal(dir, err_name);
+    defer _ = std.c.close(err_fd);
     k.in_journal = try openJournal(dir, in_name);
+    defer _ = std.c.close(k.in_journal);
     const listen_fd = try listen(dir);
+    defer {
+        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+        if (socketPath(&path_buf, dir)) |path| _ = std.c.unlink(path) else |_| {}
+        _ = std.c.close(listen_fd);
+    }
 
     const argv_owned = try gpa.alloc([]const u8, argv.len);
     defer gpa.free(argv_owned);
@@ -288,10 +316,8 @@ pub fn run(gpa: std.mem.Allocator, io: Io, args: []const [:0]const u8) !u8 {
     k.closeStdin();
     k.ended.store(true, .release);
     k.note(note_exit);
-    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-    if (socketPath(&path_buf, dir)) |path| _ = std.c.unlink(path) else |_| {}
-    _ = std.c.close(listen_fd);
-    // The connected daemon reads `x` and the rest of the journal itself.
+    // The connected daemon reads `x` and the rest of the journal itself;
+    // defers unlink the socket and close the listener and journal fds.
     return 0;
 }
 

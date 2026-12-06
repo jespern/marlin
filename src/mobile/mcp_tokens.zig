@@ -23,6 +23,7 @@ pub const token_len = prefix.len + 64;
 pub const max_tokens = 32;
 pub const max_name_len = 64;
 const file_name = "mcp_tokens.json";
+const lock_name = "mcp_tokens.lock";
 
 pub const Scope = enum { read, act };
 
@@ -107,6 +108,8 @@ pub fn addToState(arena: std.mem.Allocator, state: *State, name: []const u8, sco
 
 /// Make a token. The caller shows it once; only its hash is kept.
 pub fn create(gpa: std.mem.Allocator, io: Io, root: []const u8, name: []const u8, scopes: []const Scope, now_ms: i64) !Created {
+    const lock = try webpush.lockStateFile(io, root, lock_name);
+    defer lock.close(io);
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -179,6 +182,8 @@ pub fn removeFromState(arena: std.mem.Allocator, state: *State, which: []const u
 
 /// Revoke a token by id or name. False when none matches.
 pub fn revoke(gpa: std.mem.Allocator, io: Io, root: []const u8, which: []const u8) !bool {
+    const lock = try webpush.lockStateFile(io, root, lock_name);
+    defer lock.close(io);
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();

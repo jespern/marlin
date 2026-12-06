@@ -130,7 +130,9 @@ pub fn update(arena: std.mem.Allocator, io: Io, store: *Store, cwd: []const u8, 
 }
 
 pub fn allowsPath(arena: std.mem.Allocator, io: Io, roots: []const []const u8, cwd: []const u8, path: []const u8) bool {
+    if (permissions.isProtectedPath(path)) return false;
     const real = canonicalPath(arena, io, cwd, path) catch return false;
+    if (permissions.isProtectedPath(real)) return false;
     for (roots) |root| if (permissions.isWithin(root, real)) return true;
     return false;
 }
