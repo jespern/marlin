@@ -245,6 +245,12 @@ pub fn isProtectedPath(path: []const u8) bool {
 
     const base = std.fs.path.basename(path);
     if (hasComponentSequence(path, &.{ ".config", "marlin", "credentials" })) return true;
+    if (hasComponentSequence(path, &.{ ".config", "marlin", "mcp-auth.json" })) return true;
+    if (hasComponentSequence(path, &.{ ".config", "marlin", "config.toml" })) return true;
+    if (hasComponentSequence(path, &.{ ".local", "state", "marlin" })) return true;
+    if (hasComponentSequence(path, &.{ "marlin", "mcp-auth.json" })) return true;
+    if (hasComponentSequence(path, &.{ "marlin", "web", "pairing.json" })) return true;
+    if (hasComponentSequence(path, &.{ "marlin", "web", "mcp_tokens.json" })) return true;
     if (std.ascii.eqlIgnoreCase(base, ".env") or startsWithIgnoreCase(base, ".env.")) return true;
     if (std.ascii.eqlIgnoreCase(base, "id_rsa")) return true;
     if (std.ascii.eqlIgnoreCase(base, "id_dsa")) return true;
@@ -272,6 +278,14 @@ pub fn isSecretEnvironmentName(name: []const u8) bool {
     if (endsWithIgnoreCase(name, "_API_KEY")) return true;
     if (endsWithIgnoreCase(name, "_TOKEN")) return true;
     if (endsWithIgnoreCase(name, "_SECRET")) return true;
+    if (endsWithIgnoreCase(name, "_SECRET_KEY")) return true;
+    if (endsWithIgnoreCase(name, "_PRIVATE_KEY")) return true;
+    if (endsWithIgnoreCase(name, "_PASSWORD")) return true;
+    if (endsWithIgnoreCase(name, "_PASS")) return true;
+    if (endsWithIgnoreCase(name, "_CREDENTIAL")) return true;
+    if (endsWithIgnoreCase(name, "_CREDENTIALS")) return true;
+    if (std.ascii.eqlIgnoreCase(name, "PGPASSWORD")) return true;
+    if (std.ascii.eqlIgnoreCase(name, "DATABASE_URL")) return true;
     return false;
 }
 

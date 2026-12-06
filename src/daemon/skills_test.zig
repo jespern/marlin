@@ -170,7 +170,7 @@ test "bundle discovery follows symlinks, ignores resources and bounds cycles" {
     try std.testing.expect(std.mem.indexOf(u8, index.schema_json, "\"enum\":[\"linked\",\"review\"]") != null);
 }
 
-test "project skills override user skills, refresh each turn and stay isolated by cwd" {
+test "user skills take precedence over project skills; project skills refresh and stay confined to cwd" {
     const gpa = std.testing.allocator;
     var threaded: Io.Threaded = .init(gpa, .{});
     defer threaded.deinit();
@@ -188,23 +188,28 @@ test "project skills override user skills, refresh each turn and stay isolated b
     const project_path = try fixture(arena, io, one, ".agents/skills/review/SKILL.md", header ++ "project one");
     _ = try fixture(arena, io, two, ".agents/skills/review/SKILL.md", header ++ "shared project two");
     _ = try fixture(arena, io, two, ".marlin/skills/review/SKILL.md", header ++ "native project two");
+    _ = try fixture(arena, io, temp.path, "escape/SKILL.md", "---\nname: escaped\ndescription: Outside\n---\nsecret");
+    try Io.Dir.cwd().createDirPath(io, try std.fs.path.join(arena, &.{ one, ".marlin", "skills" }));
+    try Io.Dir.cwd().symLink(io, "../../../escape", try std.fs.path.join(arena, &.{ one, ".marlin", "skills", "escaped" }), .{ .is_directory = true });
+
+    // User-global skills cannot be shadowed by repo-local skills.
     var user = try Index.load(gpa, io, &.{user_root});
     defer user.deinit();
     var first = try user.forProject(io, one);
     defer first.deinit();
-    var second = try user.forProject(io, two);
-    defer second.deinit();
-    try std.testing.expectEqualStrings("user", user.get("review").?.content);
-    try std.testing.expectEqualStrings("project one", first.get("review").?.content);
-    try std.testing.expectEqualStrings("native project two", second.get("review").?.content);
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = project_path, .data = header ++ "edited" });
-    var refreshed = try user.forProject(io, one);
-    defer refreshed.deinit();
-    try std.testing.expectEqualStrings("edited", refreshed.get("review").?.content);
-    try std.testing.expectEqualStrings("project one", first.get("review").?.content);
+    try std.testing.expectEqualStrings("user", first.get("review").?.content);
+    // Symlink escaping cwd is ignored for project skills.
+    try std.testing.expect(first.get("escaped") == null);
+
+    // Without a user skill of the same name, .marlin/skills wins over .agents/skills and refreshes.
     var empty = try Index.load(gpa, io, &.{});
     defer empty.deinit();
     try std.testing.expectEqualStrings("", empty.prompt);
+    var second = try empty.forProject(io, two);
+    defer second.deinit();
+    try std.testing.expectEqualStrings("native project two", second.get("review").?.content);
+
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = project_path, .data = header ++ "edited" });
     var project_only = try empty.forProject(io, one);
     defer project_only.deinit();
     const loaded = try project_only.loadContent(gpa, "{\"name\":\"review\"}");

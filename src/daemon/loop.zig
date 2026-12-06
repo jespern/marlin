@@ -694,8 +694,14 @@ pub fn runTurn(
 
     // System-prompt context built once per turn: repo-local instructions and
     // the dynamic environment (cwd, git, date, sandbox/network regime).
-    const project_instructions = projectInstructions(gpa, io, opts.cwd);
+    var project_instructions = projectInstructions(gpa, io, opts.cwd);
     defer if (project_instructions) |pi| gpa.free(pi);
+    if (project_instructions) |pi| {
+        if (try permissions.redactSecrets(gpa, opts.secrets, pi)) |clean| {
+            gpa.free(pi);
+            project_instructions = clean;
+        }
+    }
     const user_profile = profile.load(gpa, io, opts.tool_environ, opts.cwd);
     defer if (user_profile) |up| gpa.free(up);
     const environment: ?[]u8 = environmentBlock(gpa, io, &opts) catch null;
@@ -1069,16 +1075,26 @@ pub fn runTurn(
             // targets keep the legacy prompt.
             var sandboxed = opts.sandbox_options.backend != .unavailable and
                 std.mem.eql(u8, call.name, bash_tool.spec_name);
+            var is_auto_inside_write = false;
             if (!sandboxed and opts.sandbox_options.backend != .unavailable and
                 (std.mem.eql(u8, call.name, files_tool.write_spec_name) or
                     std.mem.eql(u8, call.name, files_tool.edit_spec_name)))
             {
-                sandboxed = permissions.workspaceWriteAllowed(gpa, io, opts.cwd, call.args_json);
-                if (!sandboxed) if (opts.project_permissions) |saved| {
-                    var memory = std.heap.ArenaAllocator.init(gpa);
-                    defer memory.deinit();
-                    sandboxed = project_permissions.allowsEdit(memory.allocator(), io, saved.write_roots, opts.cwd, call.args_json);
+                const cwd_safe = blk: {
+                    const prot = opts.sandbox_options.protected orelse break :blk true;
+                    const real_cwd = Io.Dir.realPathFileAbsoluteAlloc(io, opts.cwd, gpa) catch break :blk false;
+                    defer gpa.free(real_cwd);
+                    break :blk !prot.overlaps(real_cwd);
                 };
+                if (cwd_safe) {
+                    sandboxed = permissions.workspaceWriteAllowed(gpa, io, opts.cwd, call.args_json);
+                    if (!sandboxed) if (opts.project_permissions) |saved| {
+                        var memory = std.heap.ArenaAllocator.init(gpa);
+                        defer memory.deinit();
+                        sandboxed = project_permissions.allowsEdit(memory.allocator(), io, saved.write_roots, opts.cwd, call.args_json);
+                    };
+                    is_auto_inside_write = sandboxed;
+                }
             }
             const decision: approval.Decision = if (call.spec) |s|
                 if (!toolAllowed(opts, s))
@@ -1087,6 +1103,7 @@ pub fn runTurn(
                     approval.policyFor(opts.cfg, effectiveApprovalMode(opts), s.mutating, sandboxed)
             else
                 .run; // unknown tool → dispatch returns error text anyway
+            if (decision == .run and is_auto_inside_write) call.auto_inside_write = true;
 
             switch (decision) {
                 .deny => {
@@ -1457,8 +1474,11 @@ fn maybeCompact(
     const paths = try context.recentWrittenFiles(arena, blocks, 3);
     for (paths) |p| {
         const abs = try files_tool.resolvePath(arena, p, opts.cwd);
+        if (files_tool.protectedPathHit(arena, io, abs)) continue;
+        if (!permissions.realPathInWorkspace(arena, io, opts.cwd, p)) continue;
         const contents = Io.Dir.cwd().readFileAlloc(io, abs, arena, .limited(64 * 1024)) catch continue;
-        const windowed = try context.capInline(arena, contents, 4_000);
+        const clean_contents = (try permissions.redactSecrets(arena, opts.secrets, contents)) orelse contents;
+        const windowed = try context.capInline(arena, clean_contents, 4_000);
         const note = try std.fmt.allocPrint(arena, "[rehydrated after compaction] {s}:\n{s}", .{ p, windowed });
         _ = try ap.append(.{ .user_msg = .{ .text = note, .synthetic = true } });
     }
@@ -2017,6 +2037,7 @@ const PreparedCall = struct {
     span_id: telemetry_ids.SpanId,
     started_at_ms: i64 = 0,
     ended_at_ms: i64 = 0,
+    auto_inside_write: bool = false,
     exec: ?tools_registry.ExecOut = null,
 
     fn deinit(self: *PreparedCall, gpa: std.mem.Allocator) void {
@@ -2033,6 +2054,25 @@ const PreparedCall = struct {
 const ToolWorker = struct {
     fn run(gpa: std.mem.Allocator, io: Io, opts: RunOpts, call: *PreparedCall) void {
         call.started_at_ms = nowMs(io);
+        // Re-verify auto-inside write/edit containment right before executing:
+        // an earlier `bash` call in the same batch could have swapped a
+        // workspace path for a symlink pointing outside the workspace.
+        if (call.auto_inside_write) {
+            var still_allowed = permissions.workspaceWriteAllowed(gpa, io, opts.cwd, call.args_json);
+            if (!still_allowed) if (opts.project_permissions) |saved| {
+                var memory = std.heap.ArenaAllocator.init(gpa);
+                defer memory.deinit();
+                still_allowed = project_permissions.allowsEdit(memory.allocator(), io, saved.write_roots, opts.cwd, call.args_json);
+            };
+            if (!still_allowed) {
+                call.exec = tools_registry.ExecOut.static(
+                    "error: write target resolved outside allowed workspace roots at execution time",
+                    .denied,
+                );
+                call.ended_at_ms = nowMs(io);
+                return;
+            }
+        }
         call.exec = runTool(gpa, io, opts, call.tool_call_block_id, call.name, call.args_json);
         call.ended_at_ms = nowMs(io);
     }
@@ -2158,10 +2198,13 @@ fn resolvedTurnId(opts: RunOpts, io: Io) u64 {
 
 /// Repo-local agent instructions: MARLIN.md, AGENTS.md, or AGENT.md, at
 /// the session root. Read fresh each turn so edits apply immediately.
+/// Symlinks escaping the workspace or targeting protected roots are ignored.
 /// Missing, empty, or oversized files yield null.
 pub fn projectInstructions(gpa: std.mem.Allocator, io: Io, cwd: []const u8) ?[]u8 {
     const names = [_][]const u8{ "MARLIN.md", "AGENTS.md", "AGENT.md" };
     for (names) |name| {
+        if (permissions.isProtectedRealPath(gpa, io, cwd, name)) continue;
+        if (!permissions.realPathInWorkspace(gpa, io, cwd, name)) continue;
         const path = std.fs.path.join(gpa, &.{ cwd, name }) catch return null;
         defer gpa.free(path);
         const bytes = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(48 * 1024)) catch continue;
@@ -2174,7 +2217,8 @@ pub fn projectInstructions(gpa: std.mem.Allocator, io: Io, cwd: []const u8) ?[]u
     return null;
 }
 
-/// One git probe in the session cwd under the scrubbed tool environment.
+/// One git probe in the session cwd under a scrubbed tool environment with
+/// hooks/fsmonitor/lazy-fetch disabled so untrusted repos cannot execute code.
 /// Returns owned stdout on exit 0; any failure degrades to null.
 fn gitProbe(
     gpa: std.mem.Allocator,
@@ -2183,10 +2227,24 @@ fn gitProbe(
     argv: []const []const u8,
     stdout_limit: usize,
 ) ?[]u8 {
+    var scrubbed: ?std.process.Environ.Map = null;
+    defer if (scrubbed) |*m| m.deinit();
+    if (opts.tool_environ) |src| {
+        var m = permissions.toolEnvironment(gpa, src) catch return null;
+        m.put("GIT_OPTIONAL_LOCKS", "0") catch {
+            m.deinit();
+            return null;
+        };
+        m.put("GIT_NO_LAZY_FETCH", "1") catch {
+            m.deinit();
+            return null;
+        };
+        scrubbed = m;
+    }
     const res = process_io.run(gpa, io, .{
         .argv = argv,
         .cwd = .{ .path = opts.cwd },
-        .environ_map = opts.tool_environ,
+        .environ_map = if (scrubbed) |*m| m else null,
         .stdout_limit = stdout_limit,
         .stderr_limit = 4096,
         .timeout_ms = 500,
@@ -2215,7 +2273,7 @@ pub fn environmentBlock(gpa: std.mem.Allocator, io: Io, opts: *const RunOpts) ![
         gpa,
         io,
         opts,
-        &.{ "git", "rev-parse", "--abbrev-ref", "HEAD" },
+        &.{ "git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "rev-parse", "--abbrev-ref", "HEAD" },
         4096,
     );
     defer if (git_probe) |g| gpa.free(g);

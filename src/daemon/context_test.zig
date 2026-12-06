@@ -457,20 +457,26 @@ test "planCompaction: long turn uses its end while auto protects active turn" {
     try std.testing.expect(planCompaction(blocks[0..14], true) == null);
 }
 
-test "recentWrittenFiles: newest first, deduped" {
+test "recentWrittenFiles: newest first, deduped, skips denied writes" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
     const blocks = [_]block.Block{
         tb(1, .{ .tool_call = .{ .call_id = "1", .name = "write_file", .args_json = "{\"path\":\"a.txt\",\"content\":\"x\"}" } }),
-        tb(2, .{ .tool_call = .{ .call_id = "2", .name = "read_file", .args_json = "{\"path\":\"ignored.txt\"}" } }),
-        tb(3, .{ .tool_call = .{ .call_id = "3", .name = "edit", .args_json = "{\"path\":\"b.txt\",\"old_string\":\"1\",\"new_string\":\"2\"}" } }),
-        tb(4, .{ .tool_call = .{ .call_id = "4", .name = "edit", .args_json = "{\"path\":\"a.txt\",\"old_string\":\"1\",\"new_string\":\"2\"}" } }),
+        tb(2, .{ .tool_result = .{ .call_id = "1", .status = .ok, .inline_body = "ok", .full_body_ref = null } }),
+        tb(3, .{ .tool_call = .{ .call_id = "2", .name = "read_file", .args_json = "{\"path\":\"ignored.txt\"}" } }),
+        tb(4, .{ .tool_result = .{ .call_id = "2", .status = .ok, .inline_body = "ok", .full_body_ref = null } }),
+        tb(5, .{ .tool_call = .{ .call_id = "3", .name = "edit", .args_json = "{\"path\":\"b.txt\",\"old_string\":\"1\",\"new_string\":\"2\"}" } }),
+        tb(6, .{ .tool_result = .{ .call_id = "3", .status = .ok, .inline_body = "ok", .full_body_ref = null } }),
+        tb(7, .{ .tool_call = .{ .call_id = "4", .name = "edit", .args_json = "{\"path\":\"a.txt\",\"old_string\":\"1\",\"new_string\":\"2\"}" } }),
+        tb(8, .{ .tool_result = .{ .call_id = "4", .status = .ok, .inline_body = "ok", .full_body_ref = null } }),
+        tb(9, .{ .tool_call = .{ .call_id = "5", .name = "write_file", .args_json = "{\"path\":\"~/.ssh/id_rsa\",\"content\":\"x\"}" } }),
+        tb(10, .{ .tool_result = .{ .call_id = "5", .status = .denied, .inline_body = "denied", .full_body_ref = null } }),
     };
     const paths = try recentWrittenFiles(arena, &blocks, 5);
     try std.testing.expectEqual(@as(usize, 2), paths.len);
-    try std.testing.expectEqualStrings("a.txt", paths[0]); // newest mention wins
+    try std.testing.expectEqualStrings("a.txt", paths[0]); // newest ok mention wins
     try std.testing.expectEqualStrings("b.txt", paths[1]);
 }
 

@@ -49,6 +49,10 @@ test "protected roots containment matches exact roots and children only" {
     try std.testing.expect(roots.contains("/Users/example/.config/marlin/credentials"));
     try std.testing.expect(!roots.contains("/Users/example/.sshfs"));
     try std.testing.expect(!roots.contains("/Users/example/work/api"));
+    // Bidirectional overlap: $HOME and / enclose protected roots and must be refused.
+    try std.testing.expect(roots.overlaps("/Users/example"));
+    try std.testing.expect(roots.overlaps("/"));
+    try std.testing.expect(!roots.overlaps("/Users/example/work/api"));
 }
 
 test "Seatbelt canary passes on this macOS installation" {

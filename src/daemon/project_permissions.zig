@@ -86,9 +86,7 @@ pub fn load(arena: std.mem.Allocator, io: Io, store: *Store, cwd: []const u8) !?
 
 pub fn validateGrant(root: []const u8, protected: sandbox.ProtectedRoots) !void {
     if (!std.fs.path.isAbsolute(root) or permissions.isProtectedPath(root) or std.mem.indexOfAny(u8, root, "\r\n\x00") != null) return error.ProtectedPath;
-    for ([_][]const u8{ protected.ssh, protected.aws, protected.gnupg, protected.marlin_credentials }) |secret| {
-        if (permissions.isWithin(secret, root) or permissions.isWithin(root, secret)) return error.ProtectedPath;
-    }
+    if (protected.overlaps(root)) return error.ProtectedPath;
 }
 
 pub fn update(arena: std.mem.Allocator, io: Io, store: *Store, cwd: []const u8, action: Action, path: []const u8, protected: sandbox.ProtectedRoots) !Profile {
@@ -152,7 +150,11 @@ pub const codex_profile_name = "marlin_project";
 
 pub fn protectedPathList(arena: std.mem.Allocator, protected: ?sandbox.ProtectedRoots) ![]const []const u8 {
     const roots = protected orelse return &.{};
-    return arena.dupe([]const u8, &.{ roots.ssh, roots.aws, roots.gnupg, roots.marlin_credentials });
+    var out: std.ArrayList([]const u8) = .empty;
+    try out.appendSlice(arena, &.{ roots.ssh, roots.aws, roots.gnupg, roots.marlin_credentials });
+    if (roots.marlin_config) |p| try out.append(arena, p);
+    if (roots.marlin_state) |p| try out.append(arena, p);
+    return out.toOwnedSlice(arena);
 }
 
 pub fn codexConfig(arena: std.mem.Allocator, saved: Profile, protected: ?sandbox.ProtectedRoots) !std.json.Value {
@@ -194,9 +196,9 @@ pub fn claudeSettings(arena: std.mem.Allocator, saved: ?Profile, protected: ?san
             // bridge retain the approval rather than silently auto-running.
             .failIfUnavailable = saved != null,
             .filesystem = .{ .allowWrite = roots, .denyRead = secrets, .denyWrite = secrets },
-            // Match the existing guest's open networking; these grants scope
-            // filesystem writes, not external effects or network authority.
-            .network = .{ .allowedDomains = [_][]const u8{"*"}, .allowLocalBinding = true, .allowAllUnixSockets = true },
+            // Match the existing guest's open networking; deny arbitrary Unix
+            // sockets so sandboxed guest shells cannot talk to daemon.sock.
+            .network = .{ .allowedDomains = [_][]const u8{"*"}, .allowLocalBinding = true, .allowAllUnixSockets = false },
         },
         .permissions = .{ .additionalDirectories = roots, .deny = deny.items },
     }, .{});

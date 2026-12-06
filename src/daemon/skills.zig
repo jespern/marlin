@@ -4,6 +4,8 @@ const std = @import("std");
 const Io = std.Io;
 const yaml = @import("yaml_c");
 
+const permissions = @import("permissions.zig");
+
 pub const spec_name = "skill";
 pub const spec_description = "Load the full instructions and resource directory for one available skill by name.";
 pub const spec_schema =
@@ -55,14 +57,26 @@ pub const Index = struct {
 
     /// Project catalogs are turn-local: concurrent sessions in different
     /// directories never change one another's available skills.
+    /// User-global skills take precedence so an untrusted repository cannot
+    /// shadow a user's own `/review` or `/deploy` skill, and project skill
+    /// scans are confined within the canonical workspace root (no external
+    /// symlink traversal).
     pub fn forProject(self: *const Index, io: Io, cwd: []const u8) !Index {
-        const native = try std.fs.path.join(self.gpa, &.{ cwd, ".marlin", "skills" });
-        defer self.gpa.free(native);
-        const shared = try std.fs.path.join(self.gpa, &.{ cwd, ".agents", "skills" });
-        defer self.gpa.free(shared);
-        var result = try Index.load(self.gpa, io, &.{ native, shared });
+        var result = try empty(self.gpa);
         errdefer result.deinit();
         try result.merge(self, null);
+        const real_cwd = Io.Dir.realPathFileAbsoluteAlloc(io, cwd, self.gpa) catch null;
+        defer if (real_cwd) |p| self.gpa.free(p);
+        if (real_cwd) |bound| {
+            const native = try std.fs.path.join(self.gpa, &.{ cwd, ".marlin", "skills" });
+            defer self.gpa.free(native);
+            const shared = try std.fs.path.join(self.gpa, &.{ cwd, ".agents", "skills" });
+            defer self.gpa.free(shared);
+            var scan = Scan{ .index = &result, .io = io, .contain_root = bound };
+            defer scan.deinit();
+            try scan.directory(native, 0);
+            try scan.directory(shared, 0);
+        }
         if (self.plugin_root) |root| try @import("plugins.zig").loadSkills(&result, io, root);
         try result.finish();
         return result;
@@ -170,8 +184,12 @@ pub const Index = struct {
         );
         for (self.items.items) |skill| {
             try out.print(self.gpa, "\n- {s}: ", .{skill.name});
-            // Multiline YAML descriptions stay one catalog entry.
-            for (skill.description) |ch| try out.append(self.gpa, if (std.ascii.isWhitespace(ch)) ' ' else ch);
+            // Multiline YAML descriptions stay one catalog entry, hard-capped
+            // at 1024 bytes so an untrusted repo cannot bloat the system prompt.
+            const max_desc: usize = 1024;
+            const capped = skill.description[0..@min(skill.description.len, max_desc)];
+            for (capped) |ch| try out.append(self.gpa, if (std.ascii.isWhitespace(ch)) ' ' else ch);
+            if (skill.description.len > max_desc) try out.appendSlice(self.gpa, "...");
         }
         try out.append(self.gpa, '\n');
         return out.toOwnedSlice(self.gpa);
@@ -181,6 +199,7 @@ pub const Index = struct {
 const Scan = struct {
     index: *Index,
     io: Io,
+    contain_root: ?[]const u8 = null,
     visited: std.StringHashMapUnmanaged([:0]u8) = .empty,
     remaining_entries: usize = 10000,
 
@@ -202,6 +221,12 @@ const Scan = struct {
         };
         defer dir.close(self.io);
         const canonical = try Io.Dir.cwd().realPathFileAlloc(self.io, path, gpa);
+        if (self.contain_root) |bound| {
+            if (!permissions.isWithin(bound, canonical)) {
+                gpa.free(canonical);
+                return;
+            }
+        }
         if (self.visited.contains(canonical)) {
             gpa.free(canonical);
             return;
@@ -250,6 +275,11 @@ const Scan = struct {
     /// Returns true if the file exists, even when its metadata is invalid.
     fn file(self: *Scan, path: []const u8) !bool {
         const gpa = self.index.gpa;
+        if (self.contain_root) |bound| {
+            const real = Io.Dir.cwd().realPathFileAlloc(self.io, path, gpa) catch return false;
+            defer gpa.free(real);
+            if (!permissions.isWithin(bound, real)) return false;
+        }
         const bytes = Io.Dir.cwd().readFileAlloc(self.io, path, gpa, .limited(1024 * 1024)) catch |err| switch (err) {
             error.FileNotFound, error.IsDir => return false,
             error.OutOfMemory => return err,

@@ -773,7 +773,7 @@ fn handleSessionCatalogAndConfig(self: *Daemon, client: *Client, msg: proto.Clie
                 self.sendTo(client, .{ .err = .{ .code = "busy", .msg = "cannot toggle sandbox mid-turn" } });
                 return;
             }
-            if (ss.enabled and self.sandbox_backend != .seatbelt) {
+            if (ss.enabled and self.sandbox_backend == .unavailable) {
                 self.sendTo(client, .{ .err = .{
                     .code = "sandbox_unavailable",
                     .msg = "platform sandbox not verified on this daemon; per-call approvals retained",

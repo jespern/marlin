@@ -1,6 +1,7 @@
 //! Read repository/branch metadata directly. Git only computes divergence
 //! after relevant metadata changes; steady-state polling never spawns it.
 const std = @import("std");
+const permissions = @import("permissions.zig");
 const process_io = @import("process_io.zig");
 const Io = std.Io;
 
@@ -62,25 +63,25 @@ pub fn probe(gpa: std.mem.Allocator, io: Io, cwd: []const u8, environ: *const st
     var env = std.process.Environ.Map.init(alloc);
     var it = environ.iterator();
     while (it.next()) |entry| {
-        if (!std.mem.startsWith(u8, entry.key_ptr.*, "GIT_"))
+        if (!std.mem.startsWith(u8, entry.key_ptr.*, "GIT_") and !permissions.isSecretEnvironmentName(entry.key_ptr.*))
             env.put(entry.key_ptr.*, entry.value_ptr.*) catch return snapshot;
     }
     env.put("GIT_OPTIONAL_LOCKS", "0") catch return snapshot;
     env.put("GIT_NO_LAZY_FETCH", "1") catch return snapshot;
-    const upstream = run(alloc, io, cwd, &env, cancel, &.{ "git", "for-each-ref", "--format=%(upstream)", head[5..] }) orelse "";
+    const upstream = run(alloc, io, cwd, &env, cancel, &.{ "git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "for-each-ref", "--format=%(upstream)", head[5..] }) orelse "";
     const origin = if (std.mem.startsWith(u8, upstream, "refs/remotes/origin/") and validRef(upstream)) upstream else std.fmt.allocPrint(alloc, "refs/remotes/origin/{s}", .{branch}) catch return snapshot;
     if (origin.len > snapshot.origin_buf.len) return snapshot;
     @memcpy(snapshot.origin_buf[0..origin.len], origin);
     snapshot.origin_len = origin.len;
     snapshot.config_len = 0;
-    if (run(alloc, io, cwd, &env, cancel, &.{ "git", "config", "--null", "--show-origin", "--list" })) |configs|
+    if (run(alloc, io, cwd, &env, cancel, &.{ "git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "config", "--null", "--show-origin", "--list" })) |configs|
         rememberConfigs(alloc, cwd, environ, configs, &snapshot);
 
     // Capture before the graph walk. If refs change during it, the next poll
     // sees a different fingerprint and recomputes instead of caching stale counts.
     snapshot.metadata = fingerprint(alloc, io, repo, head, environ, &snapshot);
     const range = std.fmt.allocPrint(alloc, "HEAD...{s}", .{origin}) catch return snapshot;
-    const counts = run(alloc, io, cwd, &env, cancel, &.{ "git", "rev-list", "--left-right", "--count", range, "--" }) orelse return snapshot;
+    const counts = run(alloc, io, cwd, &env, cancel, &.{ "git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "rev-list", "--left-right", "--count", range, "--" }) orelse return snapshot;
     var cols = std.mem.tokenizeAny(u8, counts, " \t\r\n");
     const ahead = std.fmt.parseInt(u64, cols.next() orelse return snapshot, 10) catch return snapshot;
     const behind = std.fmt.parseInt(u64, cols.next() orelse return snapshot, 10) catch return snapshot;

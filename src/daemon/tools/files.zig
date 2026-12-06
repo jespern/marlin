@@ -97,16 +97,11 @@ pub fn readFileCancelable(
     return out.toOwnedSlice(gpa);
 }
 
-/// True when `abs` (or its symlink-resolved target) is protected credential
-/// material. Split from the message formatting so an allocation failure can
-/// fail CLOSED (propagate) instead of silently permitting the access.
+/// True when `abs` (or its symlink-resolved target / deepest existing ancestor)
+/// is protected credential material. Fails CLOSED on resolution errors so
+/// nonexistent paths through symlinks or `..` cannot bypass protection.
 pub fn protectedPathHit(gpa: std.mem.Allocator, io: Io, abs: []const u8) bool {
-    if (permissions.isProtectedPath(abs)) return true;
-    if (Io.Dir.realPathFileAbsoluteAlloc(io, abs, gpa)) |real| {
-        defer gpa.free(real);
-        return permissions.isProtectedPath(real);
-    } else |_| {}
-    return false;
+    return permissions.isProtectedRealPath(gpa, io, "/", abs);
 }
 
 /// Non-null when `abs` (or its symlink-resolved target) is protected: the
@@ -178,6 +173,13 @@ pub fn writeFileCancelable(
         dir.createDirPath(io, parent) catch |e| {
             return std.fmt.allocPrint(gpa, "error: cannot create parent dirs for '{s}': {t}", .{ args.path, e });
         };
+    }
+    if (protectedPathHit(gpa, io, abs)) {
+        return std.fmt.allocPrint(
+            gpa,
+            "error: refusing to write protected path '{s}' (credential material; see docs/PERMISSIONS.md)",
+            .{args.path},
+        );
     }
     if (cancelled(cancel)) return error.Cancelled;
     dir.writeFile(io, .{ .sub_path = abs, .data = args.content }) catch |e| {
@@ -297,6 +299,7 @@ pub fn editFileCancelable(
             };
         },
         error.Ambiguous => return ambiguousMsg(gpa, args.path),
+        error.ResultTooLarge => return std.fmt.allocPrint(gpa, "error: edited output for '{s}' exceeds {d} byte limit", .{ args.path, max_write_bytes }),
         else => return e,
     };
     defer gpa.free(rr.text);
@@ -334,6 +337,8 @@ const ReplaceResult = struct {
     old_len: usize = 0,
 };
 
+pub const max_write_bytes: usize = 4 * 1024 * 1024;
+
 pub fn replaceExact(
     gpa: std.mem.Allocator,
     haystack: []const u8,
@@ -344,9 +349,15 @@ pub fn replaceExact(
     const n = std.mem.count(u8, haystack, old);
     if (n == 0) return error.NotFound;
     if (n > 1 and !replace_all) return error.Ambiguous;
+    const replacements: usize = if (replace_all) n else 1;
+    const base_len = haystack.len - replacements * old.len;
+    const added_len = std.math.mul(usize, replacements, new.len) catch return error.ResultTooLarge;
+    const final_len = std.math.add(usize, base_len, added_len) catch return error.ResultTooLarge;
+    if (final_len > max_write_bytes) return error.ResultTooLarge;
 
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
+    try out.ensureTotalCapacity(gpa, final_len);
     var rest = haystack;
     var count: usize = 0;
     var first_at: usize = 0;

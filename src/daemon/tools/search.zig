@@ -184,7 +184,7 @@ fn systemGrep(
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(gpa);
     try argv.appendSlice(gpa, &.{
-        "grep",                "-R",                         "-n",                       "-I",                    "-E",
+        "grep",                "-r",                         "-n",                       "-I",                    "-E",
         "--exclude-dir=.git",  "--exclude-dir=node_modules", "--exclude-dir=.zig-cache", "--exclude-dir=zig-out", "--exclude-dir=target",
         "--exclude-dir=.venv", "--exclude-dir=__pycache__",  "--exclude-dir=.cache",     "--exclude=*.sock",
     });
@@ -276,12 +276,12 @@ pub fn internalGrep(
             if (matches >= args.limit) break;
             if (entry.kind != .file) continue;
             if (skipPath(entry.path)) continue;
-            if (permissions.isProtectedPath(entry.path)) continue;
             if (args.glob) |g| {
                 if (!try globMatchAlloc(gpa, g, std.fs.path.basename(entry.path), cancel)) continue;
             }
             const full = try std.fs.path.join(gpa, &.{ search_path, entry.path });
             defer gpa.free(full);
+            if (files.protectedPathHit(gpa, io, full)) continue;
             grepOneFile(gpa, io, &out, &matches, matcher, args.limit, full, entry.path, cancel) catch |err| switch (err) {
                 error.Cancelled => return err,
                 else => continue,
@@ -468,9 +468,26 @@ fn capLines(gpa: std.mem.Allocator, text: []const u8, limit: u64) ![]u8 {
 }
 
 /// True when a "path:line:content" result line names a protected file.
+/// Handles filenames containing ':' by scanning for the `:digits:` line-number
+/// delimiter as well as the first colon.
 fn lineFromProtectedFile(line: []const u8) bool {
-    const colon = std.mem.indexOfScalar(u8, line, ':') orelse return false;
-    return permissions.isProtectedPath(line[0..colon]);
+    const first_colon = std.mem.indexOfScalar(u8, line, ':') orelse return false;
+    if (permissions.isProtectedPath(line[0..first_colon])) return true;
+    var pos: usize = first_colon + 1;
+    while (pos < line.len) {
+        const next_colon = std.mem.indexOfScalarPos(u8, line, pos, ':') orelse break;
+        const maybe_num = line[pos..next_colon];
+        if (maybe_num.len > 0) {
+            var all_digits = true;
+            for (maybe_num) |ch| if (!std.ascii.isDigit(ch)) {
+                all_digits = false;
+                break;
+            };
+            if (all_digits and permissions.isProtectedPath(line[0 .. pos - 1])) return true;
+        }
+        pos = next_colon + 1;
+    }
+    return false;
 }
 
 // ------------------------------------------------------------------ glob --
@@ -499,6 +516,9 @@ pub fn glob(
     if (cancelled(cancel)) return error.Cancelled;
     const search_path = try files.resolvePath(gpa, args.path orelse ".", cwd);
     defer gpa.free(search_path);
+    if (files.protectedPathHit(gpa, io, search_path)) {
+        return std.fmt.allocPrint(gpa, "error: refusing to search protected path '{s}' (credential material; see docs/PERMISSIONS.md)", .{args.path orelse "."});
+    }
 
     var dir = Io.Dir.cwd().openDir(io, search_path, .{ .iterate = true }) catch |e| {
         return std.fmt.allocPrint(gpa, "error: cannot open '{s}': {t}", .{ search_path, e });
@@ -518,6 +538,9 @@ pub fn glob(
         if (cancelled(cancel)) return error.Cancelled;
         if (entry.kind != .file) continue;
         if (skipPath(entry.path)) continue;
+        const full = try std.fs.path.join(gpa, &.{ search_path, entry.path });
+        defer gpa.free(full);
+        if (files.protectedPathHit(gpa, io, full)) continue;
         const target = if (std.mem.indexOfScalar(u8, args.pattern, '/') != null)
             entry.path
         else

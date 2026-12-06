@@ -183,7 +183,7 @@ pub fn grant(arena: std.mem.Allocator, ruleset_fd: i32, path: []const u8, rights
     if (builtin.os.tag != .linux) return error.LandlockUnsupported;
     const linux = std.os.linux;
     const path_z = try arena.dupeSentinel(u8, path, 0);
-    const open_ret = linux.open(path_z, .{ .PATH = true, .CLOEXEC = true }, 0);
+    const open_ret = linux.open(path_z, .{ .PATH = true, .CLOEXEC = true, .NOFOLLOW = true }, 0);
     if (linux.errno(open_ret) != .SUCCESS) return error.OpenFailed;
     const fd: i32 = @intCast(open_ret);
     defer _ = linux.close(fd);
@@ -239,6 +239,10 @@ pub fn coverPlan(
         defer dir.close(io);
         var it = dir.iterate();
         while (it.next(io) catch null) |entry| {
+            // Never grant rules through symlinks: a dotfiles symlink such as
+            // `~/.ssh -> ~/dotfiles/ssh` would otherwise grant read/exec on
+            // the protected target directory itself.
+            if (entry.kind == .sym_link) continue;
             const full = if (std.mem.eql(u8, dir_path, "/"))
                 try std.fmt.allocPrint(arena, "/{s}", .{entry.name})
             else

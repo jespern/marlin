@@ -904,7 +904,9 @@ pub fn guestPrompt(arena: std.mem.Allocator, blocks: []const block.Block, user_t
 }
 
 /// Extract the file paths of the N most recently WRITTEN files from
-/// tool_call history (write_file/edit args), newest first, deduped.
+/// tool_call history (write_file/edit args) whose matching tool_result
+/// succeeded (`.ok`), newest first, deduped. Denied or failed attempts are
+/// excluded so they cannot be rehydrated into context after compaction.
 /// Returned paths are slices into args_json — arena-lifetime.
 pub fn recentWrittenFiles(
     arena: std.mem.Allocator,
@@ -919,6 +921,17 @@ pub fn recentWrittenFiles(
         switch (b.body) {
             .tool_call => |tc| {
                 if (!std.mem.eql(u8, tc.name, "write_file") and !std.mem.eql(u8, tc.name, "edit")) continue;
+                var succeeded = false;
+                for (blocks[idx + 1 ..]) |later| {
+                    switch (later.body) {
+                        .tool_result => |tr| if (std.mem.eql(u8, tr.call_id, tc.call_id)) {
+                            succeeded = (tr.status == .ok);
+                            break;
+                        },
+                        else => {},
+                    }
+                }
+                if (!succeeded) continue;
                 const path = extractJsonString(tc.args_json, "path") orelse continue;
                 for (paths.items) |p| {
                     if (std.mem.eql(u8, p, path)) continue :outer;

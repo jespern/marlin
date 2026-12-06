@@ -100,3 +100,33 @@ test "does not block inert text, option payloads, local paths, or dynamic hosts"
         }
     }
 }
+
+test "blocks combined shell flags, curl proxy/connect-to, wrappers, and git insteadOf" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var environ = std.process.Environ.Map.init(gpa);
+    defer environ.deinit();
+    var policy = network_policy.Policy.init(gpa, io, &environ, .{ .deny = "bad.test" });
+    defer policy.deinit();
+
+    const blocked_cases = [_][]const u8{
+        "bash -lc 'curl https://bad.test/x'",
+        "curl -x http://bad.test:8080 https://safe.test",
+        "curl --proxy=http://bad.test https://safe.test",
+        "curl --connect-to safe.test:443:bad.test:443 https://safe.test",
+        "timeout 10 curl https://bad.test/x",
+        "time curl https://bad.test/x",
+        "env -C /tmp curl https://bad.test/x",
+        "git -c url.https://bad.test/.insteadOf=https://safe.test/ clone https://safe.test/repo",
+    };
+    for (blocked_cases) |command| {
+        var found = (try inspect(gpa, command, &policy)) orelse {
+            std.debug.print("missed blocked command: {s}\n", .{command});
+            return error.TestUnexpectedResult;
+        };
+        defer found.deinit(gpa);
+        try std.testing.expectEqualStrings("bad.test", found.host);
+    }
+}

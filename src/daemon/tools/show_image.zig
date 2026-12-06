@@ -36,6 +36,7 @@ pub fn mimeOf(bytes: []const u8) ?[]const u8 {
 pub fn load(gpa: std.mem.Allocator, io: Io, path: []const u8, cwd: []const u8) !Loaded {
     const abs = try files.resolvePath(gpa, path, cwd);
     defer gpa.free(abs);
+    if (files.protectedPathHit(gpa, io, abs)) return error.ProtectedPath;
     const bytes = Io.Dir.cwd().readFileAlloc(io, abs, gpa, .limited(max_bytes + 1)) catch |err| switch (err) {
         error.StreamTooLong => return error.ImageTooLarge,
         else => return err,
@@ -49,6 +50,7 @@ pub fn load(gpa: std.mem.Allocator, io: Io, path: []const u8, cwd: []const u8) !
 /// What the model reads back after a failed load.
 pub fn failureText(gpa: std.mem.Allocator, path: []const u8, err: anyerror) ![]u8 {
     return switch (err) {
+        error.ProtectedPath => std.fmt.allocPrint(gpa, "error: refusing to read protected path '{s}' (credential material; see docs/PERMISSIONS.md)", .{path}),
         error.NotAnImage => std.fmt.allocPrint(gpa, "error: {s} is not a PNG or JPEG image; convert it first (e.g. `sips -s format png` or ImageMagick)", .{path}),
         error.ImageTooLarge => std.fmt.allocPrint(gpa, "error: {s} is larger than 8 MB; save a smaller copy and show that", .{path}),
         error.FileNotFound => std.fmt.allocPrint(gpa, "error: {s} does not exist", .{path}),

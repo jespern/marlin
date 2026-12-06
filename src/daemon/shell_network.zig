@@ -102,7 +102,9 @@ fn inspectSimple(
     if (kind == .shell) {
         if (depth >= 2) return null;
         for (args, 0..) |arg, i| {
-            if (std.mem.eql(u8, arg, "-c") and i + 1 < args.len) {
+            const is_c_flag = std.mem.eql(u8, arg, "-c") or
+                (arg.len >= 2 and arg[0] == '-' and arg[1] != '-' and std.mem.indexOfScalar(u8, arg[1..], 'c') != null);
+            if (is_c_flag and i + 1 < args.len) {
                 const nested = try tokenize(arena, args[i + 1]);
                 return inspectTokens(gpa, arena, nested, policy, depth + 1);
             }
@@ -114,6 +116,7 @@ fn inspectSimple(
         .url_args => {
             var skip_value = false;
             var expect_url = false;
+            var expect_connect_host = false;
             for (args) |arg| {
                 if (skip_value) {
                     skip_value = false;
@@ -124,12 +127,33 @@ fn inspectSimple(
                     if (try checkCandidate(gpa, tool, arg, policy, true, false)) |blocked| return blocked;
                     continue;
                 }
-                if (std.mem.eql(u8, arg, "--url")) {
+                if (expect_connect_host) {
+                    expect_connect_host = false;
+                    if (try checkHostMapping(gpa, tool, arg, policy)) |blocked| return blocked;
+                    continue;
+                }
+                if (std.mem.eql(u8, arg, "--url") or std.mem.eql(u8, arg, "-x") or std.mem.eql(u8, arg, "--proxy")) {
                     expect_url = true;
                     continue;
                 }
                 if (std.mem.startsWith(u8, arg, "--url=")) {
                     if (try checkCandidate(gpa, tool, arg["--url=".len..], policy, true, false)) |blocked| return blocked;
+                    continue;
+                }
+                if (std.mem.startsWith(u8, arg, "--proxy=")) {
+                    if (try checkCandidate(gpa, tool, arg["--proxy=".len..], policy, true, false)) |blocked| return blocked;
+                    continue;
+                }
+                if (std.mem.eql(u8, arg, "--connect-to") or std.mem.eql(u8, arg, "--resolve")) {
+                    expect_connect_host = true;
+                    continue;
+                }
+                if (std.mem.startsWith(u8, arg, "--connect-to=")) {
+                    if (try checkHostMapping(gpa, tool, arg["--connect-to=".len..], policy)) |blocked| return blocked;
+                    continue;
+                }
+                if (std.mem.startsWith(u8, arg, "--resolve=")) {
+                    if (try checkHostMapping(gpa, tool, arg["--resolve=".len..], policy)) |blocked| return blocked;
                     continue;
                 }
                 if (arg.len > 0 and arg[0] == '-') {
@@ -140,6 +164,13 @@ fn inspectSimple(
             }
         },
         .git => for (args) |arg| {
+            // Catch `git -c url.https://blocked.example/.insteadOf=...`
+            if (std.mem.startsWith(u8, arg, "url.")) {
+                const rest = arg["url.".len..];
+                if (std.mem.indexOf(u8, rest, ".insteadOf") orelse std.mem.indexOf(u8, rest, ".pushInsteadOf")) |cut| {
+                    if (try checkCandidate(gpa, tool, rest[0..cut], policy, false, true)) |blocked| return blocked;
+                }
+            }
             if (try checkCandidate(gpa, tool, arg, policy, false, true)) |blocked| return blocked;
         },
         .host_arg => for (args) |arg| {
@@ -226,6 +257,23 @@ fn classify(tool: []const u8) ?ToolKind {
     return null;
 }
 
+fn checkHostMapping(
+    gpa: std.mem.Allocator,
+    tool: []const u8,
+    raw: []const u8,
+    policy: *const network_policy.Policy,
+) std.mem.Allocator.Error!?Blocked {
+    // Handles curl `--connect-to HOST1:PORT1:HOST2:PORT2` and `--resolve HOST:PORT:ADDR`:
+    // the 3rd colon-separated field (index 2) is the actual connection target.
+    var it = std.mem.splitScalar(u8, raw, ':');
+    _ = it.next() orelse return null;
+    _ = it.next() orelse return null;
+    const target = it.next() orelse return null;
+    const clean = stripBrackets(std.mem.trim(u8, target, " \t"));
+    if (clean.len == 0 or allDigits(clean)) return null;
+    return checkCandidate(gpa, tool, clean, policy, true, false);
+}
+
 fn findCommand(words: []const []const u8) ?usize {
     var i: usize = 0;
     while (i < words.len and isAssignment(words[i])) i += 1;
@@ -234,15 +282,37 @@ fn findCommand(words: []const []const u8) ?usize {
         if (std.mem.eql(u8, tool, "env")) {
             i += 1;
             while (i < words.len and (words[i][0] == '-' or isAssignment(words[i]))) {
-                const consumes = std.mem.eql(u8, words[i], "-u") or std.mem.eql(u8, words[i], "--unset");
+                const consumes = std.mem.eql(u8, words[i], "-u") or std.mem.eql(u8, words[i], "--unset") or
+                    std.mem.eql(u8, words[i], "-C") or std.mem.eql(u8, words[i], "--chdir");
                 i += 1;
                 if (consumes and i < words.len) i += 1;
             }
             continue;
         }
-        if (wordIn(tool, "command exec nohup")) {
+        if (wordIn(tool, "command exec nohup time")) {
             i += 1;
             while (i < words.len and words[i].len > 0 and words[i][0] == '-') i += 1;
+            continue;
+        }
+        if (std.mem.eql(u8, tool, "nice")) {
+            i += 1;
+            while (i < words.len and words[i].len > 0 and words[i][0] == '-') {
+                const consumes = std.mem.eql(u8, words[i], "-n") or std.mem.eql(u8, words[i], "--adjustment");
+                i += 1;
+                if (consumes and i < words.len) i += 1;
+            }
+            continue;
+        }
+        if (std.mem.eql(u8, tool, "timeout")) {
+            i += 1;
+            while (i < words.len and words[i].len > 0 and words[i][0] == '-') {
+                const consumes = std.mem.eql(u8, words[i], "-s") or std.mem.eql(u8, words[i], "--signal") or
+                    std.mem.eql(u8, words[i], "-k") or std.mem.eql(u8, words[i], "--kill-after");
+                i += 1;
+                if (consumes and i < words.len) i += 1;
+            }
+            // Skip the positional duration argument.
+            if (i < words.len) i += 1;
             continue;
         }
         return i;
@@ -264,8 +334,8 @@ fn optionConsumesValue(arg: []const u8) bool {
     return wordIn(arg, "-d --data --data-ascii --data-binary --data-raw --data-urlencode " ++
         "-H --header -A --user-agent -e --referer -F --form --form-string " ++
         "-b --cookie -c --cookie-jar -o --output --output-document " ++
-        "-T --upload-file -u --user -x --proxy --proxy-user --resolve " ++
-        "--connect-to --cert --key --cacert --capath --interface " ++
+        "-T --upload-file -u --user --proxy-user " ++
+        "--cert --key --cacert --capath --interface " ++
         "--request-target -w --write-out -X --request --post-data --post-file " ++
         "--password --http-user --http-password --method --max-time " ++
         "--connect-timeout --retry --limit-rate");

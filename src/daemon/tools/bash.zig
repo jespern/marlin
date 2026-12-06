@@ -71,9 +71,10 @@ pub fn run(
         // behind symlinks (/tmp, /var).
         const real_workspace = try Io.Dir.realPathFileAbsoluteAlloc(io, cwd, arena);
         const real_temp = try Io.Dir.realPathFileAbsoluteAlloc(io, temp_root, arena);
-        // A workspace under a protected root cannot receive both its write
-        // grant and the read denial; refuse rather than run half-enforced.
-        if (protected.contains(real_workspace)) return error.SandboxWorkspaceProtected;
+        // A workspace (or temp root) under OR enclosing a protected root
+        // (such as cwd = $HOME) cannot safely receive write grants; refuse
+        // rather than run half-enforced.
+        if (protected.overlaps(real_workspace) or protected.overlaps(real_temp)) return error.SandboxWorkspaceProtected;
         for (sandbox_options.write_roots) |root| {
             const real = try Io.Dir.realPathFileAbsoluteAlloc(io, root, arena);
             if (!std.mem.eql(u8, root, real)) return error.SandboxWriteRootChanged;
