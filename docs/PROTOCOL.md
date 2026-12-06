@@ -15,9 +15,14 @@ proto_version: 6
 ## Connection lifecycle
 
 1. Client connects to the socket (`$MARLIN_SOCKET` > `$XDG_RUNTIME_DIR/marlin/
-   daemon.sock` > `~/.local/state/marlin/daemon.sock`).
-2. First message MUST be `hello`; anything else → `err{no_hello}`.
-   Version mismatch → `err{version}` and the client should disconnect.
+   daemon.sock` > `~/.local/state/marlin/daemon.sock`). The daemon verifies
+   peer UID (`getpeereid` / `SO_PEERCRED`) on accept.
+2. First message MUST be `hello` carrying either the `0600` `<daemon.sock>.token`
+   in `auth_token` (full client; `marlin _pipe` injects the remote host's token
+   for `--remote`) or a per-session `MARLIN_BRIDGE_TOKEN` in `bridge_token`
+   (guest approval/tool bridge scoped to its own `sid`). Anything else →
+   `err{no_hello}` or `err{unauthorized}`; version mismatch → `err{version}`
+   and the client should disconnect.
 3. Daemon replies `hello_ok`. After that, messages flow freely both ways.
 4. Disconnect is detected by EOF on either side. All client state
    (subscriptions) dies with the connection; sessions do NOT.
@@ -42,7 +47,7 @@ policy that failed open. Both default false when decoding an older daemon.
 
 | message | payload | reply |
 |---|---|---|
-| hello | proto_version, client_kind, lifecycle_events? | hello_ok or err |
+| hello | proto_version, client_kind, lifecycle_events?, auth_token?, bridge_token? | hello_ok or err |
 | web_status | — | web_status_result{enabled,state,url,logs}; bounded companion operational log |
 | web_control | enabled | ok/err; starts or stops the companion immediately (client persists `[web] enabled`) |
 | web_pair | — | web_status_result carrying a fresh 6-digit phone pairing code |
@@ -264,7 +269,7 @@ flag is read at export time, so it covers everything still in the outbox.
 | setup_result {model,session_updated} | reply to `setup_apply`; confirms the durable default and whether a fresh empty placeholder session was updated directly |
 | interrupt_result {sid, active, already_requested, request_count, pending_ms, phase_ms, phase} | opt-in cancellation acknowledgement; reports the current starting/context/provider/approval/tool/child/compaction/finishing phase and its age; repeated interrupts also report elapsed cancellation time |
 | ok {request_id?} | generic ack; non-zero for a correlated input reply |
-| err {code, msg, request_id?} | bad_msg, no_hello, version, no_session, busy, archived, bad_approval, approval_pending, reboot_pending, handover, restarting (a request reached a daemon mid-handover), line_too_long, response_too_large; non-zero for a correlated input rejection |
+| err {code, msg, request_id?} | bad_msg, no_hello, unauthorized, version, no_session, busy, archived, bad_approval, approval_pending, reboot_pending, handover, restarting (a request reached a daemon mid-handover), line_too_long, response_too_large; non-zero for a correlated input rejection |
 | shell_opened {shell_id, request_id?, command?} | reply to `shell_open` / `shell_attach` |
 | shell_snapshot {shell_id, data_base64} | full libghostty-vt terminal snapshot sent on attach or catch-up |
 | shell_output {shell_id, data_base64} | live PTY output chunk; acknowledge with `shell_ack` |

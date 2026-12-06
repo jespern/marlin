@@ -406,7 +406,7 @@
     </p>
     <div class="hero-meta">
       <a class="gh-btn" href="https://github.com/jespern/marlin"><svg class="ico" aria-hidden="true"><use href="#ico-github"/></svg>jespern/marlin</a>
-      <p class="release-line">Latest release &nbsp;·&nbsp; <a href="https://github.com/jespern/marlin/releases/tag/v0.2.2">v0.2.2</a></p>
+      <p class="release-line">Latest release &nbsp;·&nbsp; <a href="https://github.com/jespern/marlin/releases/tag/v0.3.0">v0.3.0</a></p>
     </div>
     <div class="install">
       <div class="tabs" role="tablist" aria-label="Install method">
@@ -607,7 +607,25 @@ $ marlin inspect 63df --json</pre>
     <div class="body">
       <h2>What changed.</h2>
       <div class="release">
-      <h3>v0.2.2 <span class="date">· 2026-11-15</span></h3>
+      <h3>v0.3.0 <span class="date">· 2026-12-06</span></h3>
+      <ul class="starlist">
+      <li><b>graceful daemon handovers</b>: <code class="inline">/reboot</code> and <code class="inline">!rb</code> hand open client sockets, live shells, and running Claude Code, Codex, and Antigravity turns (including subagents and parked approvals/questions) straight across to the new daemon without dropping your terminal</li>
+      <li><b>Antigravity guest</b>: <code class="inline">agy/*</code> joins Claude Code, Codex, and Muse Code via <code class="inline">agy acp</code>, with background commands, subagents, live catalog discovery, handover, and cost tracking</li>
+      <li><b>cross-session agents &amp; <code class="inline">/mcp</code> server</b>: agents in any session — native or guest — can list, read, message, and wait on other sessions; guest sessions can now run <code class="inline">/review</code> councils and <code class="inline">task</code>/<code class="inline">task_batch</code>; Marlin serves MCP at <code class="inline">POST /mcp</code> for external assistants, and MCP servers that update their tools are re-listed without a restart</li>
+      <li><b>inline images</b>: PNG and JPEG images draw inline in the transcript (Kitty graphics) and in the phone app with click/tap-to-zoom, and agents can display files with <code class="inline">show_image</code></li>
+      <li><b>phone app</b>: live interactive shells for paired devices (resizing with the keyboard and surviving sleep), multiple <code class="inline">[web] listen</code> addresses, <code class="inline">/runtime</code> controls, persistent drafts and reading positions, and a modular ES-module rewrite with automated tests</li>
+      <li><b>TUI &amp; workflow</b>: queued messages pin at the top across every device with <code class="inline">Up</code> edit, cancel, and immediate send; <code class="inline">/group</code> and <code class="inline">/move</code> organize tabs; <code class="inline">!! &lt;command&gt;</code> runs one command in the session's shell; clickable status-bar <code class="inline">ctx %</code> compacts; repeated tool calls fold with <code class="inline">×N</code>; nested inline Markdown and <code class="inline">file://</code> OSC 8 links; in-session first-run bootstrap replaces the blocking modal; faster <code class="inline">LineView</code> rendering and tab-switch caching</li>
+      <li><b>voice &amp; remote</b>: native macOS AudioQueue dictation stops clipping opening words; <code class="inline">/voice</code> sets up and transcribes on the daemon host over <code class="inline">--remote</code>; <code class="inline">!</code> runs in the remote shell like <code class="inline">!!</code>; remote <code class="inline">/reboot</code> and <code class="inline">!rb</code> stay attached and reconnect cleanly</li>
+      <li><b>cost, storage &amp; permissions</b>: <code class="inline">marlin diagnostics --cost</code> compares guest spend against standalone CLI logs; bounded telemetry retention and event-driven idle auto-GC (<code class="inline">[storage]</code>); persisted per-project write-root permissions (<code class="inline">/permissions allow</code>)</li>
+      <li><b>security hardening</b>: pre-0.3 adversarial audit across the daemon, sandbox, web companion, guests, and tools — peer-UID + <code class="inline">0600</code> token authentication on <code class="inline">daemon.sock</code> (and scoped per-session guest bridge tokens), web XSS/CSP/Origin/CSRF and <code class="inline">/send</code> allowlist hardening, SSRF blocking on <code class="inline">fetch</code> and remote OAuth, stricter Seatbelt/Landlock/symlink/protected-path containment, scrubbed guest/shell environments, non-blocking PTY writes, and <code class="inline">0700</code>/<code class="inline">0600</code> state/temp/atomic-credential permissions</li>
+      <li><b>changed defaults</b>: the <code class="inline">[web]</code> companion is now off by default (enable with <code class="inline">/web enable</code>); user global skills (<code class="inline">~/.config/marlin/skills</code>) take precedence over repo-local skills; untrusted MCP <code class="inline">readOnlyHint</code> no longer bypasses approval on mutating servers; raw clients connecting to <code class="inline">daemon.sock</code> must present <code class="inline">&lt;daemon.sock&gt;.token</code> in <code class="inline">hello</code></li>
+      <li><b>under the hood</b>: Zig 0.17.1, vendored SQLite 3.54.1, LibYAML 0.2.7, updated Ghostty / libvaxis / zig-regex, plus a new real-TTY end-to-end test suite</li>
+      <li><a href="https://github.com/jespern/marlin/releases/tag/v0.3.0">release on GitHub</a></li>
+      </ul>
+      </div>
+
+      <details class="release">
+      <summary>v0.2.2 <span class="date">· 2026-11-15</span></summary>
       <ul class="starlist">
       <li><b>the phone app, off Tailscale</b>: put the web companion behind any reverse proxy and pair a phone once with a six-digit code (<code class="inline">/web pair</code>, or <code class="inline">p</code> on the Web tab); unpairing cuts its live streams at once. <code class="inline">[web] listen</code>, <code class="inline">hosts</code>, and <code class="inline">proxy</code> replace <code class="inline">tailscale = true</code>, which is now ignored: see docs/MOBILE.md</li>
       <li><b>the phone app, like the TUI</b>: the TUI's colors, tool rows, and "Ran N commands" folds; questions, approvals, and Plan offers answered from the phone; image attachments; a multi-line composer with one draft per session; status with context, credits, and cwd; session marks; and it never scrolls away from what you're reading</li>
@@ -622,7 +640,7 @@ $ marlin inspect 63df --json</pre>
       <li><b>fixes</b>: Claude Code <code class="inline">/compact</code> no longer hangs, recaps and the context gauge survive tab switches, reattach, and restarts, and CLI output redirected to a file keeps every line</li>
       <li><a href="https://github.com/jespern/marlin/releases/tag/v0.2.2">release on GitHub</a></li>
       </ul>
-      </div>
+      </details>
 
       <details class="release">
       <summary>v0.2.1 <span class="date">· 2026-11-08</span></summary>
