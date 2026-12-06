@@ -35,6 +35,9 @@ marlin/
 │   ├── daemon/
 │   │   ├── daemon.zig         # listener, client registry, event fan-out, dispatcher;
 │   │   │                      #   owns the live Session structs; NORMATIVE thread inventory
+│   │   ├── client_msg.zig     # wire-protocol client message domain handlers
+│   │   ├── catalog.zig        # OpenRouter + guest model catalog fetch/parsing
+│   │   ├── agent_tools.zig    # inter-session tools, external attention/approve/answer, bridged tasks
 │   │   ├── handover.zig       # graceful restart handover (socket, lock, shells, client move)
 │   │   ├── store.zig          # SQLite: blocks, sessions, blobs, attention, telemetry
 │   │   ├── loop.zig           # NATIVE agent turn: assemble→stream→tools→repeat; steer queue
@@ -85,7 +88,7 @@ marlin/
 │   ├── client/
 │   │   ├── attach.zig         # socket/ssh transports, autostart handshake, hello
 │   │   ├── pipe.zig           # `marlin _pipe`: stdio↔daemon.sock bridge (remote far end)
-│   │   ├── tui.zig / draw.zig / session_view.zig  # TUI state, event loop, chrome, rendering
+│   │   ├── tui.zig / draw.zig / session_view.zig / daemon_dispatch.zig / voice_ui.zig
 │   │   ├── commands.zig       # / and ! command table, completion, command handlers
 │   │   ├── keys.zig           # key/mouse dispatch, vim operators (VimState), copy-mode keys
 │   │   ├── setup.zig          # /setup provider onboarding wizard (SetupState)
