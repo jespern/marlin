@@ -80,7 +80,8 @@ const cost_report = @import("cost_report.zig");
 const codex = @import("provider/codex.zig");
 const muse = @import("provider/muse.zig");
 const agy = @import("provider/agy.zig");
-const guest_models = @import("guest_models.zig");
+const catalog_mod = @import("catalog.zig");
+const agent_tools = @import("agent_tools.zig");
 const http = @import("provider/http.zig");
 const process_io = @import("process_io.zig");
 const plugins = @import("plugins.zig");
@@ -105,7 +106,7 @@ const round_checkpoint_prompt =
     \\Continue the current task from the durable transcript. An internal worker-round checkpoint was reached; this is not a user-requested stop. Resume the existing plan and work through completion, then give the user the final answer.
 ;
 
-fn envReady(environ: *const std.process.Environ.Map, name: []const u8) bool {
+pub fn envReady(environ: *const std.process.Environ.Map, name: []const u8) bool {
     const value = environ.get(name) orelse return false;
     return value.len > 0;
 }
@@ -138,12 +139,8 @@ const ChildStart = struct {
     future: *TaskFuture,
 };
 
-pub const CatalogModel = struct {
-    id: []u8,
-    input_per_million: ?f64 = null,
-    output_per_million: ?f64 = null,
-    tiered: bool = false,
-};
+pub const CatalogModel = catalog_mod.CatalogModel;
+pub const parseCatalog = catalog_mod.parseCatalog;
 
 const git_status = @import("git_status.zig");
 const GitResult = struct { client_id: u64, sid: u64, cwd: []u8, snapshot: git_status.Snapshot, at_ms: i64 };
@@ -419,7 +416,7 @@ const TaskFuture = struct {
     }
 
     /// Result ownership transfers to the waiting turn on success.
-    fn resolve(self: *TaskFuture, io: Io, output: []const u8, owned: bool, status: block.ToolStatus) bool {
+    pub fn resolve(self: *TaskFuture, io: Io, output: []const u8, owned: bool, status: block.ToolStatus) bool {
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
         if (self.done) return false;
@@ -434,15 +431,15 @@ const TaskFuture = struct {
 
 /// Where an agent tool's answer goes: a native turn parked on its future, or
 /// the bridge connection a guest's call came in on.
-const AgentReply = union(enum) {
+pub const AgentReply = union(enum) {
     future: *TaskFuture,
     client: struct { client_id: u64, request_id: u64 },
 };
 /// wait_for_session: `caller` waits for `target`'s turn to end.
 const AgentWait = struct { caller: u64, target: u64, reply: AgentReply };
-const AgentResult = struct { text: []const u8, status: block.ToolStatus = .ok, parked: bool = false };
+pub const AgentResult = struct { text: []const u8, status: block.ToolStatus = .ok, parked: bool = false };
 
-const BridgeTaskSlot = struct {
+pub const BridgeTaskSlot = struct {
     done: bool = false,
     output: ?[]const u8 = null,
     output_owned: bool = true,
@@ -452,7 +449,7 @@ const BridgeTaskSlot = struct {
 /// One parked `task` or `task_batch` call from a guest session's MCP bridge.
 /// Dispatcher-owned: created in runBridgeTask, filled as children complete,
 /// replied and freed when `remaining` reaches zero (or dropped on disconnect).
-const BridgeTaskBatch = struct {
+pub const BridgeTaskBatch = struct {
     caller_sid: u64,
     reply: AgentReply,
     is_batch: bool,
@@ -1411,7 +1408,7 @@ pub const Daemon = struct {
         self.events.push(self.io, .{ .shell_settled = .{ .shell_id = shell.id } }) catch {};
     }
 
-    fn lookupClient(self: *Daemon, id: u64) ?*Client {
+    pub fn lookupClient(self: *Daemon, id: u64) ?*Client {
         self.clients_mutex.lockUncancelable(self.io);
         defer self.clients_mutex.unlock(self.io);
         return self.clients.get(id);
@@ -1547,7 +1544,7 @@ pub const Daemon = struct {
         return seq;
     }
 
-    fn sendTo(self: *Daemon, client: *Client, msg: proto.DaemonMsg) void {
+    pub fn sendTo(self: *Daemon, client: *Client, msg: proto.DaemonMsg) void {
         _ = self.sendToTracked(client, msg);
     }
 
@@ -4890,7 +4887,7 @@ pub const Daemon = struct {
         );
     }
 
-    fn startChildWithWaiter(
+    pub fn startChildWithWaiter(
         self: *Daemon,
         parent_sid: u64,
         parent_block_id: ?u64,
@@ -4970,7 +4967,7 @@ pub const Daemon = struct {
     /// unresolvable model would otherwise die pre-loop and leave a blank
     /// err-state session behind. Provider-native ids returned by APIs (for
     /// example openai/gpt-5.2) inherit the parent's gateway when it has one.
-    fn resolveTaskModel(self: *Daemon, parent_model: []const u8, requested: []const u8) ResolvedTaskModel {
+    pub fn resolveTaskModel(self: *Daemon, parent_model: []const u8, requested: []const u8) ResolvedTaskModel {
         if (requested.len == 0)
             return .{ .err = .{ .text = "error: task model must not be empty", .owned = false } };
         if (registry.resolve(self.gpa, self.environ, self.cfg, requested)) |probe| {
@@ -5070,7 +5067,7 @@ pub const Daemon = struct {
         return self.startTurnJob(session, instructions, &.{}, true, null, true, null);
     }
 
-    fn startTurnJob(
+    pub fn startTurnJob(
         self: *Daemon,
         session: *Session,
         text: []const u8,
@@ -6174,7 +6171,7 @@ pub const Daemon = struct {
     /// Answer a parked Claude Code bridge prompt (no-op for unknown ids).
     /// Replies to the waiting bridge client and returns the session's public
     /// state to running — the delegated turn itself never stopped.
-    fn resolveCcPending(self: *Daemon, session: *Session, approval_id: u64, verdict: approval.Verdict) void {
+    pub fn resolveCcPending(self: *Daemon, session: *Session, approval_id: u64, verdict: approval.Verdict) void {
         const pending = session.cc_pending orelse return;
         if (pending.approval_id != approval_id) return;
         session.cc_pending = null;
@@ -6212,7 +6209,7 @@ pub const Daemon = struct {
     }
 
     /// Answer a parked bridge ask_user question (no-op for unknown ids).
-    fn resolveCcQuestion(self: *Daemon, session: *Session, question_id: u64, answer: ?[]const u8) void {
+    pub fn resolveCcQuestion(self: *Daemon, session: *Session, question_id: u64, answer: ?[]const u8) void {
         const pending = session.cc_question_pending orelse return;
         if (pending.approval_id != question_id) return;
         session.cc_question_pending = null;
@@ -6327,7 +6324,7 @@ pub const Daemon = struct {
     }
 
     /// After any change to a session's queue: every subscriber gets it whole.
-    fn publishQueue(self: *Daemon, session: *Session) void {
+    pub fn publishQueue(self: *Daemon, session: *Session) void {
         const line = self.queuedLine(session, true) orelse return;
         defer self.gpa.free(line);
         self.fanOutLine(session.id, line);
@@ -6422,19 +6419,18 @@ pub const Daemon = struct {
         self.sendTo(client, .{ .council_list_result = .{ .councils = infos } });
     }
 
-    // ---- tools for other sessions (tools/sessions.zig) ----------------
+    // ---- tools for other sessions (agent_tools.zig) -------------------
 
-    /// Run one agent tool call from session `caller_sid`, or with sid 0 from
-    /// the assistant outside Marlin named `outside`, and answer it, now or
-    /// (wait_for_session on a working session) when that turn ends.
-    fn agentTool(self: *Daemon, caller_sid: u64, outside: []const u8, name: []const u8, args_json: []const u8, reply: AgentReply) void {
-        var arena_state = std.heap.ArenaAllocator.init(self.gpa);
-        defer arena_state.deinit();
-        const arena = arena_state.allocator();
-        const result = self.runAgentTool(arena, caller_sid, outside, name, args_json, reply) catch |err|
-            AgentResult{ .text = std.fmt.allocPrint(arena, "error: {t}", .{err}) catch "error", .status = .err };
-        if (!result.parked) self.finishAgentTool(reply, result.text, result.status);
-    }
+    const agentTool = agent_tools.agentTool;
+    const finishAgentTool = agent_tools.finishAgentTool;
+    const answerApproval = agent_tools.answerApproval;
+    const answerQuestion = agent_tools.answerQuestion;
+    pub const resolveAgentWaits = agent_tools.resolveAgentWaits;
+    const releaseAgentWaits = agent_tools.releaseAgentWaits;
+    const releaseWaitsForInput = agent_tools.releaseWaitsForInput;
+    const dropClientAgentWaits = agent_tools.dropClientAgentWaits;
+    const resolveBridgeTaskSlot = agent_tools.resolveBridgeTaskSlot;
+    const dropClientBridgeTasks = agent_tools.dropClientBridgeTasks;
 
     fn hostName(buf: *[256]u8) []const u8 {
         buf.* = @splat(0);
@@ -6496,574 +6492,6 @@ pub const Daemon = struct {
         };
     }
 
-    fn finishAgentTool(self: *Daemon, reply: AgentReply, output: []const u8, status: block.ToolStatus) void {
-        switch (reply) {
-            .future => |future| {
-                if (self.gpa.dupe(u8, output)) |owned| {
-                    if (!future.resolve(self.io, owned, true, status)) self.gpa.free(owned);
-                } else |_| {
-                    _ = future.resolve(self.io, "error: out of memory", false, .err);
-                }
-            },
-            .client => |c| if (self.lookupClient(c.client_id)) |client|
-                self.sendTo(client, .{ .agent_tool_result = .{ .request_id = c.request_id, .output = output, .status = status } }),
-        }
-    }
-
-    const AgentPeer = struct { sid: u64, handle: []const u8, title: []const u8, model: []const u8, cwd: []const u8, state: proto.SessionState, parent: bool };
-
-    fn runAgentTool(self: *Daemon, arena: std.mem.Allocator, caller_sid: u64, outside: []const u8, name: []const u8, args_json: []const u8, reply: AgentReply) !AgentResult {
-        if (task_tool.isTool(name)) return self.runBridgeTask(arena, caller_sid, name, args_json, reply);
-        const from_outside = caller_sid == 0;
-        if (from_outside and outside.len == 0) return .{ .text = "error: name the caller", .status = .err };
-        // Answering prompts and reading the log are for the user's own
-        // assistant outside Marlin, never for one session about another.
-        if (attention.isTool(name) and !from_outside) return .{ .text = "error: unknown tool", .status = .err };
-        const rows = try self.store.listSessions(false);
-        defer {
-            for (rows) |row| row.deinit(self.gpa);
-            self.gpa.free(rows);
-        }
-        const infos = try self.sessionInfos(rows);
-        defer self.freeSessionInfos(infos);
-        const known = try arena.alloc(u64, infos.len);
-        for (infos, known) |info, *id| id.* = info.sid;
-        const peers = try arena.alloc(AgentPeer, infos.len);
-        for (infos, peers) |info, *peer| {
-            var buf: session_handle.Full = undefined;
-            peer.* = .{
-                .sid = info.sid,
-                .handle = try arena.dupe(u8, session_handle.display(&buf, info.sid, known)),
-                .title = try arena.dupe(u8, if (info.title.len > 0) info.title else "(untitled)"),
-                .model = try arena.dupe(u8, info.model),
-                .cwd = try arena.dupe(u8, info.cwd),
-                .state = info.state,
-                .parent = info.parent_sid != null,
-            };
-        }
-        const me: AgentPeer = if (from_outside) .{ .sid = 0, .handle = "", .title = outside, .model = "", .cwd = "", .state = .idle, .parent = false } else for (peers) |peer| {
-            if (peer.sid == caller_sid) break peer;
-        } else return .{ .text = "error: this session is not in the session list", .status = .err };
-
-        if (std.mem.eql(u8, name, attention.attention_name)) return .{ .text = try self.attentionLog(arena, args_json, peers, known) };
-
-        if (std.mem.eql(u8, name, sessions_tool.list_name)) {
-            var out: std.ArrayList(u8) = .empty;
-            if (from_outside)
-                try out.appendSlice(arena, "Marlin sessions:\n")
-            else
-                try out.print(arena, "You are {s} \"{s}\" ({s}). Other sessions:\n", .{ me.handle, me.title, me.model });
-            var others: usize = 0;
-            for (peers) |peer| {
-                if (peer.sid == caller_sid) continue;
-                others += 1;
-                try out.print(arena, "\n{s}  {s}  {s}  \"{s}\"  {s}{s}", .{
-                    peer.handle,                                  agentStateLabel(peer.state), peer.model, peer.title, peer.cwd,
-                    if (peer.parent) "  (child session)" else "",
-                });
-            }
-            if (others == 0) try out.appendSlice(arena, "\n(none)");
-            return .{ .text = out.items };
-        }
-
-        const handle_query = blk: {
-            const parsed = std.json.parseFromSliceLeaky(sessions_tool.HandleArgs, arena, args_json, .{ .ignore_unknown_fields = true }) catch
-                return .{ .text = "error: give the session's handle (see `sessions`)", .status = .err };
-            break :blk std.mem.trim(u8, parsed.handle, " \t\r\n");
-        };
-        const target_sid = session_handle.resolve(handle_query, known) catch |err| return .{ .text = switch (err) {
-            error.PrefixTooShort => "error: that handle is too short; use at least 4 characters",
-            error.InvalidHandle => "error: that is not a session handle (see `sessions`)",
-            error.NotFound => "error: no session has that handle (see `sessions`)",
-            error.Ambiguous => "error: that handle matches more than one session; use more characters",
-        }, .status = .err };
-        const target = for (peers) |peer| {
-            if (peer.sid == target_sid) break peer;
-        } else unreachable;
-        if (std.mem.eql(u8, name, sessions_tool.read_name)) {
-            const args = std.json.parseFromSliceLeaky(sessions_tool.ReadArgs, arena, args_json, .{ .ignore_unknown_fields = true }) catch
-                sessions_tool.ReadArgs{ .handle = handle_query };
-            const last = std.math.clamp(args.last orelse sessions_tool.default_read_blocks, 1, sessions_tool.max_read_blocks);
-            var blocks: std.ArrayList(block.Block) = .empty;
-            try self.store.loadTailInto(arena, &blocks, target_sid, @intCast(last));
-            const tail = try sessions_tool.transcriptTail(arena, blocks.items);
-            return .{ .text = try std.fmt.allocPrint(arena, "{s} \"{s}\" ({s}), {s}, in {s}:\n\n{s}", .{
-                target.handle,                               target.title, target.model, agentStateLabel(target.state), target.cwd,
-                if (tail.len > 0) tail else "(nothing yet)",
-            }) };
-        }
-
-        // Reading one's own transcript is fine; messaging or waiting on
-        // oneself would only loop or wait on this very turn.
-        if (target_sid == caller_sid) return .{ .text = "error: that handle is this session", .status = .err };
-
-        if (std.mem.eql(u8, name, sessions_tool.message_name)) {
-            const args = std.json.parseFromSliceLeaky(sessions_tool.MessageArgs, arena, args_json, .{ .ignore_unknown_fields = true }) catch
-                return .{ .text = "error: give handle and text", .status = .err };
-            const text = std.mem.trim(u8, args.text, " \t\r\n");
-            if (text.len == 0) return .{ .text = "error: the message is empty", .status = .err };
-            // An outside caller has no turn to count against and starts a
-            // chain rather than continuing one.
-            const caller: ?*Session = if (from_outside) null else (try self.getOrLoadSession(caller_sid)) orelse return error.NoSession;
-            const hops: u8 = if (caller) |c| @max(c.agent_hops, c.agent_hops_from.get(target_sid) orelse 0) +| 1 else 1;
-            if (hops > sessions_tool.max_hops) return .{ .text = try std.fmt.allocPrint(arena, "not sent: this would be hop {d} of a chain of agent messages, past the limit of {d}. Tell the user what you need instead.", .{ hops, sessions_tool.max_hops }), .status = .denied };
-            const session = (try self.getOrLoadSession(target_sid)) orelse return error.NoSession;
-            if (session.pause_requested.load(.acquire) or self.pending_reboot != null)
-                return .{ .text = "not sent: that session is paused", .status = .err };
-            if (self.sessionShell(target_sid) != null)
-                return .{ .text = "not sent: that session is a shell right now", .status = .err };
-            const busy = session.state == .running or session.state == .awaiting_approval;
-            // A message that starts a turn makes that turn the user's next
-            // read in this session: ask for a short close, not a repeat.
-            const brief = !busy and self.cfg.ui_brief_agent_replies;
-            const message = if (from_outside) try sessions_tool.outsideMessageText(arena, outside, text) else try sessions_tool.messageText(arena, me.handle, me.title, me.model, text, brief);
-            // The transcript shows the sender's words, folded under who sent
-            // them; the model reads the message with its reply instructions.
-            const sender = if (from_outside) outside else try sessions_tool.senderLabel(arena, me.handle, me.title);
-            if (busy) {
-                var owned = try self.prepareSteerInput(session.model, message, text, &.{});
-                owned.from = self.gpa.dupe(u8, sender) catch |err| {
-                    owned.deinit(self.gpa);
-                    return err;
-                };
-                session.steer_mutex.lockUncancelable(self.io);
-                if (!session.steer_accepting) {
-                    session.steer_mutex.unlock(self.io);
-                    owned.deinit(self.gpa);
-                    return .{ .text = "not sent: that session is finishing its turn; try again in a moment, or wait_for_session first", .status = .err };
-                }
-                session.steer_queue.append(self.gpa, .{ .id = ids.next(self.io), .input = owned }) catch |err| {
-                    session.steer_mutex.unlock(self.io);
-                    owned.deinit(self.gpa);
-                    return err;
-                };
-                session.steer_mutex.unlock(self.io);
-                // It lands in a turn that has its own chain: only a message
-                // back to this sender continues this one.
-                if (caller != null) {
-                    const got = try session.agent_hops_from.getOrPut(self.gpa, caller_sid);
-                    got.value_ptr.* = if (got.found_existing) @max(got.value_ptr.*, hops) else hops;
-                }
-                self.publishQueue(session);
-                self.releaseWaitsForInput(target_sid, sender);
-                return .{ .text = try std.fmt.allocPrint(arena, "Delivered to {s} \"{s}\". It is busy and reads it between its steps. Call wait_for_session to get its answer.", .{ target.handle, target.title }) };
-            }
-            session.startAgentChain(hops);
-            self.startTurnJob(session, message, &.{}, false, text, false, sender) catch |err| {
-                if (err == error.SessionBusy) return .{ .text = "not sent: that session just started a turn; try again", .status = .err };
-                return err;
-            };
-            return .{ .text = try std.fmt.allocPrint(arena, "Delivered to {s} \"{s}\". It was idle and has started on it. Call wait_for_session to get its answer.", .{ target.handle, target.title }) };
-        }
-
-        if (std.mem.eql(u8, name, sessions_tool.wait_name)) {
-            if (target.state == .running or target.state == .awaiting_approval) {
-                for (self.agent_waits.items) |w| if (w.caller == target_sid and w.target == caller_sid)
-                    return .{ .text = try std.fmt.allocPrint(arena, "not waiting: {s} is waiting for you, so neither would ever finish. Answer it with message_session instead.", .{target.handle}), .status = .err };
-                try self.agent_waits.append(self.gpa, .{ .caller = caller_sid, .target = target_sid, .reply = reply });
-                return .{ .text = "", .parked = true };
-            }
-            return .{ .text = try self.agentWaitAnswer(arena, target_sid) };
-        }
-
-        if (std.mem.eql(u8, name, attention.approve_name)) {
-            const args = std.json.parseFromSliceLeaky(attention.ApproveArgs, arena, args_json, .{ .ignore_unknown_fields = true }) catch
-                return .{ .text = "error: give handle, approval_id and decision", .status = .err };
-            const verdict: approval.Verdict = if (std.mem.eql(u8, args.decision, "allow")) .approved else if (std.mem.eql(u8, args.decision, "deny")) .denied else return .{ .text = "error: decision is allow or deny", .status = .err };
-            const waiting = self.waitingOn(arena, target_sid, .approval, args.approval_id) orelse
-                return .{ .text = try std.fmt.allocPrint(arena, "not answered: {s} is not waiting on that approval (any more); see attention", .{target.handle}), .status = .err };
-            self.answerApproval(waiting.session, waiting.id, verdict);
-            return .{ .text = try std.fmt.allocPrint(arena, "{s} in {s} \"{s}\".", .{ if (verdict == .approved) "Allowed" else "Denied", target.handle, target.title }) };
-        }
-
-        if (std.mem.eql(u8, name, attention.answer_name)) {
-            const args = std.json.parseFromSliceLeaky(attention.AnswerArgs, arena, args_json, .{ .ignore_unknown_fields = true }) catch
-                return .{ .text = "error: give handle, question_id and answer", .status = .err };
-            const answer = std.mem.trim(u8, args.answer, " \t\r\n");
-            if (answer.len == 0 or answer.len > 8192) return .{ .text = "error: answers are 1..8192 bytes", .status = .err };
-            const waiting = self.waitingOn(arena, target_sid, .question, args.question_id) orelse
-                return .{ .text = try std.fmt.allocPrint(arena, "not answered: {s} is not waiting on that question (any more); see attention", .{target.handle}), .status = .err };
-            try self.answerQuestion(waiting.session, waiting.id, answer);
-            return .{ .text = try std.fmt.allocPrint(arena, "Answered {s} \"{s}\".", .{ target.handle, target.title }) };
-        }
-        return .{ .text = "error: unknown tool", .status = .err };
-    }
-
-    /// The `attention` tool: logged moments after `after`, each with its
-    /// session's handle and title.
-    fn attentionLog(self: *Daemon, arena: std.mem.Allocator, args_json: []const u8, peers: []const AgentPeer, known: []const u64) ![]const u8 {
-        const args = std.json.parseFromSliceLeaky(attention.AttentionArgs, arena, args_json, .{ .ignore_unknown_fields = true }) catch attention.AttentionArgs{};
-        const latest = try self.store.lastAttentionSeq();
-        // Sequence numbers have no gaps (only the oldest are pruned), so the
-        // newest N start right after latest - N.
-        const after = args.after orelse if (args.last) |n| latest -| std.math.clamp(n, 1, attention.max_limit) else 0;
-        const limit = std.math.clamp(args.limit orelse args.last orelse attention.default_limit, 1, attention.max_limit);
-        const rows = try self.store.attentionAfter(after, limit);
-        defer {
-            for (rows) |row| row.deinit(self.gpa);
-            self.gpa.free(rows);
-        }
-        const events = try arena.alloc(attention.Event, rows.len);
-        for (rows, events) |row, *event| {
-            var buf: session_handle.Full = undefined;
-            const title = for (peers) |peer| {
-                if (peer.sid == row.sid) break peer.title;
-            } else "";
-            event.* = .{
-                .seq = row.seq,
-                .at_ms = row.at_ms,
-                .handle = try arena.dupe(u8, session_handle.display(&buf, row.sid, known)),
-                .title = title,
-                .kind = try arena.dupe(u8, row.kind),
-                .detail = try arena.dupe(u8, row.detail),
-            };
-        }
-        return attention.eventsJson(arena, latest, events);
-    }
-
-    const Waiting = struct { session: *Session, id: u64 };
-
-    /// Session `sid` when it is waiting on exactly this approval or question.
-    fn waitingOn(self: *Daemon, arena: std.mem.Allocator, sid: u64, kind: attention.Kind, id: []const u8) ?Waiting {
-        const session = self.sessions.get(sid) orelse return null;
-        const line = session.pending_approval_line orelse return null;
-        const waiting = attention.pending(arena, line) orelse return null;
-        if (waiting.kind != kind or !std.mem.eql(u8, waiting.id, std.mem.trim(u8, id, " \t\r\n"))) return null;
-        return .{ .session = session, .id = std.fmt.parseInt(u64, waiting.id, 10) catch return null };
-    }
-
-    /// Decide approval `id`, whoever asked: the native gate, else a parked
-    /// Claude Code bridge prompt (same approval bar, different waiter).
-    /// First decision wins; stale ones are ignored.
-    fn answerApproval(self: *Daemon, session: *Session, id: u64, verdict: approval.Verdict) void {
-        if (!session.gate.resolve(self.io, id, verdict))
-            self.resolveCcPending(session, id, verdict);
-    }
-
-    /// Answer question `id`: the native gate, else a parked bridge question.
-    /// First answer wins.
-    fn answerQuestion(self: *Daemon, session: *Session, id: u64, answer: []const u8) !void {
-        const copy = try self.gpa.dupe(u8, answer);
-        if (session.question_gate.resolve(self.io, id, copy)) {
-            // The turn thread resumes and pushes turn_resumed itself.
-        } else {
-            self.gpa.free(copy);
-            self.resolveCcQuestion(session, id, answer);
-        }
-    }
-
-    /// What wait_for_session returns: the session's state and last reply.
-    fn agentWaitAnswer(self: *Daemon, arena: std.mem.Allocator, sid: u64) ![]const u8 {
-        var blocks: std.ArrayList(block.Block) = .empty;
-        try self.store.loadTailInto(arena, &blocks, sid, 50);
-        const state: proto.SessionState = if (self.sessions.get(sid)) |s| s.state else .idle;
-        const last = sessions_tool.lastReply(blocks.items) orelse "(it has not replied yet)";
-        return std.fmt.allocPrint(arena, "It is {s}. Its last reply:\n\n{s}", .{ agentStateLabel(state), last });
-    }
-
-    /// `sid`'s turn ended (or it went away): answer everyone waiting on it.
-    pub fn resolveAgentWaits(self: *Daemon, sid: u64) void {
-        var i: usize = 0;
-        while (i < self.agent_waits.items.len) {
-            const w = self.agent_waits.items[i];
-            if (w.target != sid) {
-                i += 1;
-                continue;
-            }
-            _ = self.agent_waits.orderedRemove(i);
-            var arena_state = std.heap.ArenaAllocator.init(self.gpa);
-            defer arena_state.deinit();
-            const text = self.agentWaitAnswer(arena_state.allocator(), sid) catch "error: could not read that session";
-            self.finishAgentTool(w.reply, text, .ok);
-        }
-    }
-
-    /// `caller` stops waiting (interrupted): answer its waits with `text`.
-    fn releaseAgentWaits(self: *Daemon, caller: u64, text: []const u8, status: block.ToolStatus) void {
-        var i: usize = 0;
-        while (i < self.agent_waits.items.len) {
-            const w = self.agent_waits.items[i];
-            if (w.caller != caller) {
-                i += 1;
-                continue;
-            }
-            _ = self.agent_waits.orderedRemove(i);
-            self.finishAgentTool(w.reply, text, status);
-        }
-    }
-
-    /// Input reached session `sid` while it may be parked in wait_for_session:
-    /// end those waits, so it takes its next step and reads the input. Left
-    /// waiting, it held every message (often from the very session it waited
-    /// on) and everything the user typed until that other turn ended.
-    fn releaseWaitsForInput(self: *Daemon, sid: u64, who: []const u8) void {
-        var i: usize = 0;
-        while (i < self.agent_waits.items.len) {
-            const w = self.agent_waits.items[i];
-            if (w.caller != sid) {
-                i += 1;
-                continue;
-            }
-            _ = self.agent_waits.orderedRemove(i);
-            var buf: session_handle.Full = undefined;
-            const handle = session_handle.display(&buf, w.target, &.{});
-            var arena_state = std.heap.ArenaAllocator.init(self.gpa);
-            defer arena_state.deinit();
-            const text = std.fmt.allocPrint(arena_state.allocator(), "Stopped waiting on {s}: {s} sent you a message, which you read next. {s} is still working; call wait_for_session again once you have dealt with the message.", .{ handle, who, handle }) catch "Stopped waiting: a message arrived for you, which you read next.";
-            self.finishAgentTool(w.reply, text, .ok);
-        }
-    }
-
-    /// A bridge connection went away: its waits have no one to answer.
-    fn dropClientAgentWaits(self: *Daemon, client_id: u64) void {
-        var i: usize = 0;
-        while (i < self.agent_waits.items.len) {
-            const w = self.agent_waits.items[i];
-            if (w.reply == .client and w.reply.client.client_id == client_id) {
-                _ = self.agent_waits.orderedRemove(i);
-            } else i += 1;
-        }
-    }
-
-    /// Bridged `task` / `task_batch` from a guest session's MCP server: spawn
-    /// durable read-only child session(s) on the dispatcher and park until all
-    /// complete, matching native TurnHooks.onTask / loop.runTaskBatch.
-    fn runBridgeTask(
-        self: *Daemon,
-        arena: std.mem.Allocator,
-        caller_sid: u64,
-        name: []const u8,
-        args_json: []const u8,
-        reply: AgentReply,
-    ) !AgentResult {
-        if (caller_sid == 0) return .{ .text = "error: task is only available inside a session", .status = .err };
-        const parent = (try self.getOrLoadSession(caller_sid)) orelse
-            return .{ .text = "error: parent session is not active", .status = .err };
-        if (parent.kind != .root) return .{ .text = "error: nested task calls are disabled", .status = .err };
-        if (parent.archived) return .{ .text = "error: parent session is archived", .status = .err };
-        if (parent.cancel.load(.acquire) or parent.pause_requested.load(.acquire))
-            return .{ .text = "error: cancelled", .status = .interrupted };
-
-        const is_batch = std.mem.eql(u8, name, task_tool.batch_spec_name);
-        if (!is_batch) {
-            const args = std.json.parseFromSliceLeaky(task_tool.Args, arena, args_json, .{
-                .ignore_unknown_fields = false,
-            }) catch return .{ .text = "error: task arguments do not match the schema", .status = .err };
-            if (std.mem.trim(u8, args.prompt, " \t\r\n").len == 0)
-                return .{ .text = "error: task prompt must not be empty", .status = .err };
-            if (args.max_rounds == 0 or args.max_rounds > 32)
-                return .{ .text = "error: task max_rounds must be between 1 and 32", .status = .err };
-            var model: ?[]u8 = null;
-            defer if (model) |m| self.gpa.free(m);
-            if (args.model) |requested| {
-                switch (self.resolveTaskModel(parent.model, requested)) {
-                    .ok => |resolved| model = resolved,
-                    .err => |msg| {
-                        defer if (msg.owned) self.gpa.free(msg.text);
-                        return .{ .text = try arena.dupe(u8, msg.text), .status = .err };
-                    },
-                }
-            }
-            try self.bridge_tasks.ensureUnusedCapacity(self.gpa, 1);
-            const batch = try self.gpa.create(BridgeTaskBatch);
-            const slots = self.gpa.alloc(BridgeTaskSlot, 1) catch |err| {
-                self.gpa.destroy(batch);
-                return err;
-            };
-            slots[0] = .{};
-            batch.* = .{
-                .caller_sid = caller_sid,
-                .reply = reply,
-                .is_batch = false,
-                .slots = slots,
-                .remaining = 1,
-            };
-            self.startChildWithWaiter(
-                caller_sid,
-                null,
-                args.prompt,
-                model,
-                args.effort,
-                args.max_rounds,
-                .{ .bridge = .{ .batch = batch, .index = 0 } },
-            ) catch |e| {
-                batch.deinit(self.gpa);
-                return .{ .text = try std.fmt.allocPrint(arena, "error: could not start child session: {t}", .{e}), .status = .err };
-            };
-            self.bridge_tasks.appendAssumeCapacity(batch);
-            return .{ .text = "", .parked = true };
-        }
-
-        const parsed = std.json.parseFromSliceLeaky(task_tool.BatchArgs, arena, args_json, .{
-            .ignore_unknown_fields = false,
-        }) catch return .{ .text = "error: task_batch arguments do not match the schema", .status = .err };
-        if (parsed.tasks.len < 2 or parsed.tasks.len > task_tool.max_batch_tasks)
-            return .{ .text = "error: task_batch requires between two and eight tasks", .status = .err };
-
-        try self.bridge_tasks.ensureUnusedCapacity(self.gpa, 1);
-        const batch = try self.gpa.create(BridgeTaskBatch);
-        const slots = self.gpa.alloc(BridgeTaskSlot, parsed.tasks.len) catch |err| {
-            self.gpa.destroy(batch);
-            return err;
-        };
-        @memset(slots, .{});
-        batch.* = .{
-            .caller_sid = caller_sid,
-            .reply = reply,
-            .is_batch = true,
-            .slots = slots,
-            .remaining = parsed.tasks.len,
-        };
-
-        for (parsed.tasks, 0..) |args, index| {
-            if (std.mem.trim(u8, args.prompt, " \t\r\n").len == 0) {
-                batch.slots[index] = .{
-                    .done = true,
-                    .output = "error: task prompt must not be empty",
-                    .output_owned = false,
-                    .status = .err,
-                };
-                batch.remaining -= 1;
-                continue;
-            }
-            if (args.max_rounds == 0 or args.max_rounds > 32) {
-                batch.slots[index] = .{
-                    .done = true,
-                    .output = "error: task max_rounds must be between 1 and 32",
-                    .output_owned = false,
-                    .status = .err,
-                };
-                batch.remaining -= 1;
-                continue;
-            }
-            var model: ?[]u8 = null;
-            defer if (model) |m| self.gpa.free(m);
-            if (args.model) |requested| {
-                switch (self.resolveTaskModel(parent.model, requested)) {
-                    .ok => |resolved| model = resolved,
-                    .err => |msg| {
-                        batch.slots[index] = .{ .done = true, .output = msg.text, .output_owned = msg.owned, .status = .err };
-                        batch.remaining -= 1;
-                        continue;
-                    },
-                }
-            }
-            self.startChildWithWaiter(
-                caller_sid,
-                null,
-                args.prompt,
-                model,
-                args.effort,
-                args.max_rounds,
-                .{ .bridge = .{ .batch = batch, .index = index } },
-            ) catch |e| {
-                if (std.fmt.allocPrint(self.gpa, "error: could not start child session: {t}", .{e})) |output| {
-                    batch.slots[index] = .{ .done = true, .output = output, .output_owned = true, .status = .err };
-                } else |_| {
-                    batch.slots[index] = .{ .done = true, .output = "error: could not start child session", .output_owned = false, .status = .err };
-                }
-                batch.remaining -= 1;
-            };
-        }
-
-        if (batch.remaining == 0) {
-            defer batch.deinit(self.gpa);
-            const formatted = self.formatBridgeTaskBatch(batch);
-            defer if (formatted.owned) self.gpa.free(formatted.output);
-            return .{ .text = try arena.dupe(u8, formatted.output), .status = formatted.status };
-        }
-        self.bridge_tasks.appendAssumeCapacity(batch);
-        return .{ .text = "", .parked = true };
-    }
-
-    const FormattedBatch = struct { output: []const u8, status: block.ToolStatus, owned: bool };
-
-    fn formatBridgeTaskBatch(self: *Daemon, batch: *const BridgeTaskBatch) FormattedBatch {
-        var arena_state = std.heap.ArenaAllocator.init(self.gpa);
-        defer arena_state.deinit();
-        const arena = arena_state.allocator();
-        const BatchResult = struct {
-            index: usize,
-            status: []const u8,
-            result: std.json.Value,
-        };
-        const results = arena.alloc(BatchResult, batch.slots.len) catch
-            return .{ .output = "error: task_batch out of memory", .status = .err, .owned = false };
-        var overall_status: block.ToolStatus = .ok;
-        for (batch.slots, results, 0..) |slot, *result, index| {
-            const text = slot.output orelse "";
-            if (slot.status == .interrupted) overall_status = .interrupted;
-            result.* = .{
-                .index = index,
-                .status = @tagName(slot.status),
-                .result = std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{}) catch .{ .string = text },
-            };
-        }
-        const output = std.json.Stringify.valueAlloc(self.gpa, .{ .results = results }, .{}) catch
-            return .{ .output = "error: task_batch could not encode results", .status = .err, .owned = false };
-        return .{ .output = output, .status = overall_status, .owned = true };
-    }
-
-    fn resolveBridgeTaskSlot(
-        self: *Daemon,
-        batch: *BridgeTaskBatch,
-        index: usize,
-        result_json: []const u8,
-        result_owned: bool,
-        outcome_status: block.ToolStatus,
-    ) void {
-        const slot = &batch.slots[index];
-        if (slot.done) {
-            if (result_owned) self.gpa.free(result_json);
-            return;
-        }
-        slot.done = true;
-        slot.output = result_json;
-        slot.output_owned = result_owned;
-        slot.status = outcome_status;
-        batch.remaining -= 1;
-        if (batch.remaining > 0) return;
-
-        for (self.bridge_tasks.items, 0..) |entry, i| {
-            if (entry == batch) {
-                _ = self.bridge_tasks.orderedRemove(i);
-                break;
-            }
-        }
-        defer batch.deinit(self.gpa);
-        if (!batch.is_batch) {
-            self.finishAgentTool(batch.reply, batch.slots[0].output orelse "", batch.slots[0].status);
-            return;
-        }
-        const formatted = self.formatBridgeTaskBatch(batch);
-        defer if (formatted.owned) self.gpa.free(formatted.output);
-        self.finishAgentTool(batch.reply, formatted.output, formatted.status);
-    }
-
-    /// A bridge connection went away mid-task: cancel orphaned children and
-    /// release the parked batch so no turn hangs or leaks.
-    fn dropClientBridgeTasks(self: *Daemon, client_id: u64) void {
-        var i: usize = 0;
-        while (i < self.bridge_tasks.items.len) {
-            const batch = self.bridge_tasks.items[i];
-            if (batch.reply == .client and batch.reply.client.client_id == client_id) {
-                _ = self.bridge_tasks.orderedRemove(i);
-                var sit = self.sessions.valueIterator();
-                while (sit.next()) |sp| {
-                    const session = sp.*;
-                    if (session.task_waiter) |waiter| switch (waiter) {
-                        .bridge => |b| if (b.batch == batch) {
-                            session.task_waiter = null;
-                            cancelActiveSession(self, session);
-                        },
-                        .future => {},
-                    };
-                }
-                batch.deinit(self.gpa);
-            } else i += 1;
-        }
-    }
-
     fn sendSessionList(self: *Daemon, client: *Client, include_archived: bool) !void {
         const rows = try self.store.listSessions(include_archived);
         defer {
@@ -7077,12 +6505,12 @@ pub const Daemon = struct {
 
     /// Project durable rows through the live in-memory state. Returned info
     /// borrows row strings and owns only its outer slice.
-    fn freeSessionInfos(self: *Daemon, infos: []proto.SessionInfo) void {
+    pub fn freeSessionInfos(self: *Daemon, infos: []proto.SessionInfo) void {
         for (infos) |info| self.gpa.free(info.handle);
         self.gpa.free(infos);
     }
 
-    fn sessionInfos(self: *Daemon, rows: []const store_mod.Store.SessionListing) ![]proto.SessionInfo {
+    pub fn sessionInfos(self: *Daemon, rows: []const store_mod.Store.SessionListing) ![]proto.SessionInfo {
         const infos = try self.gpa.alloc(proto.SessionInfo, rows.len);
         var filled: usize = 0;
         errdefer {
@@ -7261,406 +6689,16 @@ pub const Daemon = struct {
         self.broadcastLegacySessionList();
     }
 
-    /// Send the current catalog (possibly empty → client falls back to
-    /// favorites).
-    fn sendCatalog(self: *Daemon, client: *Client) void {
-        var arena_state = std.heap.ArenaAllocator.init(self.gpa);
-        defer arena_state.deinit();
-        const arena = arena_state.allocator();
-
-        // Local dialects lead the fetched OpenRouter catalog: they exist on
-        // this machine, not in any remote list, and are only offered when
-        // actually usable (binary installed / key configured). Pricing stays
-        // null — unknown, never free. Versioned entries are DERIVED from the
-        // catalog's anthropic slugs (dots → dashes gives the native model
-        // ids Claude Code and the Messages API accept), so the choice tracks
-        // reality without a hardcoded list to rot.
-        var local_list: std.ArrayList([]const u8) = .empty;
-        const cc_available = self.claudeCodeAvailable();
-        if (cc_available) {
-            // Documented `claude --model` aliases (latest of each family)
-            // plus "default" = whatever the user's Claude Code config picks.
-            local_list.appendSlice(arena, &.{
-                "claudecode/fable",
-                "claudecode/opus",
-                "claudecode/sonnet",
-                "claudecode/default",
-            }) catch return;
-            self.appendNativeAnthropicIds(arena, &local_list, "claudecode/") catch return;
-        }
-        if (self.museAvailable()) {
-            // `default` keeps the model the user's Muse settings choose.
-            local_list.append(arena, "muse/default") catch return;
-        }
-        if (self.agyAvailable()) {
-            // `default` keeps Antigravity's configured model; the concrete
-            // ones are those its last session offered (agy keeps no list on
-            // disk, and asking it means starting a conversation).
-            local_list.append(arena, "agy/default") catch return;
-            self.appendAgyIds(arena, &local_list) catch return;
-        }
-        if (self.codexAvailable()) {
-            // `default` delegates model selection to the user's Codex config;
-            // concrete ids come from Codex's own model cache and the
-            // catalog's openai/gpt-* slugs (guest_models.zig).
-            local_list.append(arena, "codex/default") catch return;
-            self.appendCodexIds(arena, &local_list) catch return;
-        }
-        if (self.environ.get("ANTHROPIC_API_KEY")) |key| if (key.len > 0) {
-            self.appendNativeAnthropicIds(arena, &local_list, "anthropic/") catch return;
-        };
-
-        // A fetched OpenRouter catalog replaces the client's fallback list,
-        // so retain configured native favorites that the catalog cannot know
-        // about (for example `vercel/…`, `litellm/…`, or a custom provider).
-        // Guest favorites stay availability-gated by the binary checks above.
-        for (self.cfg.model_favorites) |favorite| {
-            if (proto.isGuestModel(favorite)) continue;
-            var seen = false;
-            for (local_list.items) |existing| {
-                if (std.mem.eql(u8, existing, favorite)) {
-                    seen = true;
-                    break;
-                }
-            }
-            if (!seen) for (self.catalog.items) |existing| {
-                if (std.mem.eql(u8, existing.id, favorite)) {
-                    seen = true;
-                    break;
-                }
-            };
-            if (!seen) local_list.append(arena, favorite) catch return;
-        }
-        const locals = local_list.items;
-
-        const total = locals.len + self.catalog.items.len;
-        const models = self.gpa.alloc([]const u8, total) catch return;
-        defer self.gpa.free(models);
-        const pricing = self.gpa.alloc(proto.ModelPricing, total) catch return;
-        defer self.gpa.free(pricing);
-        for (locals, 0..) |id, i| {
-            models[i] = id;
-            pricing[i] = .{ .model = id };
-        }
-        for (self.catalog.items, 0..) |m, i| {
-            models[locals.len + i] = m.id;
-            pricing[locals.len + i] = .{
-                .model = m.id,
-                .input_per_million = m.input_per_million,
-                .output_per_million = m.output_per_million,
-                .tiered = m.tiered,
-            };
-        }
-        self.sendTo(client, .{ .model_list_result = .{ .models = models, .pricing = pricing } });
-    }
-
-    /// Versioned native model ids for the local Anthropic-family dialects,
-    /// derived from the fetched OpenRouter catalog: "openrouter/anthropic/
-    /// claude-opus-4.8" → "<prefix>claude-opus-4-8". Batch variants are
-    /// API-only routing products, not chat models, and are skipped.
-    fn appendNativeAnthropicIds(
-        self: *Daemon,
-        arena: std.mem.Allocator,
-        list: *std.ArrayList([]const u8),
-        comptime prefix: []const u8,
-    ) !void {
-        const catalog_prefix = "openrouter/anthropic/";
-        for (self.catalog.items) |m| {
-            if (!std.mem.startsWith(u8, m.id, catalog_prefix)) continue;
-            const slug = m.id[catalog_prefix.len..];
-            if (!std.mem.startsWith(u8, slug, "claude-")) continue;
-            if (std.mem.indexOfScalar(u8, slug, ':') != null) continue;
-            const entry = try std.fmt.allocPrint(arena, prefix ++ "{s}", .{slug});
-            std.mem.replaceScalar(u8, entry[prefix.len..], '.', '-');
-            try list.append(arena, entry);
-        }
-    }
-
-    /// Concrete Codex model ids from Codex's own model cache, for the picker
-    /// when the account fetch has not (yet) supplied them via the catalog.
-    fn appendCodexIds(self: *Daemon, arena: std.mem.Allocator, list: *std.ArrayList([]const u8)) !void {
-        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-        if (guest_models.codexCachePath(&path_buf, self.environ)) |path| {
-            if (Io.Dir.cwd().readFileAlloc(self.io, path, arena, .limited(4 * 1024 * 1024))) |json| {
-                // The account fetch (codex.fetchModels) already put the live
-                // list in the catalog; the cache only fills in what it lacks
-                // (offline, or before the first fetch lands).
-                var cached: std.ArrayList([]const u8) = .empty;
-                try guest_models.appendFromCodexCache(arena, &cached, json);
-                for (cached.items) |id| {
-                    var in_catalog = false;
-                    for (self.catalog.items) |m| if (std.mem.eql(u8, m.id, id)) {
-                        in_catalog = true;
-                        break;
-                    };
-                    if (!in_catalog) try guest_models.appendUnique(arena, list, id);
-                }
-            } else |err| std.log.debug("codex model cache unreadable at {s}: {t}", .{ path, err });
-        }
-    }
-
-    /// True when delegated sessions can actually run: an explicit binary
-    /// override, or `claude` executable somewhere on the daemon's PATH.
-    fn claudeCodeAvailable(self: *Daemon) bool {
-        return self.guestBinaryAvailable(claude_code.binary_env, claude_code.default_binary);
-    }
-
-    fn agyAvailable(self: *Daemon) bool {
-        return self.guestBinaryAvailable(agy.binary_env, agy.default_binary);
-    }
-
-    fn appendAgyIds(self: *Daemon, arena: std.mem.Allocator, list: *std.ArrayList([]const u8)) !void {
-        const saved = (self.store.kvGetText(agy.models_key) catch null) orelse return;
-        defer self.gpa.free(saved);
-        var cached: std.ArrayList([]const u8) = .empty;
-        try agy.appendModelIds(arena, &cached, saved);
-        for (cached.items) |id| {
-            var in_catalog = false;
-            for (self.catalog.items) |m| if (std.mem.eql(u8, m.id, id)) {
-                in_catalog = true;
-                break;
-            };
-            if (!in_catalog) try guest_models.appendUnique(arena, list, id);
-        }
-    }
-
-    fn persistAgyModelsFromCatalog(self: *Daemon) void {
-        var out: std.ArrayList(u8) = .empty;
-        defer out.deinit(self.gpa);
-        for (self.catalog.items) |m| {
-            if (!std.mem.startsWith(u8, m.id, agy.prefix)) continue;
-            const slug = m.id[agy.prefix.len..];
-            if (slug.len == 0 or std.mem.eql(u8, slug, "default")) continue;
-            if (out.items.len > 0) out.append(self.gpa, '\n') catch return;
-            out.appendSlice(self.gpa, slug) catch return;
-        }
-        if (out.items.len > 0) self.store.kvSetText(agy.models_key, out.items) catch {};
-    }
-
-    fn museAvailable(self: *Daemon) bool {
-        return self.guestBinaryAvailable(muse.binary_env, muse.default_binary);
-    }
-
-    /// Muse has no status command; a stored login or an API key is what it
-    /// authenticates with (`muse login` writes `~/.config/muse/auth.json`).
-    fn museAuthenticated(self: *Daemon) bool {
-        if (!self.museAvailable()) return false;
-        if (envReady(self.environ, "META_API_KEY")) return true;
-        var buf: [std.fs.max_path_bytes]u8 = undefined;
-        const path = if (self.environ.get("XDG_CONFIG_HOME")) |config_home|
-            std.fmt.bufPrintSentinel(&buf, "{s}/muse/auth.json", .{config_home}, 0) catch return false
-        else if (self.environ.get("HOME")) |home|
-            std.fmt.bufPrintSentinel(&buf, "{s}/.config/muse/auth.json", .{home}, 0) catch return false
-        else
-            return false;
-        return std.c.access(path, 0) == 0;
-    }
-
-    fn codexAvailable(self: *Daemon) bool {
-        return self.guestBinaryAvailable(codex.binary_env, codex.default_binary);
-    }
-
-    fn guestBinaryAvailable(self: *Daemon, binary_env: []const u8, default_binary: []const u8) bool {
-        if (self.environ.get(binary_env)) |override| {
-            if (override.len > 0) return true;
-        }
-        const path = self.environ.get("PATH") orelse return false;
-        var it = std.mem.tokenizeScalar(u8, path, ':');
-        var buf: [std.fs.max_path_bytes]u8 = undefined;
-        while (it.next()) |dir| {
-            const full = std.mem.printSentinel(&buf, "{s}/{s}", .{ dir, default_binary }, 0) catch continue;
-            if (std.c.access(full, 1) == 0) return true; // 1 = X_OK
-        }
-        return false;
-    }
-
-    const CatalogFetchSlot = struct {
-        models: ?[]CatalogModel = null,
-        err: ?anyerror = null,
-
-        fn deinit(slot: *CatalogFetchSlot, gpa: std.mem.Allocator) void {
-            if (slot.models) |models| {
-                for (models) |model| gpa.free(model.id);
-                gpa.free(models);
-                slot.models = null;
-            }
-        }
-    };
-
-    fn addCatalogWaiter(self: *Daemon, client_id: u64) bool {
-        for (self.catalog_waiters.items) |existing| {
-            if (existing == client_id) return true;
-        }
-        self.catalog_waiters.append(self.gpa, client_id) catch return false;
-        return true;
-    }
-
-    fn flushCatalogWaiters(self: *Daemon, err: ?anyerror) void {
-        defer self.catalog_waiters.clearRetainingCapacity();
-        for (self.catalog_waiters.items) |client_id| {
-            if (self.lookupClient(client_id)) |client| {
-                if (err) |e| {
-                    var msg_buf: [128]u8 = undefined;
-                    self.sendTo(client, .{ .err = .{
-                        .code = "catalog",
-                        .msg = std.fmt.bufPrint(&msg_buf, "model catalog fetch failed: {t} — picker shows favorites", .{e}) catch "model catalog fetch failed — picker shows favorites",
-                    } });
-                }
-                self.sendCatalog(client);
-            }
-        }
-    }
-
-    /// Worker thread: merge remote OpenRouter models with the installed
-    /// guest catalogs in parallel, then hand owned ids to the dispatcher.
-    /// Total failure falls back to favorites with a visible reason.
-    fn catalogFetchMain(self: *Daemon) void {
-        var fetch_err: ?anyerror = null;
-        const models = self.fetchCatalog() catch |e| blk: {
-            fetch_err = e;
-            break :blk self.gpa.alloc(CatalogModel, 0) catch return;
-        };
-        self.events.push(self.io, .{ .catalog_ready = .{ .models = models, .err = fetch_err } }) catch {
-            for (models) |m| self.gpa.free(m.id);
-            self.gpa.free(models);
-        };
-    }
-
-    fn fetchCodexCatalogSlot(self: *Daemon, slot: *CatalogFetchSlot) void {
-        var child_environ = permissions.toolEnvironment(self.gpa, self.environ) catch |err| {
-            slot.err = err;
-            return;
-        };
-        defer child_environ.deinit();
-        const models = codex.fetchModels(
-            self.gpa,
-            self.io,
-            &child_environ,
-            &self.catalog_cancel,
-        ) catch |err| {
-            slot.err = err;
-            return;
-        };
-        defer self.gpa.free(models);
-        const converted = self.gpa.alloc(CatalogModel, models.len) catch |err| {
-            for (models) |model| self.gpa.free(model.id);
-            slot.err = err;
-            return;
-        };
-        for (models, 0..) |model, i| converted[i] = .{ .id = model.id };
-        slot.models = converted;
-    }
-
-    fn fetchAgyCatalogSlot(self: *Daemon, slot: *CatalogFetchSlot) void {
-        var child_environ = permissions.toolEnvironment(self.gpa, self.environ) catch |err| {
-            slot.err = err;
-            return;
-        };
-        defer child_environ.deinit();
-        const models = agy.fetchModels(
-            self.gpa,
-            self.io,
-            &child_environ,
-            &self.catalog_cancel,
-        ) catch |err| {
-            slot.err = err;
-            return;
-        };
-        defer self.gpa.free(models);
-        const converted = self.gpa.alloc(CatalogModel, models.len) catch |err| {
-            for (models) |model| self.gpa.free(model.id);
-            slot.err = err;
-            return;
-        };
-        for (models, 0..) |model, i| converted[i] = .{ .id = model.id };
-        slot.models = converted;
-    }
-
-    fn fetchCatalog(self: *Daemon) ![]CatalogModel {
-        var openrouter_slot: CatalogFetchSlot = .{};
-        defer openrouter_slot.deinit(self.gpa);
-        var codex_slot: CatalogFetchSlot = .{};
-        defer codex_slot.deinit(self.gpa);
-        var agy_slot: CatalogFetchSlot = .{};
-        defer agy_slot.deinit(self.gpa);
-
-        const codex_thread: ?std.Thread = if (self.codexAvailable())
-            std.Thread.spawn(.{}, fetchCodexCatalogSlot, .{ self, &codex_slot }) catch blk: {
-                fetchCodexCatalogSlot(self, &codex_slot);
-                break :blk null;
-            }
-        else
-            null;
-
-        const agy_thread: ?std.Thread = if (self.agyAvailable())
-            std.Thread.spawn(.{}, fetchAgyCatalogSlot, .{ self, &agy_slot }) catch blk: {
-                fetchAgyCatalogSlot(self, &agy_slot);
-                break :blk null;
-            }
-        else
-            null;
-
-        openrouter_slot.models = self.fetchOpenRouterCatalog() catch |err| blk: {
-            openrouter_slot.err = err;
-            break :blk null;
-        };
-
-        if (codex_thread) |thread| thread.join();
-        if (agy_thread) |thread| thread.join();
-
-        var out: std.ArrayList(CatalogModel) = .empty;
-        errdefer {
-            for (out.items) |model| self.gpa.free(model.id);
-            out.deinit(self.gpa);
-        }
-        const slots = [_]*CatalogFetchSlot{ &openrouter_slot, &codex_slot, &agy_slot };
-        var any_source = false;
-        var last_err: ?anyerror = null;
-        var total_models: usize = 0;
-        for (slots) |slot| {
-            if (slot.models) |models| {
-                total_models += models.len;
-                any_source = true;
-            } else if (slot.err) |err| {
-                last_err = err;
-            }
-        }
-        if (!any_source) return last_err orelse error.CatalogUnavailable;
-        try out.ensureTotalCapacity(self.gpa, total_models);
-        for (slots) |slot| {
-            if (slot.models) |models| {
-                out.appendSliceAssumeCapacity(models);
-                self.gpa.free(models);
-                slot.models = null;
-            }
-        }
-        std.sort.insertion(CatalogModel, out.items, {}, struct {
-            fn lessThan(_: void, a: CatalogModel, b: CatalogModel) bool {
-                return std.mem.lessThan(u8, a.id, b.id);
-            }
-        }.lessThan);
-        return out.toOwnedSlice(self.gpa);
-    }
-
-    fn fetchOpenRouterCatalog(self: *Daemon) ![]CatalogModel {
-        const url = try registry.openrouterModelsUrl(self.gpa, self.environ, self.cfg);
-        defer self.gpa.free(url);
-
-        const res = try http.get(
-            self.gpa,
-            self.io,
-            self.environ,
-            url,
-            8 * 1024 * 1024,
-            30_000,
-            &self.catalog_cancel,
-        );
-        defer self.gpa.free(res.body);
-        defer if (res.content_type) |ct| self.gpa.free(ct);
-        if (res.status >= 400) return error.CatalogHttp;
-
-        return parseCatalog(self.gpa, res.body);
-    }
+    const sendCatalog = catalog_mod.sendCatalog;
+    const claudeCodeAvailable = catalog_mod.claudeCodeAvailable;
+    const agyAvailable = catalog_mod.agyAvailable;
+    const persistAgyModelsFromCatalog = catalog_mod.persistAgyModelsFromCatalog;
+    const museAvailable = catalog_mod.museAvailable;
+    const museAuthenticated = catalog_mod.museAuthenticated;
+    const codexAvailable = catalog_mod.codexAvailable;
+    const addCatalogWaiter = catalog_mod.addCatalogWaiter;
+    const flushCatalogWaiters = catalog_mod.flushCatalogWaiters;
+    const catalogFetchMain = catalog_mod.catalogFetchMain;
 
     fn broadcastMeta(self: *Daemon, sid: u64, tin: u64, tout: u64) void {
         if (self.sessions.get(sid)) |session|
@@ -8705,76 +7743,6 @@ pub fn acquireInstanceLock(io: Io, path: []const u8) !Io.File {
     };
 }
 
-/// Decode OpenRouter's catalog without coupling the wire protocol to its
-/// per-token string representation. Bad individual price fields degrade to
-/// unknown; a malformed catalog envelope still fails the fetch as a whole.
-pub fn parseCatalog(gpa: std.mem.Allocator, body: []const u8) ![]CatalogModel {
-    const parsed = try std.json.parseFromSlice(std.json.Value, gpa, body, .{});
-    defer parsed.deinit();
-
-    if (parsed.value != .object) return error.InvalidCatalog;
-    const data = parsed.value.object.get("data") orelse return error.InvalidCatalog;
-    if (data != .array) return error.InvalidCatalog;
-
-    var out: std.ArrayList(CatalogModel) = .empty;
-    errdefer {
-        for (out.items) |model| gpa.free(model.id);
-        out.deinit(gpa);
-    }
-    for (data.array.items) |entry| {
-        if (entry != .object) continue;
-        const raw_id = entry.object.get("id") orelse continue;
-        if (raw_id != .string or raw_id.string.len == 0) continue;
-        const raw_pricing = entry.object.get("pricing");
-        const full_id = try std.fmt.allocPrint(gpa, "openrouter/{s}", .{raw_id.string});
-        errdefer gpa.free(full_id);
-        try out.append(gpa, .{
-            .id = full_id,
-            .input_per_million = catalogRate(raw_pricing, "prompt"),
-            .output_per_million = catalogRate(raw_pricing, "completion"),
-            .tiered = catalogPricingIsTiered(raw_pricing),
-        });
-    }
-    std.sort.insertion(CatalogModel, out.items, {}, struct {
-        fn lessThan(_: void, a: CatalogModel, b: CatalogModel) bool {
-            return std.mem.lessThan(u8, a.id, b.id);
-        }
-    }.lessThan);
-    return out.toOwnedSlice(gpa);
-}
-
-fn catalogPricingObject(value: ?std.json.Value) ?std.json.ObjectMap {
-    const pricing = value orelse return null;
-    return switch (pricing) {
-        .object => |object| object,
-        .array => |array| if (array.items.len > 0 and array.items[0] == .object)
-            array.items[0].object
-        else
-            null,
-        else => null,
-    };
-}
-
-fn catalogPricingIsTiered(value: ?std.json.Value) bool {
-    const pricing = value orelse return false;
-    return pricing == .array and pricing.array.items.len > 1;
-}
-
-fn catalogRate(pricing: ?std.json.Value, field: []const u8) ?f64 {
-    const object = catalogPricingObject(pricing) orelse return null;
-    const raw = object.get(field) orelse return null;
-    const per_token: f64 = switch (raw) {
-        .string => |text| std.fmt.parseFloat(f64, text) catch return null,
-        .number_string => |text| std.fmt.parseFloat(f64, text) catch return null,
-        .float => |value| value,
-        .integer => |value| @floatFromInt(value),
-        else => return null,
-    };
-    if (!std.math.isFinite(per_token) or per_token < 0) return null;
-    const per_million = per_token * 1_000_000;
-    return if (std.math.isFinite(per_million)) per_million else null;
-}
-
 /// Write end of the shutdown self-pipe, set before the TERM/INT handler is
 /// installed. The handler only writes one byte (async-signal-safe); a watcher
 /// thread turns that byte into the ordinary .shutdown dispatcher event, so a
@@ -8856,7 +7824,7 @@ fn keeperRoot(gpa: std.mem.Allocator, db_path: []const u8) ?[]u8 {
     return std.fs.path.join(gpa, &.{ dir, "g" }) catch null;
 }
 
-fn cancelActiveSession(self: *Daemon, session: *Session) void {
+pub fn cancelActiveSession(self: *Daemon, session: *Session) void {
     if (session.state != .running and session.state != .awaiting_approval) return;
     session.cancel.store(true, .release);
     session.gate.denyPending(self.io);
@@ -8865,15 +7833,6 @@ fn cancelActiveSession(self: *Daemon, session: *Session) void {
         self.resolveCcPending(session, pending.approval_id, .denied);
     if (session.cc_question_pending) |pending|
         self.resolveCcQuestion(session, pending.approval_id, null);
-}
-
-fn agentStateLabel(state: proto.SessionState) []const u8 {
-    return switch (state) {
-        .idle, .done => "idle",
-        .running => "running",
-        .awaiting_approval => "waiting on the user",
-        .err => "stopped with an error",
-    };
 }
 
 fn taskError(gpa: std.mem.Allocator, message: []const u8) tools_registry.ExecOut {
