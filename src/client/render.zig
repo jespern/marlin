@@ -776,7 +776,7 @@ pub fn isUrlStart(text: []const u8, at: usize) bool {
 }
 
 pub fn isUrlTerminator(c: u8) bool {
-    return c <= ' ' or c == '<' or c == '>' or c == '"' or c == '\'' or c == '`';
+    return c <= ' ' or c == 0x7f or c == '<' or c == '>' or c == '"' or c == '\'' or c == '`';
 }
 
 pub fn countByte(text: []const u8, needle: u8) usize {
@@ -790,7 +790,10 @@ pub fn countByte(text: []const u8, needle: u8) usize {
 /// End of a plain http(s) URL, excluding prose/Markdown punctuation.
 pub fn urlEnd(text: []const u8, start: usize) usize {
     var end = start;
-    while (end < text.len and !isUrlTerminator(text[end])) end += 1;
+    while (end < text.len and !isUrlTerminator(text[end])) {
+        if (text[end] == 0xc2 and end + 1 < text.len and text[end + 1] >= 0x80 and text[end + 1] <= 0x9f) break;
+        end += 1;
+    }
 
     // Sentence punctuation is almost never intended to be part of a URL.
     while (end > start and std.mem.indexOfScalar(u8, ".,;:!?", text[end - 1]) != null) end -= 1;
@@ -821,16 +824,18 @@ pub fn findLinkSpans(arena: std.mem.Allocator, text: []const u8) ![]const LinkSp
                     const uri_end = urlEnd(text, uri_start);
                     if (uri_end > uri_start and uri_end < text.len and text[uri_end] == ')') {
                         const uri = text[uri_start..uri_end];
-                        if (label_end > i + 1) try spans.append(arena, .{
-                            .start = i + 1,
-                            .end = label_end,
-                            .uri = uri,
-                        });
-                        try spans.append(arena, .{
-                            .start = uri_start,
-                            .end = uri_end,
-                            .uri = uri,
-                        });
+                        if (allowedLinkUri(uri)) {
+                            if (label_end > i + 1) try spans.append(arena, .{
+                                .start = i + 1,
+                                .end = label_end,
+                                .uri = uri,
+                            });
+                            try spans.append(arena, .{
+                                .start = uri_start,
+                                .end = uri_end,
+                                .uri = uri,
+                            });
+                        }
                         i = uri_end + 1;
                         continue;
                     }
@@ -840,7 +845,7 @@ pub fn findLinkSpans(arena: std.mem.Allocator, text: []const u8) ![]const LinkSp
 
         if (isUrlStart(text, i)) {
             const end = urlEnd(text, i);
-            if (end > i) try spans.append(arena, .{ .start = i, .end = end, .uri = text[i..end] });
+            if (end > i and allowedLinkUri(text[i..end])) try spans.append(arena, .{ .start = i, .end = end, .uri = text[i..end] });
             i = @max(end, i + 1);
             continue;
         }
@@ -899,7 +904,13 @@ pub fn allowedLinkUri(uri: []const u8) bool {
     if (!std.mem.startsWith(u8, uri, "https://") and
         !std.mem.startsWith(u8, uri, "http://") and
         !std.mem.startsWith(u8, uri, "file://")) return false;
-    for (uri) |byte| if (byte <= ' ' or byte == 0x7f) return false;
+    var i: usize = 0;
+    while (i < uri.len) : (i += 1) {
+        const byte = uri[i];
+        if (byte <= ' ' or byte == 0x7f) return false;
+        // Reject UTF-8 C1 control codepoints (U+0080..U+009F, incl. 8-bit ST U+009C).
+        if (byte == 0xc2 and i + 1 < uri.len and uri[i + 1] >= 0x80 and uri[i + 1] <= 0x9f) return false;
+    }
     return true;
 }
 
@@ -982,7 +993,7 @@ pub fn applyLineLinks(win: vaxis.Window, row: u16, line: Line) void {
             const end = start + bytes.len;
             const cell_width: usize = @intCast(win.gwidth(bytes));
             if (linkForBytes(line.links, start, end)) |uri| {
-                if (col < @as(usize, win.width)) {
+                if (allowedLinkUri(uri) and col < @as(usize, win.width)) {
                     if (win.readCell(@intCast(col), row)) |cell| {
                         var linked = cell;
                         linked.link = .{ .uri = uri };

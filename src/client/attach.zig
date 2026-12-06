@@ -563,14 +563,20 @@ fn plainPath(path: []const u8) bool {
     return true;
 }
 
+pub fn remoteRebuildArgv(host: []const u8, command: []const u8) [9][]const u8 {
+    return .{ "ssh", "-T", "-S", "none", "-o", "ConnectTimeout=10", "--", host, command };
+}
+
 /// `host` is an ssh destination, verbatim — ssh config owns naming, keys,
 /// agent, and jump hosts; marlin keeps no host registry. No BatchMode: ssh
 /// auth prompts use /dev/tty, so key-less setups still work at first
 /// connect; the remote handshake deadline is the hang backstop.
 pub fn spawnRemoteRebuild(gpa: std.mem.Allocator, io: Io, host: []const u8, daemon_exe: []const u8) !*Conn {
+    if (host.len == 0 or host[0] == '-') return error.InvalidRemoteHost;
     const command = try remoteRebuildCommand(gpa, daemon_exe);
     defer gpa.free(command);
-    return spawnChildConn(gpa, io, &.{ "ssh", host, command });
+    const argv = remoteRebuildArgv(host, command);
+    return spawnChildConn(gpa, io, &argv);
 }
 
 /// A dedicated connection makes the liveness settings effective even when

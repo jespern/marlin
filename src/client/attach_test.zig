@@ -349,3 +349,16 @@ test "shutdown acknowledgement without disconnect times out" {
 test "remote stop closes its command stream after acknowledgement" {
     try stopFixture("read line; printf '{\"ok\":{}}\\n'; read again", .{ .reboot = .{} }, null);
 }
+
+test "spawnRemoteRebuild places -- before host and rejects option-shaped hosts" {
+    const argv = attach.remoteRebuildArgv("victory.local", "sh -lc 'exec /bin/marlin _rebuild'");
+    try std.testing.expectEqualStrings("--", argv[6]);
+    try std.testing.expectEqualStrings("victory.local", argv[7]);
+
+    var threaded: Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    try std.testing.expectError(
+        error.InvalidRemoteHost,
+        attach.spawnRemoteRebuild(std.testing.allocator, threaded.io(), "-oProxyCommand=id", "/bin/marlin"),
+    );
+}

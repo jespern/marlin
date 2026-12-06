@@ -92,3 +92,24 @@ test "an encoded PNG is sent once with f=100 and placed with a crop" {
     try display.update(gpa, &out.writer, &.{});
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "a=d,d=i,i=1297350656,p=1") != null);
 }
+
+test "downscale handles extreme aspect ratios (2049x1 and 1x4096) without out-of-bounds reads" {
+    const gpa = std.testing.allocator;
+    const wide = try gpa.alloc(u8, 2049 * 1 * 4);
+    defer gpa.free(wide);
+    @memset(wide, 120);
+    const scaled_wide = try transcript_images.downscale(gpa, wide, 2049, 1, 2048);
+    defer gpa.free(scaled_wide.pixels);
+    try std.testing.expectEqual(@as(u32, 1024), scaled_wide.width);
+    try std.testing.expectEqual(@as(u32, 1), scaled_wide.height);
+    try std.testing.expectEqual(@as(u8, 120), scaled_wide.pixels[0]);
+
+    const tall = try gpa.alloc(u8, 1 * 4096 * 4);
+    defer gpa.free(tall);
+    @memset(tall, 200);
+    const scaled_tall = try transcript_images.downscale(gpa, tall, 1, 4096, 2048);
+    defer gpa.free(scaled_tall.pixels);
+    try std.testing.expectEqual(@as(u32, 1), scaled_tall.width);
+    try std.testing.expectEqual(@as(u32, 2048), scaled_tall.height);
+    try std.testing.expectEqual(@as(u8, 200), scaled_tall.pixels[0]);
+}

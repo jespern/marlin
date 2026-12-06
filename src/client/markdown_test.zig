@@ -346,3 +346,28 @@ test "selecting word-wrapped prose restores the consumed spaces and drops the ha
     try std.testing.expect(std.mem.indexOfScalar(u8, copied, '\n') == null);
     try std.testing.expect(std.mem.endsWith(u8, copied, sentence));
 }
+
+test "markdown HTTP(S) links reject control bytes and C1 ST to block OSC 8 injection" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    for ([_][]const u8{
+        "[click](https://example.com/\x1b\\]52;c;ZXY=\x07)",
+        "[click](https://example.com/\x07evil)",
+        "[click](https://example.com/\xc2\x9cevil)",
+        "[click](https://example.com/a\x7fb)",
+    }) |payload| {
+        const rendered = try inlineMarkdown(arena, payload);
+        for (rendered.links) |link| {
+            try std.testing.expect(render.allowedLinkUri(link.uri));
+            try std.testing.expect(std.mem.indexOf(u8, link.uri, "evil") == null);
+            try std.testing.expect(std.mem.indexOf(u8, link.uri, "52") == null);
+        }
+        // The markdown link itself must NOT have been parsed as a clickable [click] label.
+        try std.testing.expect(std.mem.indexOf(u8, rendered.text, "[click](") != null);
+    }
+    const ok = try inlineMarkdown(arena, "[ok](https://example.com/path?a=1)");
+    try std.testing.expectEqual(@as(usize, 1), ok.links.len);
+    try std.testing.expect(render.allowedLinkUri(ok.links[0].uri));
+}

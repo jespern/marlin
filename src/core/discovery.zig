@@ -85,9 +85,21 @@ pub fn stripTrailingDot(host: []const u8) []const u8 {
     return if (host.len > 0 and host[host.len - 1] == '.') host[0 .. host.len - 1] else host;
 }
 
+fn isSafeTargetToken(token: []const u8) bool {
+    if (token.len == 0 or token[0] == '-') return false;
+    for (token) |c| switch (c) {
+        'a'...'z', 'A'...'Z', '0'...'9', '.', '_', '-' => {},
+        else => return false,
+    };
+    return true;
+}
+
 /// The `--remote` argument for a peer: `user@host`, or `host` alone.
+/// Rejects leading `-`, whitespace, and shell/SSH metacharacters from LAN mDNS.
 pub fn remoteTarget(buf: []u8, user: []const u8, host: []const u8) ![]const u8 {
+    if (!isSafeTargetToken(host)) return error.InvalidTarget;
     if (user.len == 0) return try std.fmt.bufPrint(buf, "{s}", .{host});
+    if (!isSafeTargetToken(user)) return error.InvalidTarget;
     return try std.fmt.bufPrint(buf, "{s}@{s}", .{ user, host });
 }
 
@@ -95,10 +107,43 @@ fn lessByName(_: void, a: Peer, b: Peer) bool {
     return std.mem.lessThan(u8, a.name, b.name);
 }
 
+fn sanitizedLen(text: []const u8) usize {
+    var len: usize = 0;
+    var i: usize = 0;
+    while (i < text.len) {
+        const b = text[i];
+        if (b < 0x20 or b == 0x7f) {
+            i += 1;
+            continue;
+        }
+        if (b == 0xc2 and i + 1 < text.len and text[i + 1] >= 0x80 and text[i + 1] <= 0x9f) {
+            i += 2;
+            continue;
+        }
+        len += 1;
+        i += 1;
+    }
+    return len;
+}
+
 fn padTo(w: *Io.Writer, text: []const u8, width: usize) !void {
-    try w.writeAll(text);
-    var i: usize = text.len;
-    while (i < width) : (i += 1) try w.writeByte(' ');
+    var written: usize = 0;
+    var i: usize = 0;
+    while (i < text.len) {
+        const b = text[i];
+        if (b < 0x20 or b == 0x7f) {
+            i += 1;
+            continue;
+        }
+        if (b == 0xc2 and i + 1 < text.len and text[i + 1] >= 0x80 and text[i + 1] <= 0x9f) {
+            i += 2;
+            continue;
+        }
+        try w.writeByte(b);
+        written += 1;
+        i += 1;
+    }
+    while (written < width) : (written += 1) try w.writeByte(' ');
 }
 
 /// Peers as a table, sorted by name. `peers` is reordered in place.
@@ -108,9 +153,9 @@ pub fn renderTable(w: *Io.Writer, peers: []Peer) !void {
     var host_w: usize = "HOST".len;
     var ver_w: usize = "VERSION".len;
     for (peers) |p| {
-        name_w = @max(name_w, p.name.len);
-        host_w = @max(host_w, p.host.len);
-        ver_w = @max(ver_w, p.version.len);
+        name_w = @max(name_w, sanitizedLen(p.name));
+        host_w = @max(host_w, sanitizedLen(p.host));
+        ver_w = @max(ver_w, sanitizedLen(p.version));
     }
     try padTo(w, "NAME", name_w + 2);
     try padTo(w, "HOST", host_w + 2);
@@ -123,8 +168,11 @@ pub fn renderTable(w: *Io.Writer, peers: []Peer) !void {
         try padTo(w, p.host, host_w + 2);
         try padTo(w, p.sessions, "SESSIONS".len + 2);
         try padTo(w, p.version, ver_w + 2);
-        const t = remoteTarget(&target, p.user, p.host) catch p.host;
-        try w.print("marlin --remote {s}\n", .{t});
+        if (remoteTarget(&target, p.user, p.host)) |t| {
+            try w.print("marlin --remote {s}\n", .{t});
+        } else |_| {
+            try w.writeAll("(invalid target)\n");
+        }
     }
 }
 

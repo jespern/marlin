@@ -63,3 +63,25 @@ test "instance names are user@host with the domain dropped; no user means the ba
     var tiny: [4]u8 = undefined;
     try std.testing.expectError(error.NoSpaceLeft, discovery.instanceName(&tiny, "jespern", "victory"));
 }
+
+test "renderTable strips ANSI/C1 control sequences and rejects injectable remote targets" {
+    var peers = [_]discovery.Peer{
+        .{
+            .name = "evil\x1b]52;c;ZXY=\x07box",
+            .host = "-oProxyCommand=id",
+            .port = 22,
+            .version = "0.2\xc2\x9c",
+            .user = "u;rm -rf /",
+            .sessions = "1\x1b[2J",
+        },
+    };
+    var buf: [1024]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try discovery.renderTable(&w, &peers);
+    const out = w.buffered();
+    try std.testing.expect(std.mem.indexOfScalar(u8, out, 0x1b) == null);
+    try std.testing.expect(std.mem.indexOfScalar(u8, out, 0x07) == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "\xc2\x9c") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "(invalid target)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "marlin --remote") == null);
+}

@@ -118,7 +118,7 @@ fn linkUri(arena: std.mem.Allocator, raw_target: []const u8) !?[]const u8 {
     var target = std.mem.trim(u8, raw_target, " \t");
     if (target.len >= 2 and target[0] == '<' and target[target.len - 1] == '>')
         target = target[1 .. target.len - 1];
-    if (isUrlStart(target, 0)) return target;
+    if (isUrlStart(target, 0)) return if (render.allowedLinkUri(target)) target else null;
     if (try fileUri(arena, target)) |uri| return uri;
     return localFileUri(arena, raw_target);
 }

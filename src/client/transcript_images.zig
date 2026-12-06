@@ -79,6 +79,73 @@ pub const Cache = struct {
 
 const png_signature = "\x89PNG\r\n\x1a\n";
 
+/// Cap decoded RGBA allocation for JPEG images so a small decompression bomb
+/// (e.g. 32768×32768 solid-color JPEG) cannot OOM-kill the TUI client.
+pub const max_jpeg_decode_bytes: usize = 128 * 1024 * 1024;
+
+const LimitedAllocator = struct {
+    child: std.mem.Allocator,
+    limit: usize,
+    used: usize = 0,
+
+    fn allocator(self: *LimitedAllocator) std.mem.Allocator {
+        return .{
+            .ptr = self,
+            .vtable = &.{
+                .alloc = alloc,
+                .resize = resize,
+                .remap = remap,
+                .free = free,
+            },
+        };
+    }
+
+    fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+        const self: *LimitedAllocator = @ptrCast(@alignCast(ctx));
+        const next = std.math.add(usize, self.used, len) catch return null;
+        if (next > self.limit) return null;
+        const ptr = self.child.rawAlloc(len, alignment, ret_addr) orelse return null;
+        self.used = next;
+        return ptr;
+    }
+
+    fn resize(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
+        const self: *LimitedAllocator = @ptrCast(@alignCast(ctx));
+        if (new_len > memory.len) {
+            const delta = new_len - memory.len;
+            const next = std.math.add(usize, self.used, delta) catch return false;
+            if (next > self.limit) return false;
+            if (!self.child.rawResize(memory, alignment, new_len, ret_addr)) return false;
+            self.used = next;
+            return true;
+        }
+        if (!self.child.rawResize(memory, alignment, new_len, ret_addr)) return false;
+        self.used -|= memory.len - new_len;
+        return true;
+    }
+
+    fn remap(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
+        const self: *LimitedAllocator = @ptrCast(@alignCast(ctx));
+        if (new_len > memory.len) {
+            const delta = new_len - memory.len;
+            const next = std.math.add(usize, self.used, delta) catch return null;
+            if (next > self.limit) return null;
+            const ptr = self.child.rawRemap(memory, alignment, new_len, ret_addr) orelse return null;
+            self.used = next;
+            return ptr;
+        }
+        const ptr = self.child.rawRemap(memory, alignment, new_len, ret_addr) orelse return null;
+        self.used -|= memory.len - new_len;
+        return ptr;
+    }
+
+    fn free(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+        const self: *LimitedAllocator = @ptrCast(@alignCast(ctx));
+        self.child.rawFree(memory, alignment, ret_addr);
+        self.used -|= memory.len;
+    }
+};
+
 /// PNG goes to the terminal as-is (Kitty decodes it); JPEG is decoded,
 /// scaled to `max_side`, and sent as zlib-compressed RGBA.
 pub fn encode(gpa: std.mem.Allocator, bytes: []const u8) !Encoded {
@@ -89,8 +156,11 @@ pub fn encode(gpa: std.mem.Allocator, bytes: []const u8) !Encoded {
         return .{ .format = .png, .width = width, .height = height, .data = try gpa.dupe(u8, bytes) };
     }
     if (bytes.len >= 3 and bytes[0] == 0xff and bytes[1] == 0xd8 and bytes[2] == 0xff) {
-        const decoded = wuffs.jpeg.decode(gpa, bytes) catch return error.InvalidImage;
-        defer gpa.free(decoded.data);
+        var limited: LimitedAllocator = .{ .child = gpa, .limit = max_jpeg_decode_bytes };
+        const decode_alloc = limited.allocator();
+        const decoded = wuffs.jpeg.decode(decode_alloc, bytes) catch return error.InvalidImage;
+        defer decode_alloc.free(decoded.data);
+        if (decoded.width == 0 or decoded.height == 0) return error.InvalidImage;
         const scaled = try downscale(gpa, decoded.data, decoded.width, decoded.height, max_side);
         defer if (scaled.pixels.ptr != decoded.data.ptr) gpa.free(scaled.pixels);
         var encoder = parzlib.Encoder.init(gpa, 4);
@@ -104,10 +174,13 @@ pub fn encode(gpa: std.mem.Allocator, bytes: []const u8) !Encoded {
     return error.UnsupportedImage;
 }
 
-const Scaled = struct { pixels: []const u8, width: u32, height: u32 };
+pub const Scaled = struct { pixels: []const u8, width: u32, height: u32 };
 
 /// Box-average RGBA down so the long side is at most `limit`.
-fn downscale(gpa: std.mem.Allocator, rgba: []const u8, width: u32, height: u32, limit: u32) !Scaled {
+pub fn downscale(gpa: std.mem.Allocator, rgba: []const u8, width: u32, height: u32, limit: u32) !Scaled {
+    if (width == 0 or height == 0) return error.InvalidImage;
+    const expected_len = std.math.mul(usize, std.math.mul(usize, width, height) catch return error.InvalidImage, 4) catch return error.InvalidImage;
+    if (rgba.len < expected_len) return error.InvalidImage;
     const long = @max(width, height);
     if (long <= limit) return .{ .pixels = rgba, .width = width, .height = height };
     const factor = (long + limit - 1) / limit;
@@ -116,12 +189,19 @@ fn downscale(gpa: std.mem.Allocator, rgba: []const u8, width: u32, height: u32, 
     const out = try gpa.alloc(u8, @as(usize, out_w) * out_h * 4);
     for (0..out_h) |oy| for (0..out_w) |ox| {
         var sum: [4]u32 = .{ 0, 0, 0, 0 };
-        for (0..factor) |dy| for (0..factor) |dx| {
-            const i = ((oy * factor + dy) * width + ox * factor + dx) * 4;
+        var count: u32 = 0;
+        const y0 = oy * factor;
+        const y1 = @min(y0 + factor, height);
+        const x0 = ox * factor;
+        const x1 = @min(x0 + factor, width);
+        for (y0..y1) |sy| for (x0..x1) |sx| {
+            const i = (sy * width + sx) * 4;
             for (0..4) |c| sum[c] += rgba[i + c];
+            count += 1;
         };
         const o = (oy * out_w + ox) * 4;
-        for (0..4) |c| out[o + c] = @intCast(sum[c] / (factor * factor));
+        const denom = @max(count, 1);
+        for (0..4) |c| out[o + c] = @intCast(sum[c] / denom);
     };
     return .{ .pixels = out, .width = out_w, .height = out_h };
 }
