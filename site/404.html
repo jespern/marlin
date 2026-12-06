@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<title>no carrier · marlin</title>
+<meta name="robots" content="noindex">
+<!-- GitHub Pages serves this for every missing path, so links are absolute. -->
+<link rel="icon" href="/assets/marlin-tiny.gif">
+<link rel="preload" href="/assets/fonts/love-letter-typewriter.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+  /* One screen: the street at dusk fills the window (cover), the message
+     sits in the open sky. A gradient stands in until the painting lands;
+     the landscape and portrait paintings then go in the <picture> below. */
+  /* Love Letter Typewriter, (c) 1994 Blake Haber for Dixie's Delights,
+     freeware; the face used in the show's on-screen text. Web conversion
+     from github.com/AKIRA-MIYAKE/LoveLetterTypewriterTTL. It is
+     proportional and has no - + < > [ ] | ~ =, so it is for display lines
+     only; those glyphs and all body and code text stay monospaced. */
+  @font-face{
+    font-family:"Love Letter Typewriter"; font-display:swap;
+    src:url("/assets/fonts/love-letter-typewriter.woff2") format("woff2");
+  }
+  :root{
+    --type:"Love Letter Typewriter",var(--mono);
+    --ink:#d9d4ca; --dim:#8b857a; --blood:#c4141f; --ember:#e8a54b;
+    --mono:ui-monospace,"SF Mono",Menlo,Consolas,"DejaVu Sans Mono","Liberation Mono",monospace;
+  }
+  html{ background:#000; }
+  /* No body background: it would paint over the negative-z street layer. */
+  html,body{ margin:0; height:100%; }
+  body{
+    color:var(--ink); font:15px/1.7 var(--mono);
+    -webkit-font-smoothing:antialiased;
+    display:grid; place-items:start center; min-height:100svh;
+  }
+  /* The street at night over the cutaway beneath it, one 2752x2848
+     picture. It covers the window: tall screens see sky to underground
+     with the sides cropped; wide screens see the full width, placed so
+     the road and the hole under it stay in view. */
+  .street{ position:fixed; inset:0; z-index:-2; background:#07060a; }
+  .street img{ width:100%; height:100%; object-fit:cover; object-position:center 45%; display:block; }
+  .screen{
+    position:fixed; inset:0; z-index:-1; pointer-events:none;
+    background:
+      radial-gradient(ellipse at 50% 40%, transparent 45%, rgba(0,0,0,.6) 100%),
+      repeating-linear-gradient(to bottom, rgba(0,0,0,.28) 0 1px, transparent 1px 3px);
+  }
+  main{ margin-top:12svh; width:min(46rem, 100% - 2rem); text-align:center; position:relative; }
+  /* a pool of shadow behind the message, so the wires and houses don't fight the type */
+  main::before{
+    content:""; position:absolute; z-index:-1; pointer-events:none; inset:-4rem -10vw;
+    background:radial-gradient(ellipse closest-side, rgba(4,3,6,.78), rgba(4,3,6,.5) 55%, transparent);
+  }
+  main p{ max-width:60ch; margin-inline:auto; }
+  main *{ text-shadow:0 1px 2px #000, 0 0 14px rgba(0,0,0,.9), 0 0 28px rgba(0,0,0,.7); }
+  .code{ color:#b8b2a6; letter-spacing:.3em; font-size:.8rem; margin:0 auto 1rem; }
+  .code .live{ color:var(--blood); animation:pulse 1.2s steps(1) infinite; }
+  @keyframes pulse{ 50%{ opacity:0; } }
+  h1{
+    margin:0; font-weight:400; font-size:clamp(2.2rem, 9vw, 5rem); line-height:1.1;
+    letter-spacing:.14em; padding-left:.14em; color:#efe9de; white-space:nowrap;
+    text-shadow:-2px 0 rgba(196,20,31,.75), 2px 0 rgba(127,214,194,.35), 0 0 24px rgba(0,0,0,.9);
+  }
+  p{ margin:1.2rem 0 0; }
+  a{ color:var(--ember); text-underline-offset:3px; }
+  a:hover{ color:#fff; }
+  @media (prefers-reduced-motion:reduce){ .code .live{ animation:none; } }
+  h1, .code{ font-family:var(--type); }
+</style>
+</head>
+<body>
+<div class="street" aria-hidden="true"><img src="/assets/street-1376.webp" srcset="/assets/street-1376.webp 1376w, /assets/street-2752.webp 2752w" sizes="max(100vw, 97vh)" width="2752" height="2848" alt="" fetchpriority="high"></div>
+<div class="screen" aria-hidden="true"></div>
+<main>
+  <p class="code"><span class="live">●</span> 404 &nbsp;/&nbsp; line dead</p>
+  <h1>NO CARRIER</h1>
+  <p>There is nothing at this address. Whatever was here has been disconnected.</p>
+  <p><a href="/">return to marlin.wtf</a></p>
+</main>
+</body>
+</html>
