@@ -77,6 +77,7 @@ pub fn dispatch(
         try environ.put(attach.remote_env, args[1]);
         effective = args[2..];
     }
+    const explicit_attach = effective.len > 0;
     const cmd: Command = if (effective.len == 0)
         .attach
     else
@@ -127,7 +128,7 @@ pub fn dispatch(
             if (pick.sid) |sid| {
                 var sid_buf: [25]u8 = undefined;
                 const sid_str = try std.mem.printSentinel(&sid_buf, "@{d}", .{sid}, 0);
-                return runTui(gpa, io, environ, self_exe, sid_str, null);
+                return runTui(gpa, io, environ, self_exe, sid_str, null, false);
             }
             return code;
         },
@@ -167,7 +168,7 @@ pub fn dispatch(
                 try stdoutPrint(io, "usage: marlin attach [session-handle] [--session-file <path>]\n", .{});
                 return 2;
             };
-            return runTui(gpa, io, environ, self_exe, options.handle, options.session_file);
+            return runTui(gpa, io, environ, self_exe, options.handle, options.session_file, !explicit_attach);
         },
     }
     return 0;
@@ -206,12 +207,13 @@ fn runTui(
     self_exe: []const u8,
     sid_arg: ?[]const u8,
     session_file_path: ?[:0]const u8,
+    allow_create: bool,
 ) !u8 {
     var reattach_sid_buf: [25]u8 = undefined;
     var next_sid = sid_arg;
     while (true) {
         var plan = tui.RebootPlan{};
-        const code = try tui.run(gpa, io, environ, self_exe, next_sid, session_file_path, &plan);
+        const code = try tui.run(gpa, io, environ, self_exe, next_sid, session_file_path, allow_create, &plan);
         if (plan.shell) |request| {
             const shell_result = runShellRequest(io, environ, request, true);
             request.deinit(gpa);
@@ -347,7 +349,8 @@ const help_text =
     \\  marlin                 attach: the session rooted in this directory,
     \\                         or a new one here (over --remote: the newest)
     \\  marlin attach [handle] [--session-file <path>]
-    \\                         attach TUI and atomically publish its full handle
+    \\                         attach to an existing session (newest if omitted);
+    \\                         never creates one
     \\  marlin run [--continue] [--model <m>] [--image <path>] [--quiet] [--ask] "task"
     \\  marlin daemon          run the daemon in the foreground
     \\  marlin ls [--all]      list sessions

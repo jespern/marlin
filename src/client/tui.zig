@@ -5417,6 +5417,7 @@ pub fn run(
     self_exe: []const u8,
     sid_arg: ?[]const u8,
     session_file_path: ?[]const u8,
+    allow_create: bool,
     reboot_out: ?*RebootPlan,
 ) !u8 {
     // -- connect + pick session BEFORE entering the TUI --
@@ -5473,12 +5474,18 @@ pub fn run(
                 }
             }
         } else {
-            // No handle: the shell's directory is the intent. Land in the
-            // newest live root session rooted here, or fall through and
-            // create one here. Remote clients keep the newest live session.
-            var here_buf: [4096]u8 = undefined;
-            const here = here_buf[0..try std.process.currentPath(io, &here_buf)];
-            selected = initial_session.pick(list.sessions, here, environ.get(attach.remote_env) != null);
+            if (allow_create) {
+                // Bare `marlin`: the shell's directory is the intent. Land in the
+                // newest live root session rooted here, or fall through and
+                // create one here. Remote clients keep the newest live session.
+                var here_buf: [4096]u8 = undefined;
+                const here = here_buf[0..try std.process.currentPath(io, &here_buf)];
+                selected = initial_session.pick(list.sessions, here, environ.get(attach.remote_env) != null);
+            } else {
+                // Explicit `marlin attach`: attach to an existing live session
+                // without creating a new one.
+                selected = initial_session.pickAttach(list.sessions);
+            }
             if (selected) |i| sid = list.sessions[i].sid;
         }
 
@@ -5494,6 +5501,13 @@ pub fn run(
             @memcpy(cwd_buf[0..cwd_len], session_cwd[0..cwd_len]);
             cwd_at_start = cwd_buf[0..cwd_len];
         } else if (sid_arg == null) {
+            if (!allow_create) {
+                var err_buf: [256]u8 = undefined;
+                var err_w: Io.File.Writer = .initStreaming(.stderr(), io, &err_buf);
+                err_w.interface.print("marlin attach: no active sessions (run `marlin` to start one)\n", .{}) catch {};
+                err_w.interface.flush() catch {};
+                return 2;
+            }
             // Backend facts come from the daemon host. This matters over SSH:
             // the client machine's config, keys, and installed guest binaries
             // say nothing about what will execute the turn.

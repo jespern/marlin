@@ -53,3 +53,28 @@ test "over --remote the newest live session wins regardless of directory" {
     try std.testing.expectEqual(@as(?usize, 1), initial_session.pick(&sessions, "/home/j/work", true));
     try std.testing.expectEqual(@as(?usize, null), initial_session.pick(&.{}, "/home/j/work", true));
 }
+
+test "explicit marlin attach picks the newest live session regardless of cwd and never creates" {
+    const sessions = [_]proto.SessionInfo{
+        session(4, "/home/j/old", true, .root),
+        session(3, "/home/j/child", false, .task_child),
+        session(2, "/home/j/other", false, .root),
+        session(1, "/home/j/work", false, .root),
+    };
+    // Prefers newest non-archived root even if a child or archived root is newer.
+    try std.testing.expectEqual(@as(?usize, 2), initial_session.pickAttach(&sessions));
+
+    // Falls back to a live child if no live root exists.
+    const child_only = [_]proto.SessionInfo{
+        session(2, "/home/j/old", true, .root),
+        session(1, "/home/j/child", false, .task_child),
+    };
+    try std.testing.expectEqual(@as(?usize, 1), initial_session.pickAttach(&child_only));
+
+    // Empty or all-archived yields null so caller refuses instead of creating.
+    const all_archived = [_]proto.SessionInfo{
+        session(1, "/home/j/old", true, .root),
+    };
+    try std.testing.expectEqual(@as(?usize, null), initial_session.pickAttach(&all_archived));
+    try std.testing.expectEqual(@as(?usize, null), initial_session.pickAttach(&.{}));
+}

@@ -21,6 +21,19 @@ pub fn pick(sessions: []const proto.SessionInfo, cwd: []const u8, remote: bool) 
     return null;
 }
 
+/// Index into `sessions` (daemon order: newest tree first) for explicit
+/// `marlin attach` without a handle: attaches to an existing live session
+/// (newest root first, else any non-archived session) and never creates one.
+pub fn pickAttach(sessions: []const proto.SessionInfo) ?usize {
+    for (sessions, 0..) |session, i| {
+        if (!session.archived and session.kind == .root) return i;
+    }
+    for (sessions, 0..) |session, i| {
+        if (!session.archived) return i;
+    }
+    return null;
+}
+
 fn trimSlash(path: []const u8) []const u8 {
     var p = path;
     while (p.len > 1 and p[p.len - 1] == '/') p = p[0 .. p.len - 1];
