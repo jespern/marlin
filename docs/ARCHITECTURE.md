@@ -394,11 +394,12 @@ The daemon listens on a **unix socket** (`$XDG_RUNTIME_DIR/marlin/daemon.sock`,
 mode 0600) — that is the only listener; the TCP listener with token auth is
 (v2) design that does not exist. The daemon owns a companion child process: a
 localhost-first HTTP/SSE/WebSocket bridge in front of the daemon socket
-(`src/client/web.zig`), enabled by default (`[web] enabled = false` or
-`/web disable` turns it off). Loopback stays tokenless (Host/Origin-checked,
-with interactive shells still requiring a paired device); external access
-through a reverse proxy requires one-time phone pairing, and `POST /mcp`
-requires scoped bearer tokens (`docs/MOBILE.md`, `docs/CONFIGURATION.md`).
+(`src/client/web.zig`), off by default (`/web enable`, `[web] enabled = true`,
+or `MARLIN_WEB=1` turns it on). Direct loopback stays tokenless (Host/Origin-checked,
+rejecting forwarded proxy headers, with interactive shells still requiring a
+paired device); external access through a reverse proxy requires one-time phone
+pairing, and `POST /mcp` requires scoped bearer tokens (`docs/MOBILE.md`,
+`docs/CONFIGURATION.md`).
 The companion starts and stops with the daemon. `/web` opens its operational
 tab (bounded access log, pairing controls, and address); `marlin web` prints
 its status.

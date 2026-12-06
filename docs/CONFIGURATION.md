@@ -71,7 +71,8 @@ Muse Code, and Antigravity) keep their own MCP configuration.
 ### Marlin as an MCP server
 
 Marlin also serves MCP itself, for your assistants outside it (Robin, say):
-`POST /mcp` on the web companion, so at `http://127.0.0.1:8377/mcp` on the
+`POST /mcp` on the web companion (enable it with `/web enable` or
+`[web] enabled = true`), so at `http://127.0.0.1:8377/mcp` on the
 machine and through the same reverse proxy as the phone
 (`https://marlin.example.com/mcp`). It speaks Streamable HTTP, MCP 2026-07-28,
 and 2025-11-25 (and the two before) for older clients, without sessions.

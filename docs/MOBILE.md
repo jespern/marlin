@@ -1,14 +1,14 @@
 # Mobile companion
 
-Marlin starts its phone companion automatically with the daemon: a small web
-app on `http://127.0.0.1:8377/` that shows every session, streams replies, and
-answers approvals. On the machine itself it needs no login. To use it from a
-phone, put an HTTPS reverse proxy in front of it, give it a name, and pair the
-phone once.
+Marlin's phone companion is off by default. Turn it on with `/web enable`
+(or `[web] enabled = true` in `config.toml`) to start a small web app on
+`http://127.0.0.1:8377/` that shows every session, streams replies, and answers
+approvals. On the machine itself it needs no login. To use it from a phone, put
+an HTTPS reverse proxy in front of it, give it a name, and pair the phone once.
 
 ```toml
 [web]
-enabled = true               # default
+enabled = true               # default false; or run /web enable
 listen = "0.0.0.0"           # default 127.0.0.1; see below
 hosts = ["marlin.example.com"]
 proxy = "192.168.1.1"        # the reverse proxy; nothing else on the LAN may connect

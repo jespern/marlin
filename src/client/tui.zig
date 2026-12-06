@@ -6046,7 +6046,7 @@ pub fn writeWebStatus(out: *std.ArrayList(u8), gpa: std.mem.Allocator, status: p
         if (left_s >= 60) try out.print(gpa, "{d}m left", .{@divTrunc(left_s + 59, 60)}) else try out.print(gpa, "{d}s left", .{left_s});
     }
     try out.appendSlice(gpa, "\nEsc: return · ↑↓: scroll · r: refresh · p: pair a phone · Ctrl/Cmd-click: open link\n\n");
-    if (!status.enabled) try out.appendSlice(gpa, "Enable [web] enabled = true in the daemon config and restart Marlin.\n");
+    if (!status.enabled) try out.appendSlice(gpa, "Run /web enable to turn it on (saves [web] enabled = true to config.toml).\n");
     if (status.devices.len > 0) {
         try out.appendSlice(gpa, "Paired:");
         for (status.devices) |device| {

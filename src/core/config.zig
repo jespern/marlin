@@ -104,13 +104,12 @@ pub const Config = struct {
     /// leases. Independent of permissions and OFF until M4.5 lands.
     workspace_enabled: bool = false,
 
-    /// Daemon-managed web companion. ON by default: the bridge binds loopback
-    /// only, and Host/Origin checks close the browser-shaped holes. It remains
-    /// an unauthenticated local surface that can drive every daemon capability
-    /// (including shutdown) — `/web disable` or `[web] enabled = false` turns
-    /// it off; do not run it enabled on a multi-user box. Requests under a
-    /// `hosts` name need a paired device instead (mobile/pairing.zig).
-    web_enabled: bool = true,
+    /// Daemon-managed web companion (phone PWA and `POST /mcp`). OFF by default
+    /// so shared machines never expose an unauthenticated loopback control
+    /// surface unless opted in. `/web enable` or `[web] enabled = true` (or
+    /// `MARLIN_WEB=1` for a one-off) starts it on loopback; requests under a
+    /// `hosts` name or through a proxy require a paired device (mobile/pairing.zig).
+    web_enabled: bool = false,
     web_port: u16 = 8377,
 
     /// Address the bridge listens on. Loopback by default; set a LAN address

@@ -29,8 +29,8 @@
 //! What a BROWSER can be tricked into sending identifies itself in headers:
 //! DNS rebinding arrives under a foreign Host, cross-site POSTs carry a
 //! foreign Origin. Both are rejected. A hostile local user is explicitly out
-//! of scope (loopback is machine-wide — /web disable on a multi-user box).
-//! Serving honors `[web] enabled` (on by default; /web enable|disable
+//! of scope (loopback is machine-wide — keep /web disabled on a multi-user box).
+//! Serving honors `[web] enabled` (off by default; /web enable|disable
 //! persists the switch, MARLIN_WEB=1 overrides for one-offs).
 //!
 //! Requests log one Common Log Format line each to stderr — the daemon's
@@ -136,8 +136,8 @@ pub fn serve(
     self_exe: []const u8,
     args: []const [:0]const u8,
 ) !u8 {
-    // Enabled by default; disabled is an explicit user choice (/web disable
-    // or `[web] enabled = false`), so honor it and say the way back.
+    // Off by default; enabling is an explicit user choice (/web enable
+    // or `[web] enabled = true`), so honor it and say the way on.
     var loaded = config.load(gpa, io, environ) catch |e| {
         std.log.err("cannot load config: {t}", .{e});
         return 1;

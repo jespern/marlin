@@ -7873,9 +7873,11 @@ test "web tab pins the pairing code beside the address and lists paired phones" 
     out.clearRetainingCapacity();
     try tui.writeWebStatus(&out, gpa, .{ .state = "running", .url = "u", .pair_code = "482913", .pair_expires_ms = 300_000 }, 300_000);
     try std.testing.expect(std.mem.indexOf(u8, out.items, "pairing code") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out.items, "Run /web enable") != null);
     out.clearRetainingCapacity();
     try tui.writeWebStatus(&out, gpa, .{ .enabled = true, .state = "running", .url = "u", .pair_code = "482913", .pair_expires_ms = 45_000 }, 1_000);
     try std.testing.expect(std.mem.indexOf(u8, out.items, "· 44s left") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.items, "Run /web enable") == null);
 }
 
 // Case: arrow-up history offered messages other sessions had sent, and
