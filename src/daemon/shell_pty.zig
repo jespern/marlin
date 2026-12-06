@@ -11,6 +11,8 @@ const c = std.c;
 
 /// Unacknowledged output after which the reader stops draining the PTY.
 pub const ack_window: usize = 1024 * 1024;
+/// Maximum bytes buffered waiting for a stalled PTY to accept input.
+pub const max_write_queue: usize = 256 * 1024;
 const read_chunk: usize = 16 * 1024;
 /// Poll timeout: how quickly the reader notices closing or a shell exit
 /// that leaves the PTY held open by a background job.
@@ -159,6 +161,11 @@ pub const Shell = struct {
     /// Taken over from a predecessor daemon (handover.zig): the shell is not
     /// our child, so its exit is noticed but its status is unknown.
     adopted: bool = false,
+    /// Non-blocking PTY write queue drained on POLLOUT by `readLoop`, plus a
+    /// self-pipe to wake `poll()` when input is queued or the shell closes.
+    write_mutex: Io.Mutex = .init,
+    write_queue: std.ArrayList(u8) = .empty,
+    wake: [2]c_int = .{ -1, -1 },
 
     pub fn spawn(gpa: std.mem.Allocator, io: Io, id: u64, opts: Options, sink: Sink) !*Shell {
         // Everything the child needs is prepared before fork: between fork
@@ -177,6 +184,7 @@ pub const Shell = struct {
         errdefer _ = c.close(master);
         if (grantpt(master) != 0 or unlockpt(master) != 0) return error.PtyUnavailable;
         _ = c.fcntl(master, c.F.SETFD, @as(c_int, c.FD_CLOEXEC));
+        setNonBlocking(master);
         // macOS rejects terminal ioctls on the master until a slave is open,
         // so the parent opens it, sizes the terminal, and hands it to the
         // child, which makes it its controlling terminal.
@@ -185,16 +193,27 @@ pub const Shell = struct {
         defer _ = c.close(slave);
         setWinsize(master, opts.size);
 
+        var wake: [2]c_int = .{ -1, -1 };
+        if (c.pipe(&wake) != 0) return error.PtyUnavailable;
+        errdefer closeWake(wake);
+        for (wake) |fd| {
+            _ = c.fcntl(fd, c.F.SETFD, @as(c_int, c.FD_CLOEXEC));
+            setNonBlocking(fd);
+        }
+
         const pid = fork();
         if (pid < 0) return error.ForkFailed;
-        if (pid == 0) childExec(master, slave, cwd_z, path_z, argv_z, envp_z);
+        if (pid == 0) {
+            closeWake(wake);
+            childExec(master, slave, cwd_z, path_z, argv_z, envp_z);
+        }
 
         const self = gpa.create(Shell) catch |err| {
             _ = c.kill(-pid, .KILL);
             _ = c.waitpid(pid, null, 0);
             return err;
         };
-        self.* = .{ .gpa = gpa, .io = io, .id = id, .master = master, .pid = pid, .sink = sink };
+        self.* = .{ .gpa = gpa, .io = io, .id = id, .master = master, .pid = pid, .sink = sink, .wake = wake };
         self.thread = std.Thread.spawn(.{}, readLoop, .{self}) catch |err| {
             self.thread = null;
             self.destroy();
@@ -208,8 +227,16 @@ pub const Shell = struct {
     /// spawns would hold the terminal open.
     pub fn adopt(gpa: std.mem.Allocator, io: Io, id: u64, master: c_int, pid: c.pid_t, sink: Sink) !*Shell {
         _ = c.fcntl(master, c.F.SETFD, @as(c_int, c.FD_CLOEXEC));
+        setNonBlocking(master);
+        var wake: [2]c_int = .{ -1, -1 };
+        if (c.pipe(&wake) != 0) return error.PtyUnavailable;
+        errdefer closeWake(wake);
+        for (wake) |fd| {
+            _ = c.fcntl(fd, c.F.SETFD, @as(c_int, c.FD_CLOEXEC));
+            setNonBlocking(fd);
+        }
         const self = try gpa.create(Shell);
-        self.* = .{ .gpa = gpa, .io = io, .id = id, .master = master, .pid = pid, .sink = sink, .adopted = true };
+        self.* = .{ .gpa = gpa, .io = io, .id = id, .master = master, .pid = pid, .sink = sink, .adopted = true, .wake = wake };
         self.thread = std.Thread.spawn(.{}, readLoop, .{self}) catch |err| {
             gpa.destroy(self);
             return err;
@@ -221,6 +248,7 @@ pub const Shell = struct {
     /// PTY for whoever reads next. Dispatcher only.
     pub fn pauseReader(self: *Shell) void {
         self.closing.store(true, .release);
+        self.nudge();
         if (self.thread) |thread| thread.join();
         self.thread = null;
         self.closing.store(false, .release);
@@ -237,16 +265,31 @@ pub const Shell = struct {
     pub fn release(self: *Shell) void {
         self.pauseReader();
         _ = c.close(self.master);
+        closeWake(self.wake);
+        self.write_queue.deinit(self.gpa);
         self.gpa.destroy(self);
     }
 
     /// Hang up the shell, stop the reader, reap, and free. Dispatcher only.
     pub fn destroy(self: *Shell) void {
         self.closing.store(true, .release);
-        if (!self.reaped.load(.acquire)) _ = c.kill(-self.pid, .HUP);
+        self.nudge();
+        if (!self.reaped.load(.acquire)) {
+            if (self.adopted) {
+                // Not our child: never SIGKILL by stored pid (PID reuse risk).
+                // Only SIGHUP the PTY's live foreground group while the master
+                // fd is still open; closing the master below sends kernel HUP.
+                const fg = tcgetpgrp(self.master);
+                if (fg > 0) _ = c.kill(-fg, .HUP);
+            } else {
+                _ = c.kill(-self.pid, .HUP);
+            }
+        }
         if (self.thread) |thread| thread.join();
         _ = c.close(self.master);
-        if (!self.reaped.load(.acquire)) {
+        closeWake(self.wake);
+        self.write_queue.deinit(self.gpa);
+        if (!self.adopted and !self.reaped.load(.acquire)) {
             // The reader is gone, so reaping here cannot race it. A shell
             // that ignores SIGHUP gets SIGKILL rather than a stuck daemon.
             if (c.waitpid(self.pid, null, c.W.NOHANG) != self.pid) {
@@ -257,13 +300,74 @@ pub const Shell = struct {
         self.gpa.destroy(self);
     }
 
+    /// Non-blocking write: never stalls the dispatcher thread when a shell's
+    /// input buffer fills (e.g. XOFF / stopped reader). Remaining bytes are
+    /// queued (bounded by `max_write_queue`) and drained on POLLOUT.
     pub fn write(self: *Shell, bytes: []const u8) !void {
+        if (bytes.len == 0) return;
+        self.write_mutex.lockUncancelable(self.io);
+        defer self.write_mutex.unlock(self.io);
+
         var rest = bytes;
-        while (rest.len > 0) {
-            const n = c.write(self.master, rest.ptr, rest.len);
-            if (n < 0) return error.PtyWriteFailed;
-            rest = rest[@intCast(n)..];
+        if (self.write_queue.items.len == 0) {
+            while (rest.len > 0) {
+                const n = c.write(self.master, rest.ptr, rest.len);
+                if (n < 0) {
+                    const err = c._errno().*;
+                    if (err == @backingInt(c.E.INTR)) continue;
+                    if (err == @backingInt(c.E.AGAIN)) break;
+                    return error.PtyWriteFailed;
+                }
+                if (n == 0) break;
+                rest = rest[@intCast(n)..];
+            }
         }
+        if (rest.len == 0) return;
+        if (self.write_queue.items.len + rest.len > max_write_queue) return error.PtyWriteFailed;
+        try self.write_queue.appendSlice(self.gpa, rest);
+        self.nudge();
+    }
+
+    fn hasPendingWrite(self: *Shell) bool {
+        self.write_mutex.lockUncancelable(self.io);
+        defer self.write_mutex.unlock(self.io);
+        return self.write_queue.items.len > 0;
+    }
+
+    fn flushWriteQueue(self: *Shell) void {
+        self.write_mutex.lockUncancelable(self.io);
+        defer self.write_mutex.unlock(self.io);
+        var sent: usize = 0;
+        while (sent < self.write_queue.items.len) {
+            const slice = self.write_queue.items[sent..];
+            const n = c.write(self.master, slice.ptr, slice.len);
+            if (n < 0) {
+                const err = c._errno().*;
+                if (err == @backingInt(c.E.INTR)) continue;
+                if (err == @backingInt(c.E.AGAIN)) break;
+                // Master closed / EIO: drop queued input.
+                self.write_queue.clearRetainingCapacity();
+                return;
+            }
+            if (n == 0) break;
+            sent += @intCast(n);
+        }
+        if (sent > 0) {
+            const remaining = self.write_queue.items.len - sent;
+            if (remaining > 0)
+                std.mem.copyForwards(u8, self.write_queue.items[0..remaining], self.write_queue.items[sent..]);
+            self.write_queue.shrinkRetainingCapacity(remaining);
+        }
+    }
+
+    fn nudge(self: *Shell) void {
+        if (self.wake[1] >= 0) _ = c.write(self.wake[1], "!", 1);
+    }
+
+    fn drainWake(self: *Shell) void {
+        if (self.wake[0] < 0) return;
+        var scratch: [64]u8 = undefined;
+        while (c.read(self.wake[0], &scratch, scratch.len) > 0) {}
     }
 
     /// Where the shell is now: the working directory of the PTY's foreground
@@ -301,13 +405,21 @@ pub const Shell = struct {
         var buf: [read_chunk]u8 = undefined;
         var settle: Settle = .{};
         while (!self.closing.load(.acquire)) {
-            if (self.unacked.load(.acquire) >= ack_window) {
-                self.io.sleep(.fromMilliseconds(5), .awake) catch {};
-                continue;
-            }
-            var fds = [_]c.pollfd{.{ .fd = self.master, .events = c.POLL.IN, .revents = 0 }};
-            const ready = c.poll(&fds, 1, poll_ms);
+            const paused_read = self.unacked.load(.acquire) >= ack_window;
+            const want_write = self.hasPendingWrite();
+            var master_events: i16 = 0;
+            if (!paused_read) master_events |= c.POLL.IN;
+            if (want_write) master_events |= c.POLL.OUT;
+            var fds = [_]c.pollfd{
+                .{ .fd = self.master, .events = master_events, .revents = 0 },
+                .{ .fd = self.wake[0], .events = c.POLL.IN, .revents = 0 },
+            };
+            const timeout: c_int = if (paused_read and !want_write) 5 else poll_ms;
+            const ready = c.poll(&fds, fds.len, timeout);
             if (ready > 0) {
+                if (fds[1].revents != 0) self.drainWake();
+                if (self.closing.load(.acquire)) break;
+                if (fds[0].revents & c.POLL.OUT != 0) self.flushWriteQueue();
                 if (fds[0].revents & c.POLL.IN != 0) {
                     const n = c.read(self.master, &buf, buf.len);
                     if (n > 0) {
@@ -315,10 +427,17 @@ pub const Shell = struct {
                         if (settle.output(self.nowMs())) self.signalSettled();
                         continue;
                     }
+                    if (n < 0) {
+                        const err = c._errno().*;
+                        if (err == @backingInt(c.E.INTR) or err == @backingInt(c.E.AGAIN)) continue;
+                    }
+                    // EOF, or EIO once every slave descriptor closed (Linux).
+                    break;
                 }
-                // EOF, or EIO once every slave descriptor closed (Linux).
-                break;
+                if (fds[0].revents & (c.POLL.HUP | c.POLL.ERR | c.POLL.NVAL) != 0 and !paused_read) break;
+                continue;
             }
+            if (paused_read) continue;
             if (settle.quiet(self.nowMs())) self.signalSettled();
             // Idle: the shell may have exited while a background job holds
             // the PTY open, which never produces EOF.
@@ -350,6 +469,7 @@ pub const Shell = struct {
             var fds = [_]c.pollfd{.{ .fd = self.master, .events = c.POLL.IN, .revents = 0 }};
             if (c.poll(&fds, 1, 0) <= 0 or fds[0].revents & c.POLL.IN == 0) break;
             const n = c.read(self.master, &buf, buf.len);
+            if (n < 0 and c._errno().* == @backingInt(c.E.INTR)) continue;
             if (n <= 0) break;
             self.emit(buf[0..@intCast(n)]);
         }
@@ -411,6 +531,20 @@ pub const Settle = struct {
         return true;
     }
 };
+
+fn setNonBlocking(fd: c_int) void {
+    const flags = c.fcntl(fd, c.F.GETFL, @as(c_int, 0));
+    if (flags < 0) return;
+    const Backing = @typeInfo(c.O).@"struct".backing_integer.?;
+    const o_nonblock: Backing = @bitCast(c.O{ .NONBLOCK = true });
+    _ = c.fcntl(fd, c.F.SETFL, flags | @as(c_int, @intCast(o_nonblock)));
+}
+
+fn closeWake(wake: [2]c_int) void {
+    for (wake) |fd| if (fd >= 0) {
+        _ = c.close(fd);
+    };
+}
 
 fn setWinsize(fd: c_int, size: Winsize) void {
     const ws: c.winsize = .{

@@ -52,9 +52,13 @@ const Keeper = struct {
     /// racing `note()` write.
     client_mutex: Io.Mutex = .init,
     client: i32 = -1,
-    stdin_fd: std.atomic.Value(i32) = .init(-1),
+    /// Guarded by `stdin_mutex` across writes and close so a concurrent
+    /// closeStdin() cannot close or reuse the fd mid-write.
+    stdin_mutex: Io.Mutex = .init,
+    stdin_fd: i32 = -1,
     in_journal: std.posix.fd_t = -1,
     ended: std.atomic.Value(bool) = .init(false),
+    active_serves: std.atomic.Value(usize) = .init(0),
     pid: std.posix.pid_t = 0,
 
     /// One byte to the daemon, if one is listening; non-blocking so a stalled
@@ -76,8 +80,24 @@ const Keeper = struct {
     }
 
     fn closeStdin(self: *Keeper) void {
-        const fd = self.stdin_fd.swap(-1, .acq_rel);
-        if (fd >= 0) _ = std.c.close(fd);
+        self.stdin_mutex.lockUncancelable(self.io);
+        defer self.stdin_mutex.unlock(self.io);
+        const fd = self.stdin_fd;
+        if (fd >= 0) {
+            self.stdin_fd = -1;
+            _ = std.c.close(fd);
+        }
+    }
+
+    fn writeStdin(self: *Keeper, bytes: []const u8) void {
+        self.stdin_mutex.lockUncancelable(self.io);
+        defer self.stdin_mutex.unlock(self.io);
+        const fd = self.stdin_fd;
+        if (fd < 0) return;
+        writeAll(fd, bytes) catch {
+            self.stdin_fd = -1;
+            _ = std.c.close(fd);
+        };
     }
 };
 
@@ -168,6 +188,7 @@ fn listen(dir: []const u8) !std.posix.fd_t {
 
 /// Serve one daemon connection: greet with the pid, then forward its lines.
 fn serve(k: *Keeper, fd: std.posix.fd_t) void {
+    defer _ = k.active_serves.fetchSub(1, .acq_rel);
     defer {
         k.client_mutex.lockUncancelable(k.io);
         if (k.client == fd) k.client = -1;
@@ -212,10 +233,7 @@ fn command(k: *Keeper, line: []const u8) void {
     if (line.len < 2) return;
     writeAll(k.in_journal, line) catch {};
     switch (line[0]) {
-        tag_write, tag_steer => {
-            const fd = k.stdin_fd.load(.acquire);
-            if (fd >= 0) writeAll(fd, line[1..]) catch k.closeStdin();
-        },
+        tag_write, tag_steer => k.writeStdin(line[1..]),
         tag_close => k.closeStdin(),
         else => {},
     }
@@ -227,6 +245,10 @@ const Accept = struct {
 
     fn run(a: *Accept) void {
         while (!a.keeper.ended.load(.acquire)) {
+            var pfd = [_]std.c.pollfd{.{ .fd = a.listen_fd, .events = std.c.POLL.IN, .revents = 0 }};
+            const ready = std.c.poll(&pfd, 1, 100);
+            if (ready <= 0) continue;
+            if (a.keeper.ended.load(.acquire)) return;
             const fd = std.c.accept(a.listen_fd, null, null);
             if (fd < 0) {
                 if (std.c._errno().* == @backingInt(std.c.E.INTR)) continue;
@@ -235,7 +257,9 @@ const Accept = struct {
             _ = std.c.fcntl(fd, std.c.F.SETFD, @as(c_int, std.c.FD_CLOEXEC));
             // One daemon at a time: a newer connection is the successor.
             a.keeper.shutdownClient();
+            _ = a.keeper.active_serves.fetchAdd(1, .acq_rel);
             const t = std.Thread.spawn(.{}, serve, .{ a.keeper, fd }) catch {
+                _ = a.keeper.active_serves.fetchSub(1, .acq_rel);
                 _ = std.c.close(fd);
                 continue;
             };
@@ -287,16 +311,31 @@ pub fn run(gpa: std.mem.Allocator, io: Io, args: []const [:0]const u8) !u8 {
         return 1;
     };
     k.pid = child.id.?;
-    k.stdin_fd.store(child.stdin.?.handle, .release);
+    k.stdin_fd = child.stdin.?.handle;
     child.stdin = null;
+    var child_reaped = false;
+    errdefer if (!child_reaped) {
+        k.closeStdin();
+        _ = std.c.kill(-k.pid, .KILL);
+        _ = child.wait(io) catch {};
+    };
 
     var out_copy = Copy{ .keeper = &k, .from = child.stdout.?.handle, .to = out_fd };
     var err_copy = Copy{ .keeper = &k, .from = child.stderr.?.handle, .to = err_fd };
     const out_thread = try std.Thread.spawn(.{}, Copy.run, .{&out_copy});
+    errdefer {
+        k.closeStdin();
+        _ = std.c.kill(-k.pid, .KILL);
+        out_thread.join();
+    }
     const err_thread = try std.Thread.spawn(.{}, Copy.run, .{&err_copy});
+    errdefer {
+        k.closeStdin();
+        _ = std.c.kill(-k.pid, .KILL);
+        err_thread.join();
+    }
     var acceptor = Accept{ .keeper = &k, .listen_fd = listen_fd };
     const accept_thread = try std.Thread.spawn(.{}, Accept.run, .{&acceptor});
-    accept_thread.detach();
 
     // Ready: the socket listens and the guest runs. Nothing more goes to
     // stdout, which the daemon closes after this byte.
@@ -306,6 +345,7 @@ pub fn run(gpa: std.mem.Allocator, io: Io, args: []const [:0]const u8) !u8 {
     out_thread.join();
     err_thread.join();
     const term = child.wait(io) catch std.process.Child.Term{ .unknown = 0 };
+    child_reaped = true;
     var status_buf: [32]u8 = undefined;
     const status = switch (term) {
         .exited => |code| std.fmt.bufPrint(&status_buf, "exited {d}", .{code}) catch "exited 255",
@@ -316,6 +356,12 @@ pub fn run(gpa: std.mem.Allocator, io: Io, args: []const [:0]const u8) !u8 {
     k.closeStdin();
     k.ended.store(true, .release);
     k.note(note_exit);
+    k.shutdownClient();
+    accept_thread.join();
+    while (k.active_serves.load(.acquire) > 0) {
+        k.shutdownClient();
+        io.sleep(.fromMilliseconds(1), .awake) catch break;
+    }
     // The connected daemon reads `x` and the rest of the journal itself;
     // defers unlink the socket and close the listener and journal fds.
     return 0;

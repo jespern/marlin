@@ -316,3 +316,28 @@ test "a real zsh with the installed Ghostty's integration reports its commands" 
         try io.sleep(.fromMilliseconds(10), .awake);
     } else return error.Timeout;
 }
+
+test "Host.create and Host.resize clamp hostile dimensions to bounded limits" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const host = try shell_host.Host.create(gpa, threaded.io(), 1, 9, "/", 0, .{
+        .cols = 65_535,
+        .rows = 65_535,
+        .cell_width = 10_000,
+        .cell_height = 10_000,
+    });
+    defer host.destroy();
+    try std.testing.expectEqual(shell_host.max_cols, host.geometry.cols);
+    try std.testing.expectEqual(shell_host.max_rows, host.geometry.rows);
+    try std.testing.expectEqual(shell_host.max_cell_px, host.geometry.cell_width);
+    try std.testing.expectEqual(shell_host.max_cell_px, host.geometry.cell_height);
+
+    host.resize(.{ .cols = 0, .rows = 0 });
+    try std.testing.expectEqual(@as(u16, 1), host.geometry.cols);
+    try std.testing.expectEqual(@as(u16, 1), host.geometry.rows);
+
+    host.resize(.{ .cols = 40_000, .rows = 30_000 });
+    try std.testing.expectEqual(shell_host.max_cols, host.geometry.cols);
+    try std.testing.expectEqual(shell_host.max_rows, host.geometry.rows);
+}

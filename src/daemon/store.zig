@@ -345,6 +345,7 @@ pub const Store = struct {
             if (db) |d| _ = c.sqlite3_close(d);
             return error.SqliteOpen;
         }
+        if (path) |pp| chmodDbFiles(pp);
         // A coordinated reboot deliberately lets the replacement process
         // start as soon as the old daemon has quiesced and acknowledged. The
         // old connection may still be in its final close path, so wait out
@@ -363,6 +364,7 @@ pub const Store = struct {
         var store = Store{ .db = db.?, .gpa = gpa, .statements = statements, .fts5 = false };
         errdefer store.close();
         try store.execAll(schema_sql);
+        if (path) |pp| chmodDbFiles(pp);
         try store.migrate();
         try store.initializeSearch();
         return store;
@@ -3273,7 +3275,23 @@ pub fn defaultDbPath(gpa: std.mem.Allocator, io: std.Io, environ: *const std.pro
     const dir = try std.fs.path.join(gpa, &.{ state_home, "marlin" });
     defer gpa.free(dir);
     std.Io.Dir.cwd().createDirPath(io, dir) catch {};
+    chmodPath(dir, 0o700);
     return std.fmt.allocPrintSentinel(gpa, "{s}/marlin.db", .{dir}, 0);
+}
+
+fn chmodPath(path: []const u8, mode: std.c.mode_t) void {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const z = std.fmt.bufPrintSentinel(&buf, "{s}", .{path}, 0) catch return;
+    _ = std.c.chmod(z, mode);
+}
+
+fn chmodDbFiles(path: [:0]const u8) void {
+    _ = std.c.chmod(path, 0o600);
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    for ([_][]const u8{ "-wal", "-shm" }) |suffix| {
+        const side = std.fmt.bufPrintSentinel(&buf, "{s}{s}", .{ path, suffix }, 0) catch continue;
+        _ = std.c.chmod(side, 0o600);
+    }
 }
 
 // ---------------------------------------------------------------- tests --

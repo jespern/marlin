@@ -87,4 +87,11 @@ test "/otel persistence: OTEL keys store, survive a reload, and remove cleanly" 
     try std.testing.expect(after.get("OTEL_EXPORTER_OTLP_ENDPOINT") == null);
     try std.testing.expect(after.get("OTEL_EXPORTER_OTLP_HEADERS") == null);
     try std.testing.expectEqualStrings("sk-keep-me", after.get("OPENROUTER_API_KEY").?);
+
+    // Config dir is 0700 and credentials file is 0600 (written atomically).
+    const cred_path = try credentials.credentialsPath(arena, &env);
+    const cred_z = try arena.dupeSentinel(u8, cred_path, 0);
+    var st: std.c.Stat = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), std.c.fstatat(std.c.AT.FDCWD, cred_z, &st, std.c.AT.SYMLINK_NOFOLLOW));
+    try std.testing.expectEqual(@as(u32, 0o600), @as(u32, @intCast(st.mode)) & 0o777);
 }

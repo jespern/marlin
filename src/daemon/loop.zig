@@ -520,9 +520,12 @@ pub fn materializeGuestAttachments(
     attachments: []const block.MediaRef,
 ) ![]u8 {
     const tmp_root = if (environ) |env| env.get("TMPDIR") orelse "/tmp" else "/tmp";
-    var dir_buf: [512]u8 = undefined;
-    const dir = std.fmt.bufPrint(&dir_buf, "{s}/marlin-attachments", .{std.mem.trimEnd(u8, tmp_root, "/")}) catch return error.NameTooLong;
-    try Io.Dir.cwd().createDirPath(io, dir);
+    var base_buf: [512]u8 = undefined;
+    const user_tmp = try ensurePrivateTempDir(&base_buf, tmp_root);
+    var dir_buf: [600]u8 = undefined;
+    const dir = std.fmt.bufPrintSentinel(&dir_buf, "{s}/marlin-attachments", .{user_tmp}, 0) catch return error.NameTooLong;
+    if (std.c.mkdir(dir, 0o700) != 0 and std.c._errno().* != @backingInt(std.c.E.EXIST)) return error.TempDirUnavailable;
+    try verifyPrivateDir(dir);
 
     var text: std.ArrayList(u8) = .empty;
     errdefer text.deinit(gpa);
@@ -551,15 +554,58 @@ fn extensionForMime(mime: []const u8) []const u8 {
     return "img";
 }
 
-/// Content-addressed write: an existing file with this name IS the payload.
-fn writeFileIfAbsent(io: Io, path: []const u8, bytes: []const u8) !void {
-    const file = Io.Dir.cwd().createFile(io, path, .{ .exclusive = true }) catch |err| switch (err) {
-        error.PathAlreadyExists => return,
-        else => return err,
-    };
-    errdefer file.close(io);
-    try file.writeStreamingAll(io, bytes);
-    file.close(io);
+/// Content-addressed write with 0600 permissions: an existing file with this
+/// name IS the payload.
+fn writeFileIfAbsent(_: Io, path: []const u8, bytes: []const u8) !void {
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path_z = std.fmt.bufPrintSentinel(&path_buf, "{s}", .{path}, 0) catch return error.NameTooLong;
+    const fd = std.c.open(path_z, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true }, @as(std.c.mode_t, 0o600));
+    if (fd < 0) {
+        if (std.c._errno().* == @backingInt(std.c.E.EXIST)) return;
+        return error.OpenFailed;
+    }
+    defer _ = std.c.close(fd);
+    var rest = bytes;
+    while (rest.len > 0) {
+        const n = std.c.write(fd, rest.ptr, rest.len);
+        if (n < 0) {
+            if (std.c._errno().* == @backingInt(std.c.E.INTR)) continue;
+            return error.WriteFailed;
+        }
+        if (n == 0) return error.WriteFailed;
+        rest = rest[@intCast(n)..];
+    }
+}
+
+/// Create (or verify) `<tmp_root>/marlin-<uid>` as a real directory owned by
+/// the current UID with mode 0700 (no symlinks, no group/world access).
+pub fn ensurePrivateTempDir(buf: []u8, tmp_root: []const u8) ![]const u8 {
+    const uid = std.c.getuid();
+    const trimmed = std.mem.trimEnd(u8, tmp_root, "/");
+    const base = if (trimmed.len == 0) "/tmp" else trimmed;
+    const path = std.fmt.bufPrintSentinel(buf, "{s}/marlin-{d}", .{ base, uid }, 0) catch return error.NameTooLong;
+    if (std.c.mkdir(path, 0o700) != 0 and std.c._errno().* != @backingInt(std.c.E.EXIST))
+        return error.TempDirUnavailable;
+    try verifyPrivateDir(path);
+    return path;
+}
+
+fn verifyPrivateDir(path: [:0]const u8) !void {
+    const uid = std.c.getuid();
+    const st = lstatOwnerMode(path) orelse return error.TempDirUnavailable;
+    if ((st.mode & std.c.S.IFMT) != std.c.S.IFDIR or st.uid != uid or (st.mode & 0o077) != 0)
+        return error.TempDirUnsafe;
+}
+
+fn lstatOwnerMode(path: [:0]const u8) ?struct { uid: std.c.uid_t, mode: u32 } {
+    if (@import("builtin").os.tag == .linux) {
+        var stx: std.os.linux.Statx = undefined;
+        if (std.c.statx(std.c.AT.FDCWD, path, std.c.AT.SYMLINK_NOFOLLOW, .{ .TYPE = true, .MODE = true, .UID = true }, &stx) != 0) return null;
+        return .{ .uid = stx.uid, .mode = stx.mode };
+    }
+    var st: std.c.Stat = undefined;
+    if (std.c.fstatat(std.c.AT.FDCWD, path, &st, std.c.AT.SYMLINK_NOFOLLOW) != 0) return null;
+    return .{ .uid = st.uid, .mode = st.mode };
 }
 
 /// Run one full agent turn: user text in → tool roundtrips → final text out.

@@ -5,6 +5,16 @@ const Io = std.Io;
 const proto = @import("../../core/proto.zig");
 
 pub const max_output_bytes: usize = 64 * 1024;
+pub const max_items: usize = 64;
+pub const max_short_field_bytes: usize = 256;
+pub const max_detail_field_bytes: usize = 1024;
+
+fn clipUtf8(s: []const u8, max_len: usize) []const u8 {
+    if (s.len <= max_len) return s;
+    var n = max_len;
+    while (n > 0 and (s[n] & 0xc0) == 0x80) n -= 1;
+    return s[0..n];
+}
 
 pub const PublishFn = *const fn (?*anyopaque, []const proto.GuestActivity) void;
 
@@ -91,12 +101,16 @@ pub const Tracker = struct {
         self.lock();
         defer self.unlock();
         if (id.len == 0) return;
-        for (self.items.items) |*item| if (std.mem.eql(u8, item.id, id)) {
-            const new_parent = try self.gpa.dupe(u8, parent_id);
+        const c_id = clipUtf8(id, max_short_field_bytes);
+        const c_parent = clipUtf8(parent_id, max_short_field_bytes);
+        const c_name = clipUtf8(name, max_short_field_bytes);
+        const c_detail = clipUtf8(detail, max_detail_field_bytes);
+        for (self.items.items) |*item| if (std.mem.eql(u8, item.id, c_id)) {
+            const new_parent = try self.gpa.dupe(u8, c_parent);
             errdefer self.gpa.free(new_parent);
-            const new_name = try self.gpa.dupe(u8, name);
+            const new_name = try self.gpa.dupe(u8, c_name);
             errdefer self.gpa.free(new_name);
-            const new_detail = try self.gpa.dupe(u8, detail);
+            const new_detail = try self.gpa.dupe(u8, c_detail);
             self.gpa.free(item.parent_id);
             self.gpa.free(item.name);
             self.gpa.free(item.detail);
@@ -107,13 +121,13 @@ pub const Tracker = struct {
             self.publish();
             return;
         };
-        const owned_id = try self.gpa.dupe(u8, id);
+        const owned_id = try self.gpa.dupe(u8, c_id);
         errdefer self.gpa.free(owned_id);
-        const owned_parent = try self.gpa.dupe(u8, parent_id);
+        const owned_parent = try self.gpa.dupe(u8, c_parent);
         errdefer self.gpa.free(owned_parent);
-        const owned_name = try self.gpa.dupe(u8, name);
+        const owned_name = try self.gpa.dupe(u8, c_name);
         errdefer self.gpa.free(owned_name);
-        const owned_detail = try self.gpa.dupe(u8, detail);
+        const owned_detail = try self.gpa.dupe(u8, c_detail);
         errdefer self.gpa.free(owned_detail);
         const owned_model = try self.gpa.dupe(u8, "");
         errdefer self.gpa.free(owned_model);
@@ -129,6 +143,9 @@ pub const Tracker = struct {
             .output = owned_output,
             .started_at_ms = started_at_ms,
         };
+        if (self.items.items.len >= max_items) {
+            self.items.orderedRemove(0).deinit(self.gpa);
+        }
         try self.items.append(self.gpa, owned);
         self.publish();
     }
@@ -161,10 +178,12 @@ pub const Tracker = struct {
         self.lock();
         defer self.unlock();
         if (id.len == 0 or model.len == 0) return;
+        const c_id = clipUtf8(id, max_short_field_bytes);
+        const c_model = clipUtf8(model, max_short_field_bytes);
         for (self.items.items) |*item| {
-            if (!std.mem.eql(u8, item.id, id)) continue;
-            if (std.mem.eql(u8, item.model, model)) return;
-            const replacement = try self.gpa.dupe(u8, model);
+            if (!std.mem.eql(u8, item.id, c_id)) continue;
+            if (std.mem.eql(u8, item.model, c_model)) return;
+            const replacement = try self.gpa.dupe(u8, c_model);
             self.gpa.free(item.model);
             item.model = replacement;
             self.publish();
@@ -301,4 +320,24 @@ test "activity output is appended and bounded to its newest bytes" {
     try tracker.appendOutput("p", oversized);
     try std.testing.expectEqualStrings("xxxxxxxxxxxx", last[0..12]);
     try std.testing.expectEqualStrings("tail", last[12..16]);
+}
+
+test "activity tracker caps item count and field lengths" {
+    var tracker = Tracker.init(std.testing.allocator, null, null);
+    defer tracker.deinit();
+    var id_buf: [16]u8 = undefined;
+    for (0..max_items + 20) |i| {
+        const id = try std.fmt.bufPrint(&id_buf, "item-{d}", .{i});
+        try tracker.start(id, "", .tool, "Bash", "detail", @intCast(i));
+    }
+    try std.testing.expectEqual(max_items, tracker.items.items.len);
+
+    const huge = try std.testing.allocator.alloc(u8, max_detail_field_bytes + 500);
+    defer std.testing.allocator.free(huge);
+    @memset(huge, 'z');
+    try tracker.start(huge, "", .tool, huge, huge, 999);
+    const newest = tracker.items.items[tracker.items.items.len - 1];
+    try std.testing.expectEqual(max_short_field_bytes, newest.id.len);
+    try std.testing.expectEqual(max_short_field_bytes, newest.name.len);
+    try std.testing.expectEqual(max_detail_field_bytes, newest.detail.len);
 }

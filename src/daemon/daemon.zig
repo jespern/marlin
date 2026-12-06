@@ -368,6 +368,7 @@ pub const Client = struct {
     writer_thread: ?std.Thread = null,
     reader_thread: ?std.Thread = null,
     queued_outbox_bytes: std.atomic.Value(usize) = .init(0),
+    pending_msgs: std.atomic.Value(usize) = .init(0),
     next_outbox_seq: std.atomic.Value(u64) = .init(0),
     flushed_outbox_seq: std.atomic.Value(u64) = .init(0),
     subs: std.ArrayList(u64) = .empty, // subscribed session ids
@@ -1192,6 +1193,9 @@ pub const Daemon = struct {
         dispatcher.join();
     }
 
+    const max_clients: usize = 128;
+    const max_client_pending_msgs: usize = 256;
+
     fn spawnClient(self: *Daemon, stream: Io.net.Stream) !void {
         const client = try self.gpa.create(Client);
         client.* = .{
@@ -1215,6 +1219,11 @@ pub const Daemon = struct {
             self.clients_mutex.unlock(self.io);
             self.cleanupFailedClientSetup(client);
             return error.DaemonShuttingDown;
+        }
+        if (self.clients.count() >= max_clients) {
+            self.clients_mutex.unlock(self.io);
+            self.cleanupFailedClientSetup(client);
+            return error.TooManyClients;
         }
         self.clients.put(self.gpa, client.id, client) catch |err| {
             self.clients_mutex.unlock(self.io);
@@ -1553,11 +1562,22 @@ pub const Daemon = struct {
                 },
                 else => break,
             };
+            // Backpressure per client so a fast producer cannot exhaust daemon
+            // memory by flooding `events.priority`.
+            while (client.pending_msgs.load(.acquire) >= max_client_pending_msgs and self.running.load(.acquire)) {
+                self.io.sleep(.fromMilliseconds(1), .awake) catch break;
+            }
+            if (!self.running.load(.acquire)) {
+                self.gpa.free(line);
+                break;
+            }
+            _ = client.pending_msgs.fetchAdd(1, .acq_rel);
             // Ahead of queued agent and shell output: a keystroke (Ctrl+C
             // under a flood) must not wait for the backlog. Safe to reorder:
             // nothing a client sent can depend on an event not yet handled.
             // Its own messages, and its departure, stay in order.
             self.events.pushPriority(self.io, .{ .client_msg = .{ .client_id = client.id, .msg_line = line } }) catch {
+                _ = client.pending_msgs.fetchSub(1, .acq_rel);
                 self.gpa.free(line);
                 break;
             };
@@ -1740,6 +1760,7 @@ pub const Daemon = struct {
                     self.gpa.free(cm.msg_line);
                 }
                 const client = self.lookupClient(cm.client_id) orelse return;
+                defer _ = client.pending_msgs.fetchSub(1, .acq_rel);
                 var arena_state = std.heap.ArenaAllocator.init(self.gpa);
                 defer arena_state.deinit();
                 const msg = proto.decode(proto.ClientMsg, arena_state.allocator(), cm.msg_line) catch {
@@ -2674,7 +2695,7 @@ pub const Daemon = struct {
         const path = self.queuedInputsPath(&buf, session.id) orelse return;
         const json = std.json.Stringify.valueAlloc(self.gpa, session.steer_queue.items, .{}) catch return;
         defer self.gpa.free(json);
-        Io.Dir.cwd().writeFile(self.io, .{ .sub_path = path, .data = json }) catch |err|
+        writePrivateFile(path, json) catch |err|
             std.log.err("handover: queued input for session {d} lost: {t}", .{ session.id, err });
     }
 
@@ -3502,18 +3523,26 @@ pub const Daemon = struct {
         if (self.sandbox_backend != .unavailable and job.sandbox_enabled) {
             const tmp_root = self.environ.get("TMPDIR") orelse
                 (if (@import("builtin").os.tag == .macos) "/private/tmp" else "/tmp");
-            sandbox_temp = std.fmt.allocPrint(self.gpa, "{s}{c}marlin-tools{c}{d}", .{
-                std.mem.trimEnd(u8, tmp_root, std.fs.path.sep_str),
-                std.fs.path.sep,
-                std.fs.path.sep,
-                job.sid,
-            }) catch null;
-            if (sandbox_temp) |path| {
-                Io.Dir.cwd().createDirPath(self.io, path) catch {
-                    self.gpa.free(path);
-                    sandbox_temp = null;
-                };
-            }
+            var base_buf: [512]u8 = undefined;
+            if (loop.ensurePrivateTempDir(&base_buf, tmp_root)) |user_tmp| {
+                sandbox_temp = std.fmt.allocPrint(self.gpa, "{s}{c}tools-{d}", .{
+                    user_tmp,
+                    std.fs.path.sep,
+                    job.sid,
+                }) catch null;
+                if (sandbox_temp) |path| {
+                    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+                    if (std.fmt.bufPrintSentinel(&path_buf, "{s}", .{path}, 0)) |path_z| {
+                        if (std.c.mkdir(path_z, 0o700) != 0 and std.c._errno().* != @backingInt(std.c.E.EXIST)) {
+                            self.gpa.free(path);
+                            sandbox_temp = null;
+                        }
+                    } else |_| {
+                        self.gpa.free(path);
+                        sandbox_temp = null;
+                    }
+                }
+            } else |_| {}
             if (sandbox_temp) |path| sandbox_options = .{
                 .backend = self.sandbox_backend,
                 .marlin_exe = self.marlin_exe,
@@ -5876,11 +5905,29 @@ const ShutdownWatcher = struct {
         };
         if (n == 0) return; // pipe closed: normal shutdown already underway
         std.log.info("marlind: shutdown signal received", .{});
-        w.daemon.events.push(w.daemon.io, .shutdown) catch {};
+        w.daemon.events.pushPriority(w.daemon.io, .shutdown) catch {};
         // The dispatcher nudges the accept loop after it flips running=false;
         // nudging from here races the flag and can be eaten as a client.
     }
 };
+
+fn writePrivateFile(path: []const u8, data: []const u8) !void {
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path_z = std.fmt.bufPrintSentinel(&path_buf, "{s}", .{path}, 0) catch return error.NameTooLong;
+    const fd = std.c.open(path_z, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, @as(std.c.mode_t, 0o600));
+    if (fd < 0) return error.OpenFailed;
+    defer _ = std.c.close(fd);
+    var rest = data;
+    while (rest.len > 0) {
+        const n = std.c.write(fd, rest.ptr, rest.len);
+        if (n < 0) {
+            if (std.c._errno().* == @backingInt(std.c.E.INTR)) continue;
+            return error.WriteFailed;
+        }
+        if (n == 0) return error.WriteFailed;
+        rest = rest[@intCast(n)..];
+    }
+}
 
 fn ignoreSighup() void {
     if (std.posix.Sigaction == void) return;

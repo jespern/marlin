@@ -90,8 +90,8 @@ const Teardown = struct {
             process_io.releaseReapedChild(child, self.io);
         } else {
             process_io.terminateProcessGroup(self.io, self.group, 0);
-            _ = child.wait(self.io) catch {};
             if (self.drain_thread) |thread| thread.join();
+            _ = child.wait(self.io) catch {};
         }
     }
 };
@@ -526,13 +526,21 @@ fn handleUpdate(
     if (std.mem.eql(u8, kind, "agent_message_chunk")) {
         const text = agy.strField(agy.field(update, "content") orelse return .{}, "text") orelse return .{};
         try pending.flushThought(ap);
-        try pending.message.appendSlice(gpa, text);
+        const max_pending_bytes: usize = 8 * 1024 * 1024;
+        if (pending.message.items.len < max_pending_bytes) {
+            const room = max_pending_bytes - pending.message.items.len;
+            try pending.message.appendSlice(gpa, text[0..@min(text.len, room)]);
+        }
         if (!replaying) if (opts.on_delta) |callback| callback(opts.on_delta_ctx, text);
         return .{ .is_work = true };
     } else if (std.mem.eql(u8, kind, "agent_thought_chunk")) {
         const text = agy.strField(agy.field(update, "content") orelse return .{}, "text") orelse return .{};
         _ = try pending.flushMessage(ap, false, final_text);
-        try pending.thought.appendSlice(gpa, text);
+        const max_pending_bytes: usize = 8 * 1024 * 1024;
+        if (pending.thought.items.len < max_pending_bytes) {
+            const room = max_pending_bytes - pending.thought.items.len;
+            try pending.thought.appendSlice(gpa, text[0..@min(text.len, room)]);
+        }
         if (!replaying) if (opts.on_reasoning_delta) |callback| callback(opts.on_delta_ctx, text);
         return .{ .is_work = true };
     } else if (std.mem.eql(u8, kind, "tool_call") or std.mem.eql(u8, kind, "tool_call_update")) {
@@ -642,6 +650,11 @@ pub fn runAgyTurn(
         _ = try ap.append(.{ .system_note = .{ .text = note } });
         return error.DelegateSpawnFailed;
     };
+    var child_armed = child != null;
+    errdefer if (child_armed) {
+        process_io.terminateProcessGroup(io, child.?.id.?, 0);
+        _ = child.?.wait(io) catch {};
+    };
     // Its group; 0 when a followed server already ended (nothing to signal).
     const guest_pid: std.posix.pid_t = if (kept) |k| k.pid else child.?.id.?;
     if (kept) |k| if (opts.kept_slot) |slot| slot.set(io, k);
@@ -663,6 +676,7 @@ pub fn runAgyTurn(
         .kept = kept,
         .group = guest_pid,
     };
+    child_armed = false;
     defer teardown.run();
     var server_exited = false;
     errdefer if (server_exited and
@@ -962,8 +976,8 @@ pub fn runAgyTurn(
                     break :events;
                 }
                 const usage = agy.promptUsage(response.result);
-                tokens_in += usage.input;
-                tokens_out += usage.output;
+                tokens_in +|= usage.input;
+                tokens_out +|= usage.output;
                 const stop_reason = if (response.result) |result| agy.strField(result, "stopReason") orelse "end_turn" else "end_turn";
                 if (std.mem.eql(u8, stop_reason, "cancelled")) {
                     interrupted = true;

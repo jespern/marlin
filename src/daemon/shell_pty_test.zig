@@ -300,3 +300,32 @@ test "Ctrl+C interrupts a command in an interactive job-control shell" {
     try recorder.wait("after-42");
     try std.testing.expect(recorder.snapshotFor("after-42").contains);
 }
+
+test "Shell.write stays non-blocking and enforces max_write_queue when slave stops reading" {
+    var threaded: std.Io.Threaded = .init(std.testing.allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var environ = try shEnviron();
+    defer environ.deinit();
+    var recorder: Recorder = .{ .io = io };
+    defer recorder.deinit();
+
+    // Disable echo and never read stdin so the kernel PTY input buffer fills.
+    const shell = try spawnSh(io, &environ, "stty -echo -icanon; printf ready; sleep 30", &recorder, 80, 24);
+    defer shell.destroy();
+    try recorder.wait("ready");
+
+    const started = std.Io.Timestamp.now(io, .awake);
+    const chunk: [8192]u8 = @splat('a');
+    var rejected = false;
+    for (0..128) |_| {
+        shell.write(&chunk) catch |err| {
+            try std.testing.expectEqual(error.PtyWriteFailed, err);
+            rejected = true;
+            break;
+        };
+    }
+    const elapsed_ms = @divTrunc(std.Io.Timestamp.now(io, .awake).nanoseconds - started.nanoseconds, std.time.ns_per_ms);
+    try std.testing.expect(rejected);
+    try std.testing.expect(elapsed_ms < 2000);
+}

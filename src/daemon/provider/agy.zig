@@ -292,7 +292,7 @@ pub fn promptUsage(result: ?std.json.Value) Usage {
         }
     }.get;
     return .{
-        .input = count(usage, "inputTokens") + count(usage, "cachedReadTokens") + count(usage, "cachedWriteTokens"),
+        .input = count(usage, "inputTokens") +| count(usage, "cachedReadTokens") +| count(usage, "cachedWriteTokens"),
         .output = count(usage, "outputTokens"),
     };
 }

@@ -599,3 +599,16 @@ test "decode: tool_result keeps image content in both shapes" {
     try std.testing.expectEqualStrings("iVBORw==", result.images[0].data_base64);
     try std.testing.expectEqualStrings("image/jpeg", result.images[1].media_type);
 }
+
+test "decode: result usage saturates on extreme token counts without overflow" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var events: std.ArrayList(Event) = .empty;
+    try decodeLine(arena,
+        \\{"type":"result","subtype":"success","result":"ok","usage":{"input_tokens":9223372036854775807,"cache_read_input_tokens":9223372036854775807,"cache_creation_input_tokens":100,"output_tokens":5}}
+    , &events);
+    try std.testing.expectEqual(@as(usize, 1), events.items.len);
+    try std.testing.expectEqual(std.math.maxInt(u64), events.items[0].result.tokens_in);
+    try std.testing.expectEqual(@as(u64, 5), events.items[0].result.tokens_out);
+}

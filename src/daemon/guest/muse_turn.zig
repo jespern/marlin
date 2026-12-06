@@ -71,8 +71,8 @@ const Teardown = struct {
             process_io.releaseReapedChild(self.child, self.io);
         } else {
             process_io.terminateProcessGroup(self.io, self.group, 0);
-            _ = self.child.wait(self.io) catch {};
             if (self.drain_thread) |thread| thread.join();
+            _ = self.child.wait(self.io) catch {};
         }
         if (self.opts.on_guest_process) |report| report(self.opts.on_delta_ctx, 0);
     }
@@ -296,6 +296,12 @@ pub fn runMuseTurn(
         _ = try ap.append(.{ .system_note = .{ .text = note } });
         return error.DelegateSpawnFailed;
     };
+    var child_armed = true;
+    errdefer if (child_armed) {
+        process_io.terminateProcessGroup(io, child.id.?, 0);
+        _ = child.wait(io) catch {};
+        if (opts.on_guest_process) |report| report(opts.on_delta_ctx, 0);
+    };
     if (opts.on_guest_process) |report| report(opts.on_delta_ctx, @intCast(child.id.?));
 
     var watcher = CcWatcher.init(io, opts.cancel, child.id.?, opts.park_clock, opts.cfg.guest_max_runtime_ms);
@@ -312,6 +318,7 @@ pub fn runMuseTurn(
         .group = child.id.?,
         .opts = opts,
     };
+    child_armed = false;
     defer teardown.run();
     var server_exited = false;
     errdefer if (server_exited and
@@ -521,8 +528,8 @@ pub fn runMuseTurn(
                 } else if (std.mem.eql(u8, method, "session/tokenUsage")) {
                     if (!own) continue;
                     const usage = muse.field(params, "usage") orelse continue;
-                    tokens_in += @intCast(@max(0, muse.intField(usage, "inputTokens") orelse 0));
-                    tokens_out += @intCast(@max(0, muse.intField(usage, "outputTokens") orelse 0));
+                    tokens_in +|= @intCast(@max(0, muse.intField(usage, "inputTokens") orelse 0));
+                    tokens_out +|= @intCast(@max(0, muse.intField(usage, "outputTokens") orelse 0));
                 } else if (std.mem.eql(u8, method, "session/contextUsage")) {
                     if (!own) continue;
                     if (muse.intField(params, "usedTokens")) |used| if (opts.context_used_out) |out|

@@ -536,6 +536,11 @@ fn ccInvoke(
         _ = try ap.append(.{ .system_note = .{ .text = text } });
         return error.DelegateSpawnFailed;
     };
+    var child_armed = child != null;
+    errdefer if (child_armed) {
+        process_io.terminateProcessGroup(io, child.?.id.?, 0);
+        _ = child.?.wait(io) catch {};
+    };
     // The guest's pid is its process group; 0 when a kept guest already
     // ended before this daemon attached (nothing left to signal).
     const guest_pid: std.posix.pid_t = if (kept) |k| k.pid else child.?.id.?;
@@ -568,6 +573,7 @@ fn ccInvoke(
     // Both threads point into this frame. Any error return from here on must
     // stop them and reap the child before the frame unwinds; the success path
     // tears down the same way and clears this guard first.
+    child_armed = false;
     var threads_live = true;
     errdefer if (threads_live) {
         watcher.done.store(true, .release);
@@ -744,8 +750,12 @@ fn ccInvoke(
                     if (!replaying) if (opts.on_reasoning_delta) |cb| cb(opts.on_delta_ctx, text);
                 },
                 .text => |text| {
-                    if (pending_text.items.len > 0) try pending_text.append(gpa, '\n');
-                    try pending_text.appendSlice(gpa, text);
+                    const max_pending_bytes: usize = 8 * 1024 * 1024;
+                    if (pending_text.items.len < max_pending_bytes) {
+                        if (pending_text.items.len > 0) try pending_text.append(gpa, '\n');
+                        const room = max_pending_bytes - pending_text.items.len;
+                        try pending_text.appendSlice(gpa, text[0..@min(text.len, room)]);
+                    }
                 },
                 .child_output => |nested_output| {
                     // A tailed transcript already carries the subagent's prose.
@@ -876,10 +886,10 @@ fn ccInvoke(
                     @memcpy(outcome.result_error[0..outcome.result_error_len], r.error_text[0..outcome.result_error_len]);
                     // Usage is per sub-turn; a run that resumes after its
                     // background tasks reports one result per sub-turn.
-                    outcome.tokens_in += r.tokens_in;
-                    outcome.tokens_out += r.tokens_out;
-                    outcome.cached_tokens += r.cached_tokens;
-                    outcome.cache_write_tokens += r.cache_write_tokens;
+                    outcome.tokens_in +|= r.tokens_in;
+                    outcome.tokens_out +|= r.tokens_out;
+                    outcome.cached_tokens +|= r.cached_tokens;
+                    outcome.cache_write_tokens +|= r.cache_write_tokens;
                     outcome.final_text.clearRetainingCapacity();
                     try outcome.final_text.appendSlice(gpa, if (r.text.len > 0) r.text else pending_text.items);
                     pending_text.clearRetainingCapacity();
@@ -1062,16 +1072,44 @@ fn ccInvoke(
         // those away.
         const reaped = outcome.steering_finalized and
             process_io.terminateProcessGroupAndReap(&child.?, io, cc_shutdown_grace_ms);
-        if (drain_thread) |t| t.join();
-        if (reaped) {
+        if (!reaped) {
+            // Even when stdout closed without finalizing, the child (or a
+            // grandchild) may still hold stderr open. Give a normally exiting
+            // process a short grace to exit with its real status, then kill
+            // the group so `drain_thread.join()` cannot hang forever.
+            if (child.?.id) |pid| {
+                const deadline = nowMs(io) + cc_shutdown_grace_ms;
+                while (true) {
+                    var status: c_int = 0;
+                    const rc = std.c.waitpid(pid, &status, std.c.W.NOHANG);
+                    if (rc == pid) {
+                        const raw: u32 = @bitCast(status);
+                        outcome.exit_code = if (std.c.W.IFEXITED(raw)) std.c.W.EXITSTATUS(raw) else -1;
+                        std.posix.kill(-pid, .KILL) catch {};
+                        if (drain_thread) |t| t.join();
+                        process_io.releaseReapedChild(&child.?, io);
+                        break;
+                    }
+                    if (rc < 0 and std.c._errno().* == @backingInt(std.c.E.INTR)) continue;
+                    if (rc < 0 or nowMs(io) >= deadline) {
+                        process_io.terminateProcessGroup(io, pid, 0);
+                        if (drain_thread) |t| t.join();
+                        const term: std.process.Child.Term = child.?.wait(io) catch .{ .exited = 255 };
+                        outcome.exit_code = switch (term) {
+                            .exited => |code| code,
+                            else => -1,
+                        };
+                        break;
+                    }
+                    io.sleep(.fromMilliseconds(10), .awake) catch {};
+                }
+            } else {
+                if (drain_thread) |t| t.join();
+            }
+        } else {
+            if (drain_thread) |t| t.join();
             // A finalized run has its result, so its exit code is never read.
             process_io.releaseReapedChild(&child.?, io);
-        } else {
-            const term: std.process.Child.Term = child.?.wait(io) catch .{ .exited = 255 };
-            outcome.exit_code = switch (term) {
-                .exited => |code| code,
-                else => -1,
-            };
         }
         @memcpy(outcome.stderr_tail[0..drain.len], drain.tail[0..drain.len]);
         outcome.stderr_len = drain.len;

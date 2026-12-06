@@ -167,8 +167,8 @@ const CodexTeardown = struct {
             // not outlive the turn, so reap the whole group now. `wait` also
             // releases the pipes, so the drain joins before it runs.
             process_io.terminateProcessGroup(self.io, self.group, 0);
-            _ = child.wait(self.io) catch {};
             if (self.drain_thread) |thread| thread.join();
+            _ = child.wait(self.io) catch {};
         }
     }
 };
@@ -749,6 +749,11 @@ pub fn runCodexTurn(
         _ = try ap.append(.{ .system_note = .{ .text = note } });
         return error.DelegateSpawnFailed;
     };
+    var child_armed = child != null;
+    errdefer if (child_armed) {
+        process_io.terminateProcessGroup(io, child.?.id.?, 0);
+        _ = child.?.wait(io) catch {};
+    };
     // Its group; 0 when a followed app-server already ended (nothing to signal).
     const guest_pid: std.posix.pid_t = if (kept) |k| k.pid else child.?.id.?;
     if (kept) |k| if (opts.kept_slot) |slot| slot.set(io, k);
@@ -770,6 +775,7 @@ pub fn runCodexTurn(
         .kept = kept,
         .group = guest_pid,
     };
+    child_armed = false;
     defer teardown.run();
     // A dead app-server used to fail as a bare CodexAppServerExited with the
     // stderr tail captured and thrown away (observed live: two ~1s failures
@@ -1111,8 +1117,8 @@ pub fn runCodexTurn(
                     if (!primary_thread) continue;
                     const turn = codex.field(params, "turn") orelse continue;
                     if (codex.strField(turn, "id")) |id| if (active_turn_id.len > 0 and !std.mem.eql(u8, id, active_turn_id)) continue;
-                    tokens_in += current_tokens_in;
-                    tokens_out += current_tokens_out;
+                    tokens_in +|= current_tokens_in;
+                    tokens_out +|= current_tokens_out;
                     current_tokens_in = 0;
                     current_tokens_out = 0;
                     const status = codex.strField(turn, "status") orelse "failed";
@@ -1212,8 +1218,8 @@ pub fn runCodexTurn(
 
     // A killed/interrupted rollout can publish usage without reaching its
     // turn/completed notification.
-    tokens_in += current_tokens_in;
-    tokens_out += current_tokens_out;
+    tokens_in +|= current_tokens_in;
+    tokens_out +|= current_tokens_out;
 
     if (watcher.cancelled.load(.acquire) or interrupted or cancelled(opts.cancel)) {
         _ = try ap.append(.{ .system_note = .{ .text = "turn interrupted by user" } });

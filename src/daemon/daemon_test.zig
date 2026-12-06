@@ -136,7 +136,7 @@ test "image steering keeps durable refs and gives guests readable files" {
         try std.testing.expectEqual(@as(usize, 1), input.attachments.len);
         if (proto.isGuestModel(model)) {
             try std.testing.expectEqualStrings("look here", input.display_text.?);
-            const path = try std.fmt.allocPrint(gpa, "{s}/marlin-attachments/{s}.png", .{ temp.path, input.attachments[0].hash });
+            const path = try std.fmt.allocPrint(gpa, "{s}/marlin-{d}/marlin-attachments/{s}.png", .{ temp.path, std.c.getuid(), input.attachments[0].hash });
             defer gpa.free(path);
             try std.testing.expect(std.mem.indexOf(u8, input.text, path) != null);
             const actual = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(1024));

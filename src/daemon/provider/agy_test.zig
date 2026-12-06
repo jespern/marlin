@@ -216,3 +216,18 @@ test "fetchModels probes agy acp with session/new and closes it" {
     defer gpa.free(marker);
     try std.testing.expectEqualStrings("closed", marker);
 }
+
+test "promptUsage saturates on extreme guest token counts without overflow" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const parsed = try std.json.parseFromSliceLeaky(
+        std.json.Value,
+        arena_state.allocator(),
+        \\{"usage":{"inputTokens":9223372036854775807,"cachedReadTokens":9223372036854775807,"cachedWriteTokens":9223372036854775807,"outputTokens":42}}
+    ,
+        .{},
+    );
+    const usage = agy.promptUsage(parsed);
+    try std.testing.expectEqual(std.math.maxInt(u64), usage.input);
+    try std.testing.expectEqual(@as(u64, 42), usage.output);
+}

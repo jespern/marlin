@@ -23,6 +23,20 @@ pub const viewer_window: usize = 256 * 1024;
 pub const scrollback_bytes: usize = 16 * 1024 * 1024;
 /// Largest unfinished escape sequence carried across a snapshot.
 const max_continuation_bytes: usize = 64 * 1024;
+/// Hard ceiling on terminal dimensions so a hostile client cannot force
+/// multi-gigabyte libghostty-vt cell grid allocations.
+pub const max_cols: u16 = 500;
+pub const max_rows: u16 = 300;
+pub const max_cell_px: u16 = 256;
+
+fn clampGeometry(g: Geometry) Geometry {
+    return .{
+        .cols = std.math.clamp(g.cols, 1, max_cols),
+        .rows = std.math.clamp(g.rows, 1, max_rows),
+        .cell_width = @min(g.cell_width, max_cell_px),
+        .cell_height = @min(g.cell_height, max_cell_px),
+    };
+}
 
 pub const Viewer = struct {
     client_id: u64,
@@ -73,12 +87,13 @@ pub const Host = struct {
     /// Heap-allocated: the stream's handler points at `terminal`. The PTY is
     /// spawned by `start` once the host is at its final address.
     pub fn create(gpa: std.mem.Allocator, io: Io, id: u64, sid: u64, cwd: []const u8, created_at_ms: i64, geometry: Geometry) !*Host {
+        const clamped = clampGeometry(geometry);
         const terminal: vt.Terminal = try .init(io, gpa, .{
-            .cols = @max(geometry.cols, 1),
-            .rows = @max(geometry.rows, 1),
+            .cols = clamped.cols,
+            .rows = clamped.rows,
             .max_scrollback_bytes = scrollback_bytes,
         });
-        return withTerminal(gpa, id, sid, cwd, created_at_ms, geometry, terminal, "");
+        return withTerminal(gpa, id, sid, cwd, created_at_ms, clamped, terminal, "");
     }
 
     /// A mirror restored from another daemon's snapshot (handover). The
@@ -199,16 +214,15 @@ pub const Host = struct {
     }
 
     pub fn resize(self: *Host, geometry: Geometry) void {
-        const cols = @max(geometry.cols, 1);
-        const rows = @max(geometry.rows, 1);
-        self.geometry = .{ .cols = cols, .rows = rows, .cell_width = geometry.cell_width, .cell_height = geometry.cell_height };
-        self.terminal.resize(self.gpa, .{ .cols = cols, .rows = rows }) catch {};
+        const clamped = clampGeometry(geometry);
+        self.geometry = clamped;
+        self.terminal.resize(self.gpa, .{ .cols = clamped.cols, .rows = clamped.rows }) catch {};
         self.applyCellSize();
         if (self.pty) |pty| pty.resize(.{
-            .cols = cols,
-            .rows = rows,
-            .width_px = @as(u32, cols) * geometry.cell_width,
-            .height_px = @as(u32, rows) * geometry.cell_height,
+            .cols = clamped.cols,
+            .rows = clamped.rows,
+            .width_px = @as(u32, clamped.cols) * clamped.cell_width,
+            .height_px = @as(u32, clamped.rows) * clamped.cell_height,
         });
     }
 

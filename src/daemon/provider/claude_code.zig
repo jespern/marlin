@@ -558,7 +558,7 @@ pub fn decodeLine(
                 .is_error = !std.mem.eql(u8, subtype, "success") or
                     (boolField(root, "is_error") orelse false),
                 .error_text = error_text.items,
-                .tokens_in = tokens_in + cached + cache_write,
+                .tokens_in = tokens_in +| cached +| cache_write,
                 .tokens_out = tokens_out,
                 .cached_tokens = cached,
                 .cache_write_tokens = cache_write,

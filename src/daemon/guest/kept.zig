@@ -134,16 +134,22 @@ pub const DetachFile = struct {
     active_subagents: []const SubagentHandover = &.{},
 };
 
-/// Write `name` in `dir` whole (aside, then renamed into place).
-pub fn writeJson(gpa: std.mem.Allocator, io: Io, dir: []const u8, name: []const u8, value: anytype) !void {
+/// Write `name` in `dir` whole with 0600 permissions (aside, then renamed into place).
+pub fn writeJson(gpa: std.mem.Allocator, _: Io, dir: []const u8, name: []const u8, value: anytype) !void {
     const json = try std.json.Stringify.valueAlloc(gpa, value, .{});
     defer gpa.free(json);
     var tmp_buf: [std.fs.max_path_bytes]u8 = undefined;
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const tmp = try std.fmt.bufPrint(&tmp_buf, "{s}/{s}.tmp", .{ dir, name });
-    const path = try std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ dir, name });
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = tmp, .data = json });
-    try Io.Dir.cwd().rename(tmp, Io.Dir.cwd(), path, io);
+    const tmp = try std.fmt.bufPrintSentinel(&tmp_buf, "{s}/{s}.tmp", .{ dir, name }, 0);
+    const path = try std.fmt.bufPrintSentinel(&path_buf, "{s}/{s}", .{ dir, name }, 0);
+    const fd = std.c.open(tmp, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, @as(std.c.mode_t, 0o600));
+    if (fd < 0) return error.KeeperFailed;
+    errdefer _ = std.c.unlink(tmp);
+    {
+        defer _ = std.c.close(fd);
+        try sendAll(fd, json);
+    }
+    if (std.c.rename(tmp, path) != 0) return error.KeeperFailed;
 }
 
 /// The journal reader's buffer: the most of one event line read at once.
@@ -204,17 +210,28 @@ pub const Kept = struct {
             .stderr = .inherit,
             .pgid = 0,
         }) catch return error.KeeperFailed;
+        var child_owned = true;
+        errdefer if (child_owned) {
+            if (child.stdout) |out| {
+                out.close(io);
+                child.stdout = null;
+            }
+            if (child.id) |pid| _ = std.c.kill(-pid, .KILL);
+            _ = child.wait(io) catch {};
+        };
         // Ready byte: the keeper listens and its guest runs.
         var ready: [1]u8 = undefined;
-        const n = std.c.read(child.stdout.?.handle, &ready, 1);
+        const n = while (true) {
+            const rc = std.c.read(child.stdout.?.handle, &ready, 1);
+            if (rc < 0 and std.c._errno().* == @backingInt(std.c.E.INTR)) continue;
+            break rc;
+        };
         child.stdout.?.close(io);
         child.stdout = null;
-        if (n != 1) {
-            _ = child.wait(io) catch {};
-            return error.KeeperFailed;
-        }
+        if (n != 1) return error.KeeperFailed;
         const self = try attachInner(gpa, io, dir);
         self.keeper_child = child;
+        child_owned = false;
         return self;
     }
 

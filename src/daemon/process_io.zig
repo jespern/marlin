@@ -223,7 +223,12 @@ pub fn closeStdinAndReap(child: *std.process.Child, io: Io, grace_ms: u32) bool 
         stdin.close(io);
         child.stdin = null;
     }
-    return reapWithin(pid, io, grace_ms);
+    if (reapWithin(pid, io, grace_ms)) {
+        // Sweep any descendants left in the owned group after leader exit.
+        std.posix.kill(-pid, .KILL) catch {};
+        return true;
+    }
+    return false;
 }
 
 /// SIGTERM the child's process group, poll for the child to exit on its own

@@ -100,6 +100,7 @@ pub fn store(
     const dir_path = try configDir(gpa, environ);
     defer gpa.free(dir_path);
     Io.Dir.cwd().createDirPath(io, dir_path) catch {};
+    chmodMode(dir_path, 0o700);
     const path = try credentialsPath(gpa, environ);
     defer gpa.free(path);
 
@@ -127,8 +128,7 @@ pub fn store(
     }
     if (!replaced) try out.print(gpa, "{s}={s}\n", .{ key, value });
 
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.items });
-    chmod600(path);
+    try writeSecretAtomic(path, out.items);
 }
 
 /// Delete `key` from the credentials file. Missing file or key is a no-op;
@@ -160,8 +160,7 @@ pub fn remove(
         try out.print(gpa, "{s}\n", .{line});
     }
     if (!removed) return;
-    try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.items });
-    chmod600(path);
+    try writeSecretAtomic(path, out.items);
 }
 
 fn startsWithIgnoreCase(value: []const u8, prefix: []const u8) bool {
@@ -172,12 +171,42 @@ fn endsWithIgnoreCase(value: []const u8, suffix: []const u8) bool {
     return value.len >= suffix.len and std.ascii.eqlIgnoreCase(value[value.len - suffix.len ..], suffix);
 }
 
-fn chmod600(path: []const u8) void {
+fn chmodMode(path: []const u8, mode: std.c.mode_t) void {
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     if (path.len >= buf.len) return;
     @memcpy(buf[0..path.len], path);
     buf[path.len] = 0;
-    _ = std.c.chmod(buf[0..path.len :0], 0o600);
+    _ = std.c.chmod(buf[0..path.len :0], mode);
+}
+
+var atomic_seq: std.atomic.Value(u64) = .init(0);
+
+/// Write `data` to a new 0600 file in the same directory and rename it into
+/// place, so the credentials file never exists with default (0644) permissions.
+fn writeSecretAtomic(path: []const u8, data: []const u8) !void {
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path_z = std.fmt.bufPrintSentinel(&path_buf, "{s}", .{path}, 0) catch return error.NameTooLong;
+    const seq = atomic_seq.fetchAdd(1, .monotonic);
+    var tmp_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const tmp_z = std.fmt.bufPrintSentinel(&tmp_buf, "{s}.tmp.{d}.{d}", .{ path, std.c.getpid(), seq }, 0) catch return error.NameTooLong;
+    const fd = std.c.open(tmp_z, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true }, @as(std.c.mode_t, 0o600));
+    if (fd < 0) return error.OpenFailed;
+    errdefer _ = std.c.unlink(tmp_z);
+    {
+        defer _ = std.c.close(fd);
+        var rest = data;
+        while (rest.len > 0) {
+            const n = std.c.write(fd, rest.ptr, rest.len);
+            if (n < 0) {
+                if (std.c._errno().* == @backingInt(std.c.E.INTR)) continue;
+                return error.WriteFailed;
+            }
+            if (n == 0) return error.WriteFailed;
+            rest = rest[@intCast(n)..];
+        }
+    }
+    if (std.c.rename(tmp_z, path_z) != 0) return error.RenameFailed;
+    _ = std.c.chmod(path_z, 0o600);
 }
 
 // ---------------------------------------------------------------- tests --
