@@ -9,13 +9,16 @@ marked planned/design describe future work. Update stale docs when found.
 
 ## Product discipline
 
-Marlin is a **daily driver, not a kitchen sink**. Before adding a surface,
-tool, protocol message, or dependency, answer three questions: does daily
-use demand it (not "would it be nice"), can it live at a process boundary
-instead of in the Zig core, and what existing thing stops earning its keep
-to pay for it? "The last feature felt good" is not a reason; the default
-answer is no. Standing walls: README Principles, and ARCHITECTURE
-"Native vs guest" (frozen guest adapter — do not chase parity).
+Marlin is a **daily driver, not a kitchen sink** — a guest-first multi-agent
+session multiplexer and control plane (Claude Code, Codex, Muse Code,
+Antigravity on your existing logins, plus a built-in native loop for direct
+APIs). Before adding a surface, tool, protocol message, or dependency, answer
+three questions: does daily use demand it (not "would it be nice"), can it
+live at a process boundary instead of in the Zig core, and what existing thing
+stops earning its keep to pay for it? "The last feature felt good" is not a
+reason; the default answer is no. Standing walls: README Principles, and
+ARCHITECTURE "Guest-first control plane" (clear guest contract — share daemon
+primitives, never scrape terminals or duplicate a vendor harness's internals).
 
 ## Build and test
 

@@ -8,16 +8,16 @@ the code and the per-milestone docs (M*_PLAN.md, PERMISSIONS.md, PROTOCOL.md)
 win; fix this file rather than trusting it.
 
 Product thesis, standing over every section below: Marlin is a **daily
-driver** — a session multiplexer with a native agent and vendor guests,
-meant to be lived in all day, and nothing else. It consolidates a
-heterogeneous model fleet (subscription Fable as guest; grok/GLM/GPT and
-the rest as native sessions, picked per task by preference or credits)
-that previously lived in separate vendor CLIs under a terminal mux.
-Marlin is already the first tool open in the morning; the vendor CLIs it
-replaces are the benchmark, and a feature is justified when it deletes a
-reason to open one of them — not because the last door felt good. A
-section of this document that reads like a second product is a bug in
-the document.
+driver** — a **guest-first multi-agent session multiplexer and control plane**,
+with a built-in native agent loop alongside it, meant to be lived in all day
+and nothing else. It consolidates a heterogeneous fleet of official vendor
+CLIs (**Claude Code, Codex, Muse Code, Antigravity**) on your existing
+subscriptions — plus direct-API native sessions when you want them — into one
+daemon, one SQLite transcript store, one TUI/SSH/phone/MCP surface. Marlin is
+the first tool open in the morning; the separate vendor CLIs under a terminal
+mux are what it replaces, and a feature is justified when it deletes a reason
+to open one of them — not because the last door felt good. A section of this
+document that reads like a second product is a bug in the document.
 
 ## 1. Process model
 
@@ -45,76 +45,66 @@ One binary with subcommands:
   stable handle, plus a newline, once selection or creation succeeds and before
   the TUI starts. The path belongs to the client host, including remote attach.
 
-### Native vs guest agents
+### Guest-first control plane (and native sessions)
 
-Marlin is a **session multiplexer with a native agent**. Some sessions
-run that agent. Some sessions host someone else's.
+Marlin is a **guest-first session multiplexer and control plane** with a
+built-in native agent. In daily use, most sessions host official vendor CLIs
+as **guests**; Marlin's **native** loop remains available for direct API keys,
+local endpoints, and deterministic fake-provider testing.
 
-**Native** (`openrouter/`, `anthropic/`, `local/`): Marlin owns the turn.
-§4–§7 apply in full — context assembly, Marlin tools, Seatbelt, MCP,
-`task`/`task_batch`, `plan_update`, L0/L1/L2. The TUI is a client of this
-loop. This is the product.
+**Guest** (`claudecode/`, `codex/`, `muse/`, `agy/`): first-class sessions
+hosted by Marlin where an official vendor binary owns inference, tools, and
+private context:
+- **Claude Code** runs through `claude -p` (bidirectional stream-json, kept across `/reboot`, live mid-turn steering).
+- **Codex** runs through the `codex app-server` JSONL protocol under `codex login` (kept across `/reboot`, live steering, account-scoped model discovery).
+- **Muse Code** runs through `muse serve` (MSP JSON-RPC on stdio under `muse login`), with background-workflow tracking and native approval/picker bridging (`:ask-me`, `:unrestricted`, `:read-only`).
+- **Antigravity** runs through `agy acp` (Agent Client Protocol JSON-RPC 2.0 on stdio), kept across `/reboot`, with session resume (`sessions.agy_session_id`), config-option model/thinking selection, cached model discovery (`kv agy_models`), and bridged Marlin MCP tools.
 
-**Guest** (`claudecode/`, `codex/`, `muse/`, `agy/`): an official vendor agent owns
-the turn. Claude Code runs through `claude -p`; Codex runs through the stable
-`codex app-server` JSONL protocol and uses the account already established by
-`codex login` (including ChatGPT subscription login). Muse Code runs through
-`muse serve` (MSP: JSON-RPC on stdio, UUIDv7 command ids) under `muse login`.
-Muse keeps working after a turn ends (subagents run as background workflows,
-and Muse starts a turn of its own to report them), so a Marlin turn lasts until
-the Muse session is idle with no background work; the status line shows the
-`muse serve` pid meanwhile. Muse's own approvals and questions use Marlin's
-approval bar and picker (`:ask-me` profile; `:unrestricted` under full access,
-`:read-only` for read-only children). Antigravity (Gemini 4 Neon and the
-other models of its sign-in) runs through `agy acp`, the Agent Client
-Protocol (newline JSON-RPC 2.0 on stdio): one process per turn, its session
-resumed by id (`sessions.agy_session_id`), Marlin's instructions appended
-through agy's `_meta.antigravity.systemPrompt.append`, model and thinking
-level set with `session/set_config_option`, and agy held in its `default`
-mode so every permission request reaches Marlin's approval bar. Marlin's own
-tools (`ask_user`, `show_image`, the session tools) reach it as an MCP server
-(`cc_approve --no-approve`). ACP cannot steer a running prompt, so steering
-queues as the next prompt; agy's model list is cached from its last session
-(`kv agy_models`). Marlin's job is the
-multiplexer: persist structured events as blocks, attach, interrupt, resume
-the vendor thread, copy, and park *their* permission prompts on *our* approval
-bar. Marlin tools, Seatbelt, network screening, MCP-as-agent-tools,
-`task`/`task_batch`, `plan_update`, and L0/L1/L2 **do not reach inside the
-subprocess.**
+**Native** (`openrouter/`, `anthropic/`, `vercel/`, `litellm/`, `local/`):
+Marlin owns the turn end to end. §4–§7 apply in full — context assembly,
+Marlin's built-in tools, Seatbelt/Landlock sandboxing, daemon MCP tools,
+`plan_update`, and L0/L1/L2 compaction. The native loop also powers the
+deterministic fake-provider e2e suite (`zig build e2e`).
 
 Guest authentication errors are terminal and actionable: Claude result errors,
 explicit authentication envelopes, and stderr failures, plus Codex RPC and stream
 errors (including HTTP 401), produce a durable login-required note and an error
 status. The TUI shows `LOGIN REQUIRED`; the note names `claude auth login`,
-`codex login`, or (for ACP's "authentication required" from agy) signing in
+`codex login`, `muse login`, or (for ACP's "authentication required" from agy) signing in
 through `agy`, and specifies the daemon host. These failures bypass automatic
 continuation and Claude's session-identity retry. Detection uses vendor failure
 signals, not local credential-file presence or assistant prose. It does not poll
 credentials or predict expiry while a session is idle.
 
-Guest is a session regime, not a model. Kitchen-sink is chasing parity so
-a guest tab feels like a native tab. The guest boundary is frozen at:
+**The Guest Contract.** Leaning into guest mode means giving every guest the
+full Marlin control plane through shared daemon primitives — without scraping
+terminals or reimplementing a vendor harness's internals. Every guest adapter
+sits behind `src/daemon/guest/` and implements this explicit contract:
 
-1. spawn the official binary (`claude -p`, `codex app-server`, `muse serve`,
-   or `agy acp`)
-2. map its structured event stream → blocks. Claude Code partial text and
-   thinking deltas feed the same ephemeral live channels as native providers;
-   completed events remain the durable block truth. One event line can be far
-   larger than the reader's buffer (Claude Code embeds whole-file contents
-   in Edit results), so the reader assembles oversized lines rather than
-   mistaking them for end of stream; only a line over 64 MiB is dropped,
-   with a visible system note (`guest/shared.zig` `takeEventLine`)
-3. interrupt / reboot / resume / mid-turn steering. Claude Code uses
-   bidirectional stream-json input, so steering reaches the live process and
-   queues behind an executing vendor tool rather than waiting for `claude -p`
-   to exit
-4. permission requests onto the existing approval bar (mux UX, not harness UX)
-5. session status (running / background / awaiting_approval / idle) and a
-   shared ephemeral Agent/tool/process hierarchy. Claude's task-start event
-   links a background task id to the tool-use id forwarded child events name;
-   Codex thread/subagent events and native tool batches project into the same
-   node shape
-6. account-scoped model discovery for the shared `/model` picker
+1. **Structured process boundary:** spawn the official binary over its
+   structured protocol (`claude -p`, `codex app-server`, `muse serve`,
+   `agy acp`), never terminal scraping.
+2. **Durable block truth + live deltas:** map structured events into Marlin's
+   append-only SQLite blocks and ephemeral live channels (streaming text,
+   thinking, tool activity). Oversized lines (up to 64 MiB) are assembled
+   intact (`guest/shared.zig` `takeEventLine`).
+3. **Resilience & control:** interrupt, pause/resume, kept turns across
+   `/reboot` (`keeper.zig` / `kept.zig`), runtime ceilings (`/runtime`),
+   `/effort`, `/compact` (where the vendor supports it), and live mid-turn
+   steering or queueing.
+4. **Bridged UX & inter-session tools:** route vendor permission requests and
+   questions onto Marlin's approval bar and phone UI, and expose Marlin's
+   control-plane tools (`ask_user`, `show_image`, `sessions`, `read_session`,
+   `message_session`, `wait_for_session`, and read-only `task`/`task_batch`
+   for root sessions) via the `marlin` MCP bridge (`cc_approve`).
+5. **Unified visibility:** project running status, subagents/background jobs,
+   context gauge, and cost reporting (`marlin diagnostics --cost`) into the
+   same TUI, CLI, web, and `/mcp` views.
+6. **Hard boundary on vendor internals:** Marlin does not reach inside a guest
+   subprocess's private tool execution, wrap redundant Seatbelt around a
+   vendor's own bash sandbox, or maintain guest-specific UI silos. Native-only
+   session toggles (`/sandbox`, session `/network`) refuse cleanly on guest
+   sessions (`err{guest}`) rather than silently no-oping.
 
 Marlin also supplies a small communication instruction through Claude's
 `--append-system-prompt` and Codex's `developerInstructions` on thread start
@@ -217,33 +207,23 @@ The real hazard is **context continuity**, not mixing logs:
 - **guest→different guest:** refused directly. Switch through a native model
   so the native handover turn can bridge the two private context stores.
 
-Today the regime is inferred from the model prefix. See "Making the wall true."
-
-The day Anthropic ships a subscriber-legal Messages endpoint, guest
-sessions become a weekend deletion and Fable is a native model. Until
-then the wall is how Marlin stays small.
-
-**Making the wall true** (honest: not all of this is code yet):
+**Architectural boundaries (enforced in code):**
 
 - Backend routing is explicit (`native` dialect or named guest), rather than
   pretending a guest is a wire dialect. `SessionKind` stays hierarchy (`root` /
   `task_child` / `review_child`); agent is orthogonal.
-- Protocol reject: `/compact`, `/sandbox`, `/network` (session toggle)
-  **while the session is guest**. `/effort` is forwarded through the guest's
-  supported protocol (`claude --effort` or Codex turn effort); `auto` omits
-  the override. `/mcp` stays daemon-global.
-  `/model` that crosses native→guest runs the visible native handover
-  turn, then flips the model. Guest `/compact` refuses at the protocol
-  (`err{guest}`).
+- Protocol reject: native-only session toggles (`/sandbox`, session `/network`)
+  refuse cleanly on guest sessions (`err{guest}`). `/effort`, `/runtime`, and
+  `/compact` forward to the guest when its protocol supports them. `/mcp` stays
+  daemon-global. `/model` crossing native→guest runs the visible native handover
+  turn, then flips the model.
 - Picker and status name the regime: guest models keep their place in
   the list, prefixed `(guest)`. Status switches to the selected target as soon
   as `/model` is accepted, including while a native→guest handover is still
-  running. Guest status shows `(guest) {name}` and dims the context and the
-  sandbox/DNS glyphs (unavailable, not off — Marlin does not own the guest's
-  context window). When Claude Code's structured rate-limit
-  event reports overage use, the context slot instead shows `(using api credits)`
-  and each transition is recorded as a system note through the active turn's
-  ordered block appender. Native remains the `/new` default.
+  running. Guest status shows `(guest) {name}`, displays the guest's context
+  gauge when reported, and dims native-only sandbox/DNS glyphs. When Claude
+  Code's structured rate-limit event reports overage use, the context slot
+  shows `(using api credits)` and records each transition as a system note.
 - Permission bridge (`marlin cc_approve`) is mux: fail-closed to *ask*,
   never a shell parser, never applied to native `read_file`. Auto-allow
   of CC `Read` (including paths outside the workspace) is CC's policy,
@@ -253,22 +233,21 @@ then the wall is how Marlin stays small.
   councils through `marlin cc_approve` (auto-allowed in `ccAutoAllow` since
   children are read-only by construction). Child bridges pass `--no-tasks`
   and the daemon rejects `parent.kind != .root`, keeping nesting at one level.
-  Do not add guest-specific product (CC plan sync, wrapping Seatbelt around
-  their bash, vision side-channel).
+  Keep guest extensions on shared control-plane primitives rather than
+  vendor-only product silos.
 - Guest models as council/task *children* are allowed (SHIPPED): the
   bridge enforces read-only for any non-root guest session —
   `permissions.ccReadOnlyAllow` grants reads/searches and DENIES
   everything else outright (never asks: a background child must not park
   surprise prompts), checked before approval mode so neither yolo nor
   /permissions can hand a reviewer write access. The deny carries a
-  policy message so the model reads it as policy, not a human's no. This
-  is a deny mode on the bridge, not growth of `ccAutoAllow`.
+  policy message so the model reads it as policy, not a human's no.
 - Type-system: `Dialect` is wire (`openrouter` | `openai_compatible` |
   `anthropic`); `provider.Backend` is `native(Dialect) | guest(Guest)`.
   The guest runtimes live in `src/daemon/guest/{claude_code_turn,
-  codex_turn,shared}.zig` and borrow only the block appender, turn options,
-  phase/steer helpers, and approval resolution from `loop.zig` — the wall
-  is a file boundary the compiler enforces, not a paragraph.
+  codex_turn,muse_turn,agy_turn,shared}.zig` and borrow only the block
+  appender, turn options, phase/steer helpers, and approval resolution from
+  `loop.zig` — the wall is a file boundary the compiler enforces.
 
 ### Session identity at the human boundary
 
@@ -1031,9 +1010,9 @@ and re-request the same assembled context against the fallback.
 
 **Don't build:** Gemini-native, Bedrock (SigV4), Vertex dialects — heavy
 auth for platforms not in use. The two-dialect rule holds for *native*
-sessions. Guest is not a dialect; do not add a third wire. The two shipped
-guests are enough; do not add more (`gemini -p`, etc.) without first proving
-that daily use justifies another private runtime and context store.
+sessions. Guest is not a dialect; do not add a third native wire, and any new
+guest adapter must speak a structured protocol (never terminal scraping) and
+earn its keep in daily use under the Guest Contract in §1.
 
 **Accounting footnote:** OpenRouter reports $ directly; direct providers
 report only tokens. The status-bar `$` needs a small local price table

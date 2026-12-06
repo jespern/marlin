@@ -88,19 +88,21 @@ permissions. What Marlin adds is everything around them:
 - **Scriptable.** `marlin run`, `marlin ls`, `marlin inspect --json`,
   `marlin watch`, and `marlin top` work from ordinary shell scripts.
 
-## Native agent or guest
+## Guest-first (with a built-in native agent)
 
-| | Guest (Claude Code, Codex, Muse Code, Antigravity) | Native |
+| | Guest (Claude Code, Codex, Muse Code, Antigravity) | Native (direct API) |
 |---|---|---|
-| Inference | the vendor's binary, on your login | any model by API key |
-| Tools and context | the vendor's | Marlin's tools, MCP servers, skills, and plugins |
-| Permissions | the vendor's, with approvals bridged into Marlin | Marlin's approvals, saved project write roots, and shell sandbox |
-| Context management | the vendor's, with `/compact` and a gauge | output caps, pruning, and compaction |
-| Delegation | the vendor's subagents, plus Marlin child tasks and review councils via MCP | durable child tasks and multi-model review councils |
+| Primary use | Daily driving your existing CLI subscriptions side by side | Direct API keys, local models, and deterministic e2e tests |
+| Inference | the vendor's official binary, on your login | OpenRouter, Anthropic, Vercel, LiteLLM, or any OpenAI-compatible endpoint |
+| Tools and context | the vendor's, bridged with Marlin's `ask_user`, `show_image`, and session tools | Marlin's tools, MCP servers, skills, and plugins |
+| Permissions | the vendor's, with approvals bridged into Marlin's bar and phone UI | Marlin's approvals, saved project write roots, and shell sandbox |
+| Context management | the vendor's, with `/compact`, `/effort`, `/runtime`, and a context gauge | output caps, pruning, and compaction |
+| Delegation | the vendor's subagents, plus Marlin read-only child tasks and `/review` councils via MCP | durable child tasks and multi-model review councils |
 
-Both kinds share the same sessions, transcript, search, steering, shells,
-and clients. Switching a session between them hands the context over; see
-[native and guest sessions](docs/ARCHITECTURE.md#native-vs-guest-agents).
+Both regimes share the same daemon, SQLite store, transcript, search, steering,
+live shells, SSH attach, web/phone UI, and `/mcp` control plane. Switching a
+session between them hands the context over; see
+[guest-first control plane](docs/ARCHITECTURE.md#guest-first-control-plane-and-native-sessions).
 
 ## Everyday commands
 
@@ -176,11 +178,11 @@ Editing is modal, with Vim navigation in the transcript and the composer.
   │  /mcp)   │      │  │  SQLite: blocks, sessions,   │    │
   │          │      │  │  indexed logs, full outputs  │    │
   └──────────┘      │  └──────────────────────────────┘    │
-                    │ native · claude · codex · muse · agy │
+                    │ claude · codex · muse · agy · native │
                     └──────────────────┬───────────────────┘
                                        ▼
-                    OpenRouter / Anthropic / configured providers
-                         (guest sessions: their binary)
+                    Vendor CLIs on your logins (guest-first)
+                       or OpenRouter / Anthropic / local APIs
 ```
 
 The TUI, the headless CLI, and the web companion are thin clients of the
