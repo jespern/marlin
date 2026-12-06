@@ -346,6 +346,25 @@ test "invalid screensaver effect rejects the loaded config" {
     try std.testing.expectError(error.InvalidScreensaverEffect, load(gpa, io, &environ));
 }
 
+test "storage section parses auto_gc and retention windows cleanly" {
+    const gpa = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const doc = try toml.parse(arena_state.allocator(),
+        \\[storage]
+        \\auto_gc = false
+        \\gc_interval_hours = 12
+        \\telemetry_retention_days = 14
+        \\blob_retention_days = 90
+    );
+    var cfg = defaults();
+    applyDocument(&cfg, doc);
+    try std.testing.expect(!cfg.storage_auto_gc);
+    try std.testing.expectEqual(@as(u32, 12), cfg.storage_gc_interval_hours);
+    try std.testing.expectEqual(@as(u32, 14), cfg.storage_telemetry_retention_days);
+    try std.testing.expectEqual(@as(u32, 90), cfg.storage_blob_retention_days);
+}
+
 test "screensaver timeout and effect persist and reload atomically" {
     const gpa = std.testing.allocator;
     var threaded: std.Io.Threaded = .init(gpa, .{});

@@ -122,7 +122,7 @@ policy that failed open. Both default false when decoding an older daemon.
 | handover_watch | — | no reply; this connection is moved across a graceful handover: it receives daemon_notice and daemon_handover{token}, then is closed |
 | handover_arrived | token | no reply; sent to the successor after resubscribing. The predecessor exits once every token it handed out has arrived (or `[reboot] handover_wait` passes) |
 | shutdown | — | optional daemon_stopping notice, ok, then clean teardown and connection close |
-| gc | expire_before_ms? | gc_result (orphan blobs, expired blobs, bytes reclaimed); holds the store's connection mutex across its transaction |
+| gc | expire_before_ms? | gc_result (orphan blobs, expired blobs, bytes reclaimed, pruned_telemetry_turns); holds the store's connection mutex across its transaction |
 | shell_open | request_id?, sid?, cols, rows, cell_width?, cell_height?, theme?, command?, follow_size? | shell_opened then shell_snapshot; starts or attaches to session `sid`'s daemon-owned `!!` shell (gated on hello_ok.remote_shell) |
 | shell_attach | request_id?, shell_id, cols, rows, cell_width?, cell_height?, theme?, follow_size? | shell_opened then shell_snapshot; attaches to a running shell; `follow_size` tracks the shell's current size until this viewer types |
 | shell_theme | shell_id, theme | no reply; updates the shell's default terminal palette (OSC 4/10/11 replies) |
@@ -244,7 +244,7 @@ flag is read at export time, so it covers everything still in the outbox.
 | session_autocompact_result {sid,tokens,uses_default} | reply to session_autocompact |
 | web_devices_changed | broadcast to companion listeners when a phone is unpaired so open streams close immediately |
 | mcp_note {name,text,err?} | progress/URL/error note during `mcp_login` OAuth flow |
-| gc_result | reply to `gc` with orphan/expired counts and reclaimed bytes |
+| gc_result | reply to `gc` with orphan/expired counts, reclaimed bytes, and pruned telemetry turns |
 | otel_status_result {enabled,content} | reply to `otel_status`, `otel_configure`, or `otel_content`; never includes endpoint headers |
 | session_upsert {session} | one added/restored/changed catalog row for an incremental session watcher |
 | session_skills {sid,cwd,skills:[{name,description}]} | completion catalog on subscription, cwd changes, successful plugin operations, and extension reload; only for clients opting in via sub.skill_catalog |

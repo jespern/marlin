@@ -597,6 +597,85 @@ test "gc removes orphans and explicitly demotes old idle blob bodies" {
     try std.testing.expectEqualStrings("referenced old output", fresh);
 }
 
+test "gcWithOptions prunes expired telemetry while sparing active, recent, and unexported turns" {
+    const gpa = std.testing.allocator;
+    var store = try Store.open(gpa, null);
+    defer store.close();
+    try store.createSession(1, 0, "/", "m", .auto);
+
+    // Turn 1: old finished, exported -> pruned even when skip_unexported_telemetry is true.
+    try store.telemetryBeginTurn(1, 1, "m", .root, 100);
+    try store.telemetryRecordRound(1, 1, .{
+        .round = 0,
+        .span_id = "r1",
+        .started_at_ms = 100,
+        .first_byte_at_ms = 110,
+        .first_visible_at_ms = 120,
+        .ended_at_ms = 150,
+        .status = "ok",
+        .http_status = 200,
+        .response_bytes = 64,
+        .provider = "openrouter",
+        .provider_name = "openrouter",
+        .request_model = "m",
+        .response_model = "m",
+        .server_address = "api.example",
+        .server_port = 443,
+        .finish_reason = "stop",
+        .reasoning_level = "",
+        .max_tokens = 0,
+        .generation_id = "",
+        .usage_available = false,
+        .tokens_in = 10,
+        .tokens_out = 5,
+        .cached_tokens = 0,
+        .cache_write_tokens = 0,
+        .reasoning_tokens = 0,
+    });
+    try store.telemetryRecordTool(1, 1, .{
+        .round = 0,
+        .call_id = "c1",
+        .span_id = "t1",
+        .name = "read_file",
+        .description = "",
+        .started_at_ms = 120,
+        .ended_at_ms = 140,
+        .status = "ok",
+    });
+    try store.telemetryFinishTurn(1, 1, 150, "ok", "", 10, 5);
+    try store.markTelemetryExported(1, 1, 160);
+
+    // Turn 2: old finished, NOT exported -> kept when skip_unexported_telemetry=true, pruned when false.
+    try store.telemetryBeginTurn(1, 2, "m", .root, 200);
+    try store.telemetryFinishTurn(1, 2, 250, "ok", "", 10, 5);
+
+    // Turn 3: recent finished -> kept.
+    try store.telemetryBeginTurn(1, 3, "m", .root, 900);
+    try store.telemetryFinishTurn(1, 3, 950, "ok", "", 10, 5);
+
+    // Turn 4: still running (ended_at_ms IS NULL) -> never pruned.
+    try store.telemetryBeginTurn(1, 4, "m", .root, 100);
+
+    const first = try store.gcWithOptions(.{
+        .telemetry_before_ms = 500,
+        .skip_unexported_telemetry = true,
+    });
+    try std.testing.expectEqual(@as(u64, 1), first.pruned_telemetry_turns);
+
+    const second = try store.gcWithOptions(.{
+        .telemetry_before_ms = 500,
+        .skip_unexported_telemetry = false,
+    });
+    try std.testing.expectEqual(@as(u64, 1), second.pruned_telemetry_turns);
+
+    // Third run with same cutoff finds nothing more to prune (recent + running remain).
+    const third = try store.gcWithOptions(.{
+        .telemetry_before_ms = 500,
+        .skip_unexported_telemetry = false,
+    });
+    try std.testing.expectEqual(@as(u64, 0), third.pruned_telemetry_turns);
+}
+
 test "schema is v22 with performance telemetry and scaling indexes" {
     const gpa = std.testing.allocator;
     var store = try Store.open(gpa, null);

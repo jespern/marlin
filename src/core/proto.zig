@@ -866,7 +866,12 @@ pub const DaemonMsg = union(enum) {
     /// companion's listen streams) re-check theirs.
     mcp_tokens_changed: struct {},
     /// Terminal reply to gc.
-    gc_result: struct { bytes_reclaimed: u64, orphan_blobs: u64, expired_blobs: u64 },
+    gc_result: struct {
+        bytes_reclaimed: u64,
+        orphan_blobs: u64,
+        expired_blobs: u64,
+        pruned_telemetry_turns: u64 = 0,
+    },
     /// Reply to council_set/council_remove/council_list: the full current
     /// council roster set, so clients replace their cache in one message.
     council_list_result: struct { councils: []const CouncilInfo },

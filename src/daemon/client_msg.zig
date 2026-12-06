@@ -2089,14 +2089,26 @@ fn handleLifecycle(self: *Daemon, client: *Client, msg: proto.ClientMsg) !void {
             // Store maintenance on the dispatcher: gc is an explicit,
             // rare operator action and the store is dispatcher-owned;
             // briefly pausing fan-out beats a second sqlite connection.
-            const report = self.store.gc(if (g.expire_before_ms > 0) g.expire_before_ms else null) catch {
+            const now_ms = daemon_mod.nowMs(self.io);
+            const ms_per_day: i64 = 24 * 60 * 60 * 1000;
+            const report = self.store.gcWithOptions(.{
+                .expire_before_ms = if (g.expire_before_ms > 0) g.expire_before_ms else null,
+                .telemetry_before_ms = if (self.cfg.storage_telemetry_retention_days > 0)
+                    now_ms - @as(i64, self.cfg.storage_telemetry_retention_days) * ms_per_day
+                else
+                    null,
+                .skip_unexported_telemetry = self.otel_exporter != null,
+            }) catch {
                 self.sendTo(client, .{ .err = .{ .code = "store", .msg = "gc maintenance failed" } });
                 return;
             };
+            self.last_auto_gc_ms = now_ms;
+            self.store.kvSetInt("last_auto_gc_ms", now_ms) catch {};
             self.sendTo(client, .{ .gc_result = .{
                 .bytes_reclaimed = report.bytes_reclaimed,
                 .orphan_blobs = report.orphan_blobs,
                 .expired_blobs = report.expired_blobs,
+                .pruned_telemetry_turns = report.pruned_telemetry_turns,
             } });
         },
         .shutdown => {

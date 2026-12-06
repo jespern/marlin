@@ -137,6 +137,20 @@ pub const Config = struct {
     /// `MARLIN_DISCOVERY=0` turns it off.
     discovery_enabled: bool = true,
 
+    /// Automatic idle SQLite maintenance (`[storage]`). Orphan blobs, expired
+    /// telemetry rows, incremental vacuum, and a passive WAL checkpoint run
+    /// when the daemon is idle and at least `storage_gc_interval_hours` have
+    /// elapsed. Setting `auto_gc = false` pauses automatic sweeps without
+    /// wiping retention windows.
+    storage_auto_gc: bool = true,
+    storage_gc_interval_hours: u32 = 24,
+    /// Days of finished `telemetry_*` rows to retain (0 keeps forever).
+    /// Unexported turns are preserved when OTLP export is active.
+    storage_telemetry_retention_days: u32 = 30,
+    /// Days to retain referenced full tool-output bodies before demoting to
+    /// tombstones during auto-GC (0 keeps all referenced bodies forever).
+    storage_blob_retention_days: u32 = 0,
+
     /// How long a daemon handing over to its successor (`/reboot`) waits for
     /// each moved client to arrive before exiting anyway (`[reboot]
     /// handover_wait = "60s"`). Clients that miss it reconnect normally.
@@ -857,6 +871,10 @@ pub fn applyDocument(cfg: *Config, doc: toml.Document) void {
     if (doc.web_proxy) |value| cfg.web_proxy = value;
     if (doc.web_push) |value| cfg.web_push = value;
     if (doc.discovery_enabled) |value| cfg.discovery_enabled = value;
+    if (doc.storage_auto_gc) |value| cfg.storage_auto_gc = value;
+    if (doc.storage_gc_interval_hours) |value| cfg.storage_gc_interval_hours = value;
+    if (doc.storage_telemetry_retention_days) |value| cfg.storage_telemetry_retention_days = value;
+    if (doc.storage_blob_retention_days) |value| cfg.storage_blob_retention_days = value;
     if (doc.reboot_handover_wait_ms) |value| cfg.reboot_handover_wait_ms = value;
     if (doc.ui_tab_bar) |value| cfg.ui_tab_bar = value;
     if (doc.ui_bell) |value| cfg.ui_bell = value;

@@ -1311,11 +1311,20 @@ pub fn gc(
         try eprint(io, "marlin gc: maintenance failed\n", .{});
         return 1;
     };
-    try print(io, "reclaimed {d} bytes ({d} orphan blobs, {d} expired bodies)\n", .{
-        report.bytes_reclaimed,
-        report.orphan_blobs,
-        report.expired_blobs,
-    });
+    if (report.pruned_telemetry_turns > 0) {
+        try print(io, "reclaimed {d} bytes ({d} orphan blobs, {d} expired bodies, {d} telemetry turns)\n", .{
+            report.bytes_reclaimed,
+            report.orphan_blobs,
+            report.expired_blobs,
+            report.pruned_telemetry_turns,
+        });
+    } else {
+        try print(io, "reclaimed {d} bytes ({d} orphan blobs, {d} expired bodies)\n", .{
+            report.bytes_reclaimed,
+            report.orphan_blobs,
+            report.expired_blobs,
+        });
+    }
     return 0;
 }
 

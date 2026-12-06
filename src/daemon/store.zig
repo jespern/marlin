@@ -234,6 +234,16 @@ pub const GcReport = struct {
     orphan_blobs: u64,
     expired_blobs: u64,
     bytes_reclaimed: u64,
+    pruned_telemetry_turns: u64 = 0,
+};
+
+pub const GcOptions = struct {
+    /// Demote referenced blobs older than this epoch-ms when their sessions are idle.
+    expire_before_ms: ?i64 = null,
+    /// Delete finished `telemetry_turns` (plus child rounds/tools) ended before this epoch-ms.
+    telemetry_before_ms: ?i64 = null,
+    /// When OTLP export is enabled, keep finished turns that have not been exported yet.
+    skip_unexported_telemetry: bool = false,
 };
 
 pub const TelemetryRound = struct {
@@ -674,7 +684,7 @@ pub const Store = struct {
         try stepDone(stmt);
     }
 
-    fn kvSetInt(self: Store, key: []const u8, value: i64) Error!void {
+    pub fn kvSetInt(self: Store, key: []const u8, value: i64) Error!void {
         var value_buf: [32]u8 = undefined;
         const value_text = std.fmt.bufPrint(&value_buf, "{d}", .{value}) catch return error.OutOfMemory;
         const stmt = try self.prepare(
@@ -2936,6 +2946,10 @@ pub const Store = struct {
     /// full bodies whose every durable session is idle. The block/ref rows
     /// remain untouched, so scrollback and causal structure stay complete.
     pub fn gc(self: Store, expire_before_ms: ?i64) Error!GcReport {
+        return self.gcWithOptions(.{ .expire_before_ms = expire_before_ms });
+    }
+
+    pub fn gcWithOptions(self: Store, opts: GcOptions) Error!GcReport {
         // Same discipline as appendBlock: one connection is shared by every
         // daemon thread, so the (recursive) db mutex is held across
         // BEGIN..COMMIT. Without it a turn's appendBlock lands inside this
@@ -2960,7 +2974,7 @@ pub const Store = struct {
         );
 
         var expired = BlobStats{};
-        if (expire_before_ms) |cutoff| {
+        if (opts.expire_before_ms) |cutoff| {
             const eligible =
                 "tombstone=0 AND created_at>0 AND created_at<?1 AND NOT EXISTS (SELECT 1 FROM pause_media_refs p WHERE p.hash=blobs.hash) " ++
                 "AND EXISTS (SELECT 1 FROM blob_refs r WHERE r.hash=blobs.hash) " ++
@@ -2981,6 +2995,45 @@ pub const Store = struct {
             try stepDone(stmt);
         }
 
+        var pruned_telemetry_turns: u64 = 0;
+        if (opts.telemetry_before_ms) |cutoff| {
+            // Child tables reference telemetry_turns without ON DELETE CASCADE
+            // while PRAGMA foreign_keys=ON, so delete rounds and tools first.
+            const skip_flag: i64 = if (opts.skip_unexported_telemetry) 1 else 0;
+            const filter = "ended_at_ms IS NOT NULL AND ended_at_ms<?1 AND (?2=0 OR exported_at_ms IS NOT NULL)";
+            {
+                const stmt = try self.prepare(
+                    "DELETE FROM telemetry_rounds WHERE EXISTS (" ++
+                        "SELECT 1 FROM telemetry_turns t WHERE t.session_id=telemetry_rounds.session_id " ++
+                        "AND t.turn_id=telemetry_rounds.turn_id AND " ++ filter ++ ")",
+                );
+                defer finalize(stmt);
+                bindInt(stmt, 1, cutoff);
+                bindInt(stmt, 2, skip_flag);
+                try stepDone(stmt);
+            }
+            {
+                const stmt = try self.prepare(
+                    "DELETE FROM telemetry_tools WHERE EXISTS (" ++
+                        "SELECT 1 FROM telemetry_turns t WHERE t.session_id=telemetry_tools.session_id " ++
+                        "AND t.turn_id=telemetry_tools.turn_id AND " ++ filter ++ ")",
+                );
+                defer finalize(stmt);
+                bindInt(stmt, 1, cutoff);
+                bindInt(stmt, 2, skip_flag);
+                try stepDone(stmt);
+            }
+            {
+                const stmt = try self.prepare("DELETE FROM telemetry_turns WHERE " ++ filter);
+                defer finalize(stmt);
+                bindInt(stmt, 1, cutoff);
+                bindInt(stmt, 2, skip_flag);
+                try stepDone(stmt);
+                const changes = c.sqlite3_changes(self.db);
+                if (changes > 0) pruned_telemetry_turns = @intCast(changes);
+            }
+        }
+
         try self.execAll("COMMIT;");
         c.sqlite3_mutex_leave(db_mutex);
         mutex_held = false;
@@ -2992,6 +3045,7 @@ pub const Store = struct {
             .orphan_blobs = orphan.count,
             .expired_blobs = expired.count,
             .bytes_reclaimed = orphan.bytes +| expired.bytes,
+            .pruned_telemetry_turns = pruned_telemetry_turns,
         };
     }
 

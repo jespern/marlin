@@ -672,6 +672,8 @@ pub const Daemon = struct {
     events: queue.Mpsc(Event),
     /// MCP servers whose tools changed, re-listed once no turn runs.
     mcp_stale: std.ArrayList([]u8) = .empty,
+    /// Epoch-ms of the last automatic idle store maintenance sweep.
+    last_auto_gc_ms: i64 = 0,
     clients: std.AutoHashMapUnmanaged(u64, *Client) = .empty,
     /// Client registry lock: both the accept path (add) and dispatcher
     /// (lookup/remove) touch the registry. Values are only *mutated* by
@@ -917,6 +919,8 @@ pub const Daemon = struct {
             // of tool output before it reaches the append-only store.
             .secrets = permissions.collectSecrets(gpa, environ) catch &.{},
         };
+        const persisted_gc = self.store.kvGetInt("last_auto_gc_ms") catch 0;
+        self.last_auto_gc_ms = if (persisted_gc > 0) persisted_gc else nowMs(io);
         extension_transferred = true;
         defer {
             self.extensions.deinit();
@@ -1580,6 +1584,7 @@ pub const Daemon = struct {
             // per event cannot miss a turn starting or ending.
             self.sleep_assertion.sync(self.anyTurnRunning());
             self.refreshMcpWhenIdle();
+            self.autoGcWhenIdle();
             if (!self.running.load(.acquire)) break;
         }
         self.shutdownCleanup();
@@ -1609,6 +1614,43 @@ pub const Daemon = struct {
             std.log.info("MCP server '{s}' changed its tools: {d} now", .{ name, count });
         }
         self.mcp_stale.clearRetainingCapacity();
+    }
+
+    /// Event-driven SQLite maintenance once no session is busy and the
+    /// configured `[storage]` interval has elapsed. Never runs on a timer
+    /// thread; keeps daily-driver DBs and WALs bounded without manual `gc`.
+    pub fn autoGcWhenIdle(self: *Daemon) void {
+        if (!self.cfg.storage_auto_gc or self.cfg.storage_gc_interval_hours == 0) return;
+        if (self.anySessionBusy()) return;
+        const now_ms = nowMs(self.io);
+        const interval_ms: i64 = @as(i64, self.cfg.storage_gc_interval_hours) * 60 * 60 * 1000;
+        if (self.last_auto_gc_ms > 0 and now_ms - self.last_auto_gc_ms < interval_ms) return;
+        const ms_per_day: i64 = 24 * 60 * 60 * 1000;
+        const opts: store_mod.GcOptions = .{
+            .expire_before_ms = if (self.cfg.storage_blob_retention_days > 0)
+                now_ms - @as(i64, self.cfg.storage_blob_retention_days) * ms_per_day
+            else
+                null,
+            .telemetry_before_ms = if (self.cfg.storage_telemetry_retention_days > 0)
+                now_ms - @as(i64, self.cfg.storage_telemetry_retention_days) * ms_per_day
+            else
+                null,
+            .skip_unexported_telemetry = self.otel_exporter != null,
+        };
+        // Advance the timestamp even on a transient SQLite failure so an
+        // unhealthy DB does not hammer every idle event.
+        self.last_auto_gc_ms = now_ms;
+        self.store.kvSetInt("last_auto_gc_ms", now_ms) catch {};
+        const report = self.store.gcWithOptions(opts) catch |err| {
+            std.log.warn("auto-gc maintenance failed: {t}", .{err});
+            return;
+        };
+        if (report.bytes_reclaimed > 0 or report.orphan_blobs > 0 or report.expired_blobs > 0 or report.pruned_telemetry_turns > 0) {
+            std.log.info(
+                "auto-gc reclaimed {d} bytes ({d} orphan blobs, {d} expired bodies, {d} telemetry turns)",
+                .{ report.bytes_reclaimed, report.orphan_blobs, report.expired_blobs, report.pruned_telemetry_turns },
+            );
+        }
     }
 
     fn anyTurnRunning(self: *Daemon) bool {

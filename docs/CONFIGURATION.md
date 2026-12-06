@@ -212,7 +212,19 @@ off. Native turns and Muse turns pause and resume.
 ```toml
 [reboot]
 handover_wait = "60s" # how long the old daemon waits for moved clients
+
+[storage]
+auto_gc = true                # run idle maintenance automatically
+gc_interval_hours = 24        # minimum hours between automatic idle sweeps (0 disables)
+telemetry_retention_days = 30 # prune finished telemetry_* rows older than this (0 keeps forever)
+blob_retention_days = 0       # demote old idle blob bodies during auto-GC (0 keeps all bodies)
 ```
+
+Automatic maintenance runs event-driven on the dispatcher once no session is
+busy and `gc_interval_hours` have elapsed — never on a background polling
+timer. Setting `auto_gc = false` pauses automatic sweeps without wiping your
+retention windows. When OTLP export is active, unexported turns are preserved
+until exported. Manual `marlin gc [days]` runs the same maintenance on demand.
 
 ## Context management today
 
