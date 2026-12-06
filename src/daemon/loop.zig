@@ -116,6 +116,9 @@ pub const RunOpts = struct {
     network_policy: ?*const network_policy.Policy = null,
     /// Daemon-owned M5 extension registry (exec, MCP, skills, hooks).
     extensions: ?*extensions.Runtime = null,
+    /// Per-session scoped bridge token passed to `cc_approve` MCP bridges so
+    /// guest processes can never authenticate as full-privilege daemon clients.
+    bridge_token: ?[]const u8 = null,
     /// Immutable catalog owned by the native turn, including cwd skills.
     skill_index: ?*const skills.Index = null,
     /// Compaction endpoint (usually same as endpoint but cheap model);

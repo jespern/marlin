@@ -91,6 +91,8 @@ pub const Transcript = union(enum) {
     err: []const u8,
 };
 
+const permissions = @import("permissions.zig");
+
 /// One clip (any format ffmpeg reads), transcribed with this machine's setup.
 pub fn transcribe(gpa: std.mem.Allocator, io: Io, environ: *const std.process.Environ.Map, audio: []const u8) Transcript {
     var loaded = config.load(gpa, io, environ) catch return .{ .err = "cannot read Marlin's config on the daemon's machine" };
@@ -98,7 +100,10 @@ pub fn transcribe(gpa: std.mem.Allocator, io: Io, environ: *const std.process.En
     const rt = voice_transcribe.runtime(gpa, io, environ, loaded.value) catch
         return .{ .err = "voice isn't set up on the daemon's machine: /voice setup" };
     defer gpa.free(rt.ffmpeg);
-    const text = voice_transcribe.transcribe(gpa, io, environ, rt, audio) catch |err| {
+    var scrubbed = permissions.toolEnvironment(gpa, environ) catch
+        return .{ .err = "transcription failed on the daemon's machine" };
+    defer scrubbed.deinit();
+    const text = voice_transcribe.transcribe(gpa, io, &scrubbed, rt, audio) catch |err| {
         std.log.warn("dictation failed: {t}", .{err});
         return .{ .err = "transcription failed on the daemon's machine" };
     };

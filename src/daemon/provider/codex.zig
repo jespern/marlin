@@ -119,9 +119,9 @@ pub fn buildArgvWithBridge(
         const tools_list: []const u8 = if (target.allow_tasks)
             "\"ask_user\", \"show_image\", \"sessions\", \"read_session\", \"message_session\", \"wait_for_session\", \"task\", \"task_batch\""
         else
-            "\"ask_user\", \"show_image\", \"sessions\", \"read_session\", \"message_session\", \"wait_for_session\"";
+            "\"ask_user\", \"show_image\", \"sessions\", \"read_session\", \"wait_for_session\"";
         try config.appendSlice(arena, try std.fmt.allocPrint(arena,
-            \\, args = ["cc_approve", "--sid", "{d}"{s}], enabled = true, required = true, enabled_tools = [{s}], disabled_tools = [], tool_timeout_sec = 604800, env_vars = ["HOME", "MARLIN_SOCKET", "XDG_RUNTIME_DIR"] }}
+            \\, args = ["cc_approve", "--sid", "{d}"{s}], enabled = true, required = true, enabled_tools = [{s}], disabled_tools = [], tool_timeout_sec = 604800, env_vars = ["HOME", "MARLIN_SOCKET", "MARLIN_BRIDGE_TOKEN", "XDG_RUNTIME_DIR"] }}
         , .{ target.sid, args_tail, tools_list }));
         try argv.appendSlice(arena, &.{ "-c", config.items });
     }

@@ -165,6 +165,52 @@ pub fn realPathInWorkspace(
 /// Bash calls before they reach this bridge. A Bash prompt therefore asks
 /// for authority the vendor did not already grant; always leave it to the
 /// owner instead of guessing filesystem effects from command text.
+/// Extract the target path for a Claude Code edit tool strictly by its own
+/// parameter name so a crafted call cannot supply a safe `file_path` alongside
+/// an outside `notebook_path`. Returns null on parse error or ambiguity.
+pub fn ccEditTargetPath(arena: std.mem.Allocator, tool_name: []const u8, input_json: []const u8) ?[]const u8 {
+    const parsed = std.json.parseFromSliceLeaky(
+        struct {
+            file_path: ?[]const u8 = null,
+            notebook_path: ?[]const u8 = null,
+            path: ?[]const u8 = null,
+        },
+        arena,
+        input_json,
+        .{ .ignore_unknown_fields = true },
+    ) catch return null;
+    if (std.mem.eql(u8, tool_name, "NotebookEdit")) {
+        return parsed.notebook_path;
+    }
+    if (std.mem.eql(u8, tool_name, "Edit") or
+        std.mem.eql(u8, tool_name, "Write") or
+        std.mem.eql(u8, tool_name, "MultiEdit"))
+    {
+        return parsed.file_path orelse parsed.path;
+    }
+    return null;
+}
+
+/// True when any path-like field in a Claude Code read/search tool's arguments
+/// targets a protected credential path.
+fn ccReadTouchesProtected(gpa: std.mem.Allocator, io: std.Io, cwd: []const u8, input_json: []const u8) bool {
+    const parsed = std.json.parseFromSlice(
+        struct {
+            file_path: ?[]const u8 = null,
+            notebook_path: ?[]const u8 = null,
+            path: ?[]const u8 = null,
+        },
+        gpa,
+        input_json,
+        .{ .ignore_unknown_fields = true },
+    ) catch return false;
+    defer parsed.deinit();
+    if (parsed.value.file_path) |p| if (isProtectedRealPath(gpa, io, cwd, p)) return true;
+    if (parsed.value.notebook_path) |p| if (isProtectedRealPath(gpa, io, cwd, p)) return true;
+    if (parsed.value.path) |p| if (isProtectedRealPath(gpa, io, cwd, p)) return true;
+    return false;
+}
+
 pub fn ccAutoAllow(
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -172,41 +218,32 @@ pub fn ccAutoAllow(
     tool_name: []const u8,
     input_json: []const u8,
 ) bool {
+    const path_read_tools = [_][]const u8{ "Read", "Glob", "Grep", "LS", "NotebookRead", "mcp__marlin__show_image" };
+    for (path_read_tools) |name| {
+        if (std.mem.eql(u8, tool_name, name)) {
+            return !ccReadTouchesProtected(gpa, io, cwd, input_json);
+        }
+    }
     const read_only = [_][]const u8{
-        "Read",                          "Glob",                    "Grep",                    "LS",                        "NotebookRead",
-        "WebFetch",                      "WebSearch",               "Task",                    "ExitPlanMode",              "TodoWrite",
+        "WebFetch",              "WebSearch",               "Task",                      "ExitPlanMode",                 "TodoWrite",
         // marlin's own bridge picker: the call IS a question to the user,
         // so approving it first would just ask twice.
         "mcp__marlin__ask_user",
-        // Reads one image to show the user; Read's equivalent.
-                "mcp__marlin__show_image",
         // Other sessions (tools/sessions.zig): never gated, by choice; the
         // hop and per-turn limits bound them.
-        "mcp__marlin__sessions",   "mcp__marlin__read_session", "mcp__marlin__message_session",
-        "mcp__marlin__wait_for_session",
+        "mcp__marlin__sessions",   "mcp__marlin__read_session", "mcp__marlin__message_session", "mcp__marlin__wait_for_session",
         // Durable read-only child sessions (tools/task.zig): children are
         // read-only by construction, matching native sessions' auto-allow.
-        "mcp__marlin__task",       "mcp__marlin__task_batch",
+        "mcp__marlin__task",     "mcp__marlin__task_batch",
     };
     for (read_only) |name| if (std.mem.eql(u8, tool_name, name)) return true;
 
     const edit_tools = [_][]const u8{ "Edit", "Write", "MultiEdit", "NotebookEdit" };
     for (edit_tools) |name| {
         if (!std.mem.eql(u8, tool_name, name)) continue;
-        const parsed = std.json.parseFromSlice(
-            struct {
-                file_path: ?[]const u8 = null,
-                notebook_path: ?[]const u8 = null,
-                path: ?[]const u8 = null,
-            },
-            gpa,
-            input_json,
-            .{ .ignore_unknown_fields = true },
-        ) catch return false;
-        defer parsed.deinit();
-        const path = parsed.value.file_path orelse
-            parsed.value.notebook_path orelse
-            parsed.value.path orelse return false;
+        var arena_state = std.heap.ArenaAllocator.init(gpa);
+        defer arena_state.deinit();
+        const path = ccEditTargetPath(arena_state.allocator(), tool_name, input_json) orelse return false;
         if (isProtectedRealPath(gpa, io, cwd, path)) return false;
         return realPathInWorkspace(gpa, io, cwd, path);
     }
@@ -217,17 +254,48 @@ pub fn ccAutoAllow(
 /// Bridge policy for GUEST CHILD sessions (council reviewers spawned via
 /// task/task_batch with a claudecode/ model): read-only by enforcement, the
 /// same posture marlin's dispatch loop hard-codes for native children.
-/// Marlin cannot reach inside the `claude -p` subprocess, but every one of
-/// its tool prompts flows through cc_approval — so the child policy DENIES
-/// mutations outright (never asks, never auto-allows). No shell at all:
-/// native read-only children have none either, and reads-vs-writes cannot
-/// be told apart in bash.
 pub fn ccReadOnlyAllow(tool_name: []const u8) bool {
     const read_only = [_][]const u8{
         "Read",     "Glob",      "Grep",      "LS", "NotebookRead",
         "WebFetch", "WebSearch", "TodoWrite",
     };
     for (read_only) |name| if (std.mem.eql(u8, tool_name, name)) return true;
+    return false;
+}
+
+/// Like `ccReadOnlyAllow`, also denying reads/searches into protected roots.
+pub fn ccReadOnlyAllowArgs(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    cwd: []const u8,
+    tool_name: []const u8,
+    input_json: []const u8,
+) bool {
+    if (!ccReadOnlyAllow(tool_name)) return false;
+    return !ccReadTouchesProtected(gpa, io, cwd, input_json);
+}
+
+/// Bridge policy for PLAN MODE guest sessions: read-only tools (blocking
+/// protected paths), ExitPlanMode, ask_user, read-only session inspection,
+/// and read-only research child tasks. Denies edits, Bash, and message_session.
+pub fn ccPlanModeAllow(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    cwd: []const u8,
+    tool_name: []const u8,
+    input_json: []const u8,
+) bool {
+    if (ccReadOnlyAllowArgs(gpa, io, cwd, tool_name, input_json)) return true;
+    const plan_extras = [_][]const u8{
+        "ExitPlanMode",              "Task",
+        "mcp__marlin__ask_user",     "mcp__marlin__sessions",
+        "mcp__marlin__read_session", "mcp__marlin__wait_for_session",
+        "mcp__marlin__task",         "mcp__marlin__task_batch",
+    };
+    for (plan_extras) |name| if (std.mem.eql(u8, tool_name, name)) return true;
+    if (std.mem.eql(u8, tool_name, "mcp__marlin__show_image")) {
+        return !ccReadTouchesProtected(gpa, io, cwd, input_json);
+    }
     return false;
 }
 

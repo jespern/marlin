@@ -364,13 +364,40 @@ fn requestStopRun(conn: *Conn, command: proto.ClientMsg) !void {
     }
 }
 
+/// Read the local daemon's `0600` authentication token from `<daemon.sock>.token`.
+/// Returns null if the file does not exist or cannot be read. Caller frees.
+pub fn readAuthToken(gpa: std.mem.Allocator, io: Io, environ: *const std.process.Environ.Map) ?[]u8 {
+    const path = proto.tokenPath(gpa, environ) catch return null;
+    defer gpa.free(path);
+    const raw = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(256)) catch return null;
+    defer gpa.free(raw);
+    const trimmed = std.mem.trim(u8, raw, " \t\r\n");
+    if (trimmed.len == 0) return null;
+    return gpa.dupe(u8, trimmed) catch null;
+}
+
 pub fn handshake(conn: *Conn, timeout_ms: u32, cancel: ?*const ConnectCancel) !void {
+    return handshakeWithTokens(conn, timeout_ms, cancel, null, null);
+}
+
+pub fn handshakeWithTokens(
+    conn: *Conn,
+    timeout_ms: u32,
+    cancel: ?*const ConnectCancel,
+    auth_token: ?[]const u8,
+    bridge_token: ?[]const u8,
+) !void {
     if (connectCancelled(cancel)) return error.ConnectCanceled;
     var deadline = HandshakeDeadline{ .conn = conn, .timeout_ms = timeout_ms, .cancel = cancel };
     try deadline.start();
     defer deadline.finish();
 
-    try conn.send(.{ .hello = .{ .proto_version = proto.proto_version, .lifecycle_events = true } });
+    try conn.send(.{ .hello = .{
+        .proto_version = proto.proto_version,
+        .lifecycle_events = true,
+        .auth_token = auth_token,
+        .bridge_token = bridge_token,
+    } });
     var arena_state = std.heap.ArenaAllocator.init(conn.gpa);
     defer arena_state.deinit();
     const hello = conn.recvUntil(arena_state.allocator(), .hello_ok) catch |err| {
@@ -466,7 +493,11 @@ fn connectWithMode(
         if (connectCancelled(cancel)) return error.ConnectCanceled;
         const conn = try tryConnect(gpa, io, environ);
         if (conn) |candidate| {
-            handshake(candidate, handshake_timeout_ms, cancel) catch |err| {
+            const env_bridge = environ.get("MARLIN_BRIDGE_TOKEN");
+            const bridge_tok: ?[]const u8 = if (env_bridge) |t| (if (t.len > 0) t else null) else null;
+            const auth_tok: ?[]u8 = if (bridge_tok == null) readAuthToken(gpa, io, environ) else null;
+            defer if (auth_tok) |t| gpa.free(t);
+            handshakeWithTokens(candidate, handshake_timeout_ms, cancel, auth_tok, bridge_tok) catch |err| {
                 candidate.deinit();
                 if (err == error.ConnectCanceled or !isTransientHandshakeError(err)) return err;
                 io.sleep(.fromMilliseconds(50), .awake) catch {};
@@ -598,6 +629,7 @@ fn connectRemote(
     cancel: ?*const ConnectCancel,
     reconnecting: bool,
 ) !*Conn {
+    if (host.len == 0 or host[0] == '-') return error.InvalidRemoteHost;
     // One transient retry, not the local loop's hundred: each attempt pays
     // full ssh session setup, and the case worth absorbing is a remote
     // daemon dying/rebooting mid-hello, not a slow start (the remote _pipe

@@ -48,7 +48,9 @@ pub fn run(
         std.log.err("_pipe: cannot start bridge thread", .{});
         return 1;
     };
-    pump(gpa, &stdin_reader.interface, conn.writer);
+    const auth_token = attach.readAuthToken(gpa, io, environ);
+    defer if (auth_token) |t| gpa.free(t);
+    pumpUpstream(gpa, &stdin_reader.interface, conn.writer, auth_token);
     conn.shutdown();
     thread.join();
     return 0;
@@ -64,6 +66,38 @@ const Downstream = struct {
         std.process.exit(0);
     }
 };
+
+/// Forward client → daemon NDJSON, injecting this host's `0600` daemon auth
+/// token into the remote client's `hello` handshake (SSH already authenticated
+/// the user onto this host).
+fn pumpUpstream(gpa: std.mem.Allocator, from: *std.Io.Reader, to: *std.Io.Writer, auth_token: ?[]const u8) void {
+    var first = true;
+    while (true) {
+        const line = proto.readLineAlloc(gpa, from) catch break;
+        defer gpa.free(line);
+        if (first and auth_token != null) {
+            first = false;
+            var arena_state = std.heap.ArenaAllocator.init(gpa);
+            defer arena_state.deinit();
+            if (proto.decode(proto.ClientMsg, arena_state.allocator(), line)) |decoded| {
+                if (decoded == .hello and decoded.hello.auth_token == null and decoded.hello.bridge_token == null) {
+                    var authed = decoded;
+                    authed.hello.auth_token = auth_token;
+                    if (proto.encode(gpa, authed)) |encoded| {
+                        defer gpa.free(encoded);
+                        to.writeAll(encoded) catch break;
+                        to.flush() catch break;
+                        continue;
+                    } else |_| {}
+                }
+            } else |_| {}
+        }
+        first = false;
+        to.writeAll(line) catch break;
+        to.writeByte('\n') catch break;
+        to.flush() catch break;
+    }
+}
 
 /// Copy NDJSON records until either side fails. readLineAlloc strips the
 /// delimiter, so each record is re-terminated on the way out.

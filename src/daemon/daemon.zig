@@ -355,6 +355,12 @@ pub const OutboundLine = struct {
     seq: u64,
 };
 
+pub const ClientRole = union(enum) {
+    unauthenticated,
+    full,
+    bridge: u64,
+};
+
 pub const Client = struct {
     id: u64,
     stream: Io.net.Stream,
@@ -366,6 +372,11 @@ pub const Client = struct {
     flushed_outbox_seq: std.atomic.Value(u64) = .init(0),
     subs: std.ArrayList(u64) = .empty, // subscribed session ids
     said_hello: bool = false,
+    /// Capability scope established at `hello`. Struct default is `.full` for
+    /// unit tests that bypass `spawnClient`; every live accepted connection
+    /// starts `.unauthenticated` and must present either the daemon token or a
+    /// per-session bridge token.
+    role: ClientRole = .full,
     lifecycle_events: bool = false,
     skill_catalog: bool = false,
     /// Receives refreshed session-list snapshots without subscribing to every
@@ -607,6 +618,13 @@ pub const Session = struct {
     /// Applied on turn_done (success, fail, or interrupt) so the next turn
     /// is guest. Dispatcher-owned.
     pending_guest_model: ?[]u8 = null,
+    /// Outbound agent messages sent in the current turn (bounds single-turn
+    /// ping-pong loops even when `agent_hops == 0`).
+    agent_messages_sent: u8 = 0,
+    /// Per-session bearer token handed to `cc_approve` MCP bridges so they can
+    /// only act on this session's approvals, questions, and agent tools.
+    bridge_token: [64]u8 = @splat(0),
+    has_bridge_token: bool = false,
 
     /// After a model switch a guest's reported window no longer applies; with
     /// none, broadcastMeta shows no guest gauge until the new model reports.
@@ -626,7 +644,18 @@ pub const Session = struct {
     /// senders were owed belonged to the chain before.
     pub fn startAgentChain(self: *Session, hops: u8) void {
         self.agent_hops = hops;
+        self.agent_messages_sent = 0;
         self.agent_hops_from.clearRetainingCapacity();
+    }
+
+    pub fn ensureBridgeToken(self: *Session, io: Io) []const u8 {
+        if (!self.has_bridge_token) {
+            var raw: [32]u8 = undefined;
+            io.random(&raw);
+            self.bridge_token = std.fmt.bytesToHex(raw, .lower);
+            self.has_bridge_token = true;
+        }
+        return &self.bridge_token;
     }
 };
 
@@ -669,6 +698,11 @@ pub const Daemon = struct {
     /// Non-null exactly when sandbox_backend is .seatbelt: the profile's
     /// protected-read denials are parameterized on these roots.
     protected_roots: ?sandbox.ProtectedRoots = null,
+    /// 64-char hex bearer token written to `<daemon.sock>.token` (0600).
+    /// Full-privilege clients present this at `hello`; sandboxed shells and
+    /// guest harnesses cannot read it.
+    daemon_token: [64]u8 = @splat(0),
+    has_daemon_token: bool = false,
     events: queue.Mpsc(Event),
     /// MCP servers whose tools changed, re-listed once no turn runs.
     mcp_stale: std.ArrayList([]u8) = .empty,
@@ -936,6 +970,33 @@ pub const Daemon = struct {
         defer if (self.secrets.len > 0) gpa.free(self.secrets);
         defer self.network.deinit();
 
+        // Prepare the 0600 daemon auth token beside `daemon.sock` before
+        // accepting any connection. A handover successor reuses the existing
+        // token so clients reconnecting mid-handover authenticate seamlessly.
+        if (std.fs.path.dirname(sock_path)) |sock_dir| {
+            posixChmod700(sock_dir);
+        }
+        const token_path = try std.fmt.allocPrint(gpa, "{s}.token", .{sock_path});
+        defer gpa.free(token_path);
+        var loaded_token = false;
+        if (incoming != null) {
+            if (Io.Dir.cwd().readFileAlloc(io, token_path, gpa, .limited(256))) |raw| {
+                defer gpa.free(raw);
+                const trimmed = std.mem.trim(u8, raw, " \t\r\n");
+                if (trimmed.len == 64) {
+                    @memcpy(&self.daemon_token, trimmed);
+                    loaded_token = true;
+                }
+            } else |_| {}
+        }
+        if (!loaded_token) {
+            var raw: [32]u8 = undefined;
+            io.random(&raw);
+            self.daemon_token = std.fmt.bytesToHex(raw, .lower);
+            try writePrivateToken(gpa, io, token_path, &self.daemon_token);
+        }
+        self.has_daemon_token = true;
+
         // A successor accepts on its predecessor's socket: connections never
         // find nobody listening. Otherwise the instance lock makes any socket
         // file provably stale.
@@ -946,7 +1007,7 @@ pub const Daemon = struct {
             Io.Dir.cwd().deleteFile(io, sock_path) catch {};
             const ua = try Io.net.UnixAddress.init(sock_path);
             const listening = try ua.listen(io, .{});
-            // Belt-and-braces: unix sockets are also protected by the parent dir.
+            // Belt-and-braces: unix sockets are also protected by the 0700 parent dir.
             posixChmod600(sock_path);
             break :listen listening;
         };
@@ -1116,6 +1177,11 @@ pub const Daemon = struct {
                 stream.close(io);
                 break;
             }
+            if (!peerMatchesUid(stream.socket.handle)) {
+                std.log.warn("marlind: rejected Unix socket peer with mismatched UID", .{});
+                stream.close(io);
+                continue;
+            }
             self.spawnClient(stream) catch |e| {
                 std.log.warn("client setup failed: {t}", .{e});
                 stream.close(io);
@@ -1132,6 +1198,7 @@ pub const Daemon = struct {
             .id = self.next_client_id,
             .stream = stream,
             .outbox = queue.Mpsc(OutboundLine).init(self.gpa),
+            .role = .unauthenticated,
         };
         self.next_client_id += 1;
         client.writer_thread = std.Thread.spawn(.{}, clientWriter, .{ self, client }) catch |err| {
@@ -1182,7 +1249,9 @@ pub const Daemon = struct {
         // A leading '-' in argv[0] asks for a login shell, as terminals do.
         const argv0 = try std.fmt.allocPrint(self.gpa, "-{s}", .{std.fs.path.basename(path)});
         defer self.gpa.free(argv0);
-        var environ = try self.environ.clone(self.gpa);
+        // Scrub daemon-only credentials (provider keys, OTLP tokens) before
+        // spawning an interactive shell tab; login rc files still load user env.
+        var environ = try permissions.toolEnvironment(self.gpa, self.environ);
         defer environ.deinit();
         try shell_env.prepare(self.gpa, &environ, shell_env.fileExists, @constCast(&self.io));
         const integration = try shell_env.integrate(self.gpa, &environ, path, shell_env.fileExists, @constCast(&self.io));
@@ -3470,6 +3539,7 @@ pub const Daemon = struct {
             .cfg = self.cfg,
             .tool_environ = self.environ,
             .marlin_exe = self.marlin_exe,
+            .bridge_token = job.session.ensureBridgeToken(self.io),
             .secrets = self.secrets,
             .sandbox_options = sandbox_options,
             .network_policy = if (job.network_filtering_enabled) &self.network else null,
@@ -5828,6 +5898,47 @@ fn posixChmod600(path: []const u8) void {
     @memcpy(buf[0..path.len], path);
     buf[path.len] = 0;
     _ = std.c.chmod(buf[0..path.len :0], 0o600);
+}
+
+fn posixChmod700(path: []const u8) void {
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (path.len >= buf.len) return;
+    @memcpy(buf[0..path.len], path);
+    buf[path.len] = 0;
+    _ = std.c.chmod(buf[0..path.len :0], 0o700);
+}
+
+fn writePrivateToken(gpa: std.mem.Allocator, io: Io, path: []const u8, token: []const u8) !void {
+    var nonce: [8]u8 = undefined;
+    io.random(&nonce);
+    const tmp = try std.fmt.allocPrint(gpa, "{s}.{x}.part", .{ path, std.mem.readInt(u64, &nonce, .little) });
+    defer gpa.free(tmp);
+    const file = try Io.Dir.cwd().createFile(io, tmp, .{ .exclusive = true, .permissions = @fromBackingInt(@intCast(0o600)) });
+    defer Io.Dir.cwd().deleteFile(io, tmp) catch {};
+    {
+        errdefer file.close(io);
+        try file.writeStreamingAll(io, token);
+    }
+    file.close(io);
+    try Io.Dir.cwd().rename(tmp, Io.Dir.cwd(), path, io);
+}
+
+extern "c" fn getpeereid(fd: c_int, euid: *std.c.uid_t, egid: *std.c.gid_t) c_int;
+
+fn peerMatchesUid(fd: std.posix.fd_t) bool {
+    if (builtin.os.tag == .macos or builtin.os.tag == .freebsd or builtin.os.tag == .openbsd or builtin.os.tag == .netbsd) {
+        var euid: std.c.uid_t = 0;
+        var egid: std.c.gid_t = 0;
+        if (getpeereid(fd, &euid, &egid) != 0) return false;
+        return euid == std.c.getuid();
+    } else if (builtin.os.tag == .linux) {
+        const Ucred = extern struct { pid: std.c.pid_t, uid: std.c.uid_t, gid: std.c.gid_t };
+        var cred: Ucred = .{ .pid = 0, .uid = 0, .gid = 0 };
+        var len: std.posix.socklen_t = @sizeOf(Ucred);
+        if (std.c.getsockopt(fd, std.posix.SOL.SOCKET, std.posix.SO.PEERCRED, &cred, &len) != 0) return false;
+        return cred.uid == std.c.getuid();
+    }
+    return true;
 }
 
 /// `<dir of the store>/g`: kept guest turns' journals (guest/keeper.zig).

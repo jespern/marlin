@@ -693,6 +693,9 @@ pub fn runCodexTurn(
     else
         null;
     defer if (guest_environ) |*map| map.deinit();
+    if (opts.bridge_token) |tok| {
+        if (guest_environ) |*map| try map.put("MARLIN_BRIDGE_TOKEN", tok);
+    }
     // The app-server nests its own spans under the W3C context on each
     // request (`codex.Trace`); the environment variable alone only reaches
     // subprocesses it spawns.

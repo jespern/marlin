@@ -272,7 +272,13 @@ pub const ClientMsg = union(enum) {
     /// Terminal leases belong to this connection. Phone leases use a per-page id
     /// because HTTP requests use fresh daemon connections. No transcript data.
     presence: struct { kind: enum { terminal, phone }, active: bool, sid: u64 = 0, page_id: u64 = 0 },
-    hello: struct { proto_version: u32, client_kind: []const u8 = "generic", lifecycle_events: bool = false },
+    hello: struct {
+        proto_version: u32,
+        client_kind: []const u8 = "generic",
+        lifecycle_events: bool = false,
+        auth_token: ?[]const u8 = null,
+        bridge_token: ?[]const u8 = null,
+    },
     session_create: struct {
         cwd: []const u8,
         model: []const u8,
@@ -1030,6 +1036,15 @@ pub fn socketPath(gpa: std.mem.Allocator, environ: *const std.process.Environ.Ma
     }
     const home = environ.get("HOME") orelse return error.NoHome;
     return std.fs.path.join(gpa, &.{ home, ".local", "state", "marlin", "daemon.sock" });
+}
+
+/// Companion `0600` authentication token file beside `daemon.sock`.
+/// Sandboxed shells and guest harnesses are denied read access to this file
+/// so connecting to `daemon.sock` cannot escape the sandbox.
+pub fn tokenPath(gpa: std.mem.Allocator, environ: *const std.process.Environ.Map) ![]u8 {
+    const sock = try socketPath(gpa, environ);
+    defer gpa.free(sock);
+    return std.fmt.allocPrint(gpa, "{s}.token", .{sock});
 }
 
 // ---------------------------------------------------------------- tests --

@@ -39,7 +39,12 @@ pub const stringify = codex.stringify;
 /// Marlin's own tools (ask_user, show_image, the session tools, task/task_batch)
 /// through `marlin cc_approve`, as an ACP stdio MCP server. agy asks for
 /// permission over ACP, so the bridge leaves out Claude Code's `approve`.
-pub const Bridge = struct { marlin_exe: []const u8, sid: u64, allow_tasks: bool = true };
+pub const Bridge = struct {
+    marlin_exe: []const u8,
+    sid: u64,
+    allow_tasks: bool = true,
+    token: ?[]const u8 = null,
+};
 
 pub const EnvVar = struct { name: []const u8, value: []const u8 };
 pub const McpServer = struct {
@@ -59,6 +64,7 @@ pub fn mcpServers(arena: std.mem.Allocator, bridge: ?Bridge, environ: ?*const st
     if (environ) |map| for (bridge_env) |name| {
         if (map.get(name)) |value| try env.append(arena, .{ .name = name, .value = value });
     };
+    if (target.token) |tok| try env.append(arena, .{ .name = "MARLIN_BRIDGE_TOKEN", .value = tok });
     const sid_arg = try std.fmt.allocPrint(arena, "{d}", .{target.sid});
     const args: []const []const u8 = if (target.allow_tasks)
         try arena.dupe([]const u8, &.{ "cc_approve", "--sid", sid_arg, "--no-approve" })

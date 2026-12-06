@@ -44,7 +44,12 @@ pub const Permissions = enum { accept_edits, bypass, plan };
 /// Wiring for the marlin permission bridge: instead of headless auto-deny,
 /// Claude Code's permission prompts route over MCP to
 /// `<marlin_exe> cc_approve --sid <sid>`, which asks the daemon.
-pub const Bridge = struct { marlin_exe: []const u8, sid: u64, allow_tasks: bool = true };
+pub const Bridge = struct {
+    marlin_exe: []const u8,
+    sid: u64,
+    allow_tasks: bool = true,
+    token: ?[]const u8 = null,
+};
 
 pub const ArgvOpts = struct {
     binary: []const u8,
@@ -110,6 +115,8 @@ pub fn buildArgv(arena: std.mem.Allocator, opts: ArgvOpts) ![]const []const u8 {
         "--forward-subagent-text",
     });
     if (!std.mem.eql(u8, opts.model, "default")) {
+        if (opts.model.len == 0 or opts.model[0] == '-') return error.InvalidModel;
+        for (opts.model) |c| if (std.ascii.isWhitespace(c) or std.ascii.isControl(c)) return error.InvalidModel;
         try argv.appendSlice(arena, &.{ "--model", opts.model });
     }
     if (opts.fresh) {
@@ -127,14 +134,25 @@ pub fn buildArgv(arena: std.mem.Allocator, opts: ArgvOpts) ![]const []const u8 {
             &.{ "cc_approve", "--sid", sid_arg }
         else
             &.{ "cc_approve", "--sid", sid_arg, "--no-tasks" };
-        const mcp_config = try std.json.Stringify.valueAlloc(arena, .{
-            .mcpServers = .{ .marlin = .{
-                .type = "stdio",
-                .command = bridge.marlin_exe,
-                .args = bridge_args,
-                .timeout = bridge_tool_timeout_ms,
-            } },
-        }, .{});
+        const mcp_config = if (bridge.token) |tok|
+            try std.json.Stringify.valueAlloc(arena, .{
+                .mcpServers = .{ .marlin = .{
+                    .type = "stdio",
+                    .command = bridge.marlin_exe,
+                    .args = bridge_args,
+                    .timeout = bridge_tool_timeout_ms,
+                    .env = .{ .MARLIN_BRIDGE_TOKEN = tok },
+                } },
+            }, .{})
+        else
+            try std.json.Stringify.valueAlloc(arena, .{
+                .mcpServers = .{ .marlin = .{
+                    .type = "stdio",
+                    .command = bridge.marlin_exe,
+                    .args = bridge_args,
+                    .timeout = bridge_tool_timeout_ms,
+                } },
+            }, .{});
         try argv.appendSlice(arena, &.{
             "--mcp-config",           mcp_config,
             "--append-system-prompt", try systemPromptAppend(arena, @import("../../core/guest.zig").interactive_instructions, opts.profile),

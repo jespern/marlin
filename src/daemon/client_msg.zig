@@ -57,6 +57,25 @@ pub fn handle(self: *Daemon, client: *Client, msg: proto.ClientMsg) !void {
         self.sendTo(client, .{ .err = .{ .code = "no_hello", .msg = "hello required first" } });
         return;
     }
+    if (msg != .hello) switch (client.role) {
+        .unauthenticated => {
+            self.sendTo(client, .{ .err = .{ .code = "unauthorized", .msg = "daemon authentication required" } });
+            return;
+        },
+        .bridge => |bound_sid| {
+            const allowed = switch (msg) {
+                .cc_approval => |ca| ca.sid == bound_sid,
+                .cc_question => |cq| cq.sid == bound_sid,
+                .agent_tool => |at| at.sid == bound_sid and bound_sid != 0,
+                else => false,
+            };
+            if (!allowed) {
+                self.sendTo(client, .{ .err = .{ .code = "forbidden", .msg = "bridge client is restricted to its own session" } });
+                return;
+            }
+        },
+        .full => {},
+    };
     // Mid-handover the successor owns the store: nothing here may change.
     if (self.outgoing) |out| if (out.frozen() and msg != .hello and msg != .handover_watch) {
         self.sendTo(client, .{ .err = .{ .code = "restarting", .msg = "Marlin is restarting; try again in a moment" } });
@@ -1368,11 +1387,23 @@ fn handleInputAndApprovals(self: *Daemon, client: *Client, msg: proto.ClientMsg)
             // are denied outright, never parked: a background child must
             // not raise surprise prompts mid-council.
             if (session.kind != .root) {
-                const allowed = permissions.ccReadOnlyAllow(ca.tool);
+                const allowed = permissions.ccReadOnlyAllowArgs(self.gpa, self.io, session.cwd, ca.tool, ca.args_json);
                 self.sendTo(client, .{ .cc_approval_result = .{
                     .sid = ca.sid,
                     .decision = if (allowed) .granted else .denied,
-                    .message = if (allowed) null else "read-only reviewer: this child session may read and search, never edit or run commands — answer from what you can read",
+                    .message = if (allowed) null else "read-only reviewer: this child session may read and search non-protected files, never edit or run commands — answer from what you can read",
+                } });
+                return;
+            }
+            // Plan mode denies edits, shell commands, and inter-session writes;
+            // allows non-protected reads/searches, ExitPlanMode, ask_user, and
+            // read-only child research tasks.
+            if (session.plan_mode) {
+                const allowed = permissions.ccPlanModeAllow(self.gpa, self.io, session.cwd, ca.tool, ca.args_json);
+                self.sendTo(client, .{ .cc_approval_result = .{
+                    .sid = ca.sid,
+                    .decision = if (allowed) .granted else .denied,
+                    .message = if (allowed) null else "plan mode: read-only until the user approves the plan",
                 } });
                 return;
             }
@@ -1389,15 +1420,12 @@ fn handleInputAndApprovals(self: *Daemon, client: *Client, msg: proto.ClientMsg)
                 var memory = std.heap.ArenaAllocator.init(self.gpa);
                 defer memory.deinit();
                 const arena = memory.allocator();
-                const args = std.json.parseFromSliceLeaky(struct {
-                    file_path: ?[]const u8 = null,
-                    notebook_path: ?[]const u8 = null,
-                    path: ?[]const u8 = null,
-                }, arena, ca.args_json, .{ .ignore_unknown_fields = true }) catch null;
                 const saved = project_permissions.load(arena, self.io, &self.store, session.cwd) catch null;
-                if (args != null and saved != null) {
-                    if (args.?.file_path orelse args.?.notebook_path orelse args.?.path) |path| {
-                        if (!permissions.isProtectedPath(path) and project_permissions.allowsPath(arena, self.io, saved.?.write_roots, session.cwd, path)) {
+                if (saved != null) {
+                    if (permissions.ccEditTargetPath(arena, ca.tool, ca.args_json)) |path| {
+                        if (!permissions.isProtectedRealPath(arena, self.io, session.cwd, path) and
+                            project_permissions.allowsPath(arena, self.io, saved.?.write_roots, session.cwd, path))
+                        {
                             self.sendTo(client, .{ .cc_approval_result = .{ .sid = ca.sid, .decision = .granted } });
                             return;
                         }
@@ -2023,6 +2051,38 @@ fn handleLifecycle(self: *Daemon, client: *Client, msg: proto.ClientMsg) !void {
             if (h.proto_version != proto.proto_version) {
                 self.sendTo(client, .{ .err = .{ .code = "version", .msg = "protocol version mismatch" } });
                 return;
+            }
+            if (self.has_daemon_token and client.role == .unauthenticated) {
+                var authed = false;
+                if (h.auth_token) |tok| {
+                    if (tok.len == self.daemon_token.len and
+                        std.crypto.timing_safe.eql([64]u8, self.daemon_token, tok[0..64].*))
+                    {
+                        client.role = .full;
+                        authed = true;
+                    }
+                }
+                if (!authed) if (h.bridge_token) |btok| {
+                    if (btok.len == 64) {
+                        var matched_sid: ?u64 = null;
+                        var it = self.sessions.iterator();
+                        while (it.next()) |entry| {
+                            const s = entry.value_ptr.*;
+                            if (!s.has_bridge_token) continue;
+                            if (std.crypto.timing_safe.eql([64]u8, s.bridge_token, btok[0..64].*)) {
+                                matched_sid = entry.key_ptr.*;
+                            }
+                        }
+                        if (matched_sid) |sid| {
+                            client.role = .{ .bridge = sid };
+                            authed = true;
+                        }
+                    }
+                };
+                if (!authed) {
+                    self.sendTo(client, .{ .err = .{ .code = "unauthorized", .msg = "daemon authentication required" } });
+                    return;
+                }
             }
             client.said_hello = true;
             client.lifecycle_events = h.lifecycle_events;

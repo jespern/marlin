@@ -153,6 +153,16 @@ fn runAgentTool(self: *Daemon, arena: std.mem.Allocator, caller_sid: u64, outsid
         // An outside caller has no turn to count against and starts a
         // chain rather than continuing one.
         const caller: ?*Session = if (from_outside) null else (try self.getOrLoadSession(caller_sid)) orelse return error.NoSession;
+        // Enforce read-only / plan-mode isolation server-side so guest bridges
+        // cannot bypass it by steering a writable root session.
+        if (caller) |c| {
+            if (c.kind != .root or c.plan_mode) {
+                return .{ .text = "not sent: read-only and plan-mode sessions may inspect other sessions, not message them", .status = .denied };
+            }
+            if (c.agent_messages_sent >= sessions_tool.max_hops) {
+                return .{ .text = try std.fmt.allocPrint(arena, "not sent: this turn has reached its limit of {d} inter-session messages. Tell the user what you need instead.", .{sessions_tool.max_hops}), .status = .denied };
+            }
+        }
         const hops: u8 = if (caller) |c| @max(c.agent_hops, c.agent_hops_from.get(target_sid) orelse 0) +| 1 else 1;
         if (hops > sessions_tool.max_hops) return .{ .text = try std.fmt.allocPrint(arena, "not sent: this would be hop {d} of a chain of agent messages, past the limit of {d}. Tell the user what you need instead.", .{ hops, sessions_tool.max_hops }), .status = .denied };
         const session = (try self.getOrLoadSession(target_sid)) orelse return error.NoSession;
@@ -188,7 +198,8 @@ fn runAgentTool(self: *Daemon, arena: std.mem.Allocator, caller_sid: u64, outsid
             session.steer_mutex.unlock(self.io);
             // It lands in a turn that has its own chain: only a message
             // back to this sender continues this one.
-            if (caller != null) {
+            if (caller) |c| {
+                c.agent_messages_sent +|= 1;
                 const got = try session.agent_hops_from.getOrPut(self.gpa, caller_sid);
                 got.value_ptr.* = if (got.found_existing) @max(got.value_ptr.*, hops) else hops;
             }
@@ -196,6 +207,7 @@ fn runAgentTool(self: *Daemon, arena: std.mem.Allocator, caller_sid: u64, outsid
             releaseWaitsForInput(self, target_sid, sender);
             return .{ .text = try std.fmt.allocPrint(arena, "Delivered to {s} \"{s}\". It is busy and reads it between its steps. Call wait_for_session to get its answer.", .{ target.handle, target.title }) };
         }
+        if (caller) |c| c.agent_messages_sent +|= 1;
         session.startAgentChain(hops);
         self.startTurnJob(session, message, &.{}, false, text, false, sender) catch |err| {
             if (err == error.SessionBusy) return .{ .text = "not sent: that session just started a turn; try again", .status = .err };
@@ -206,8 +218,8 @@ fn runAgentTool(self: *Daemon, arena: std.mem.Allocator, caller_sid: u64, outsid
 
     if (std.mem.eql(u8, name, sessions_tool.wait_name)) {
         if (target.state == .running or target.state == .awaiting_approval) {
-            for (self.agent_waits.items) |w| if (w.caller == target_sid and w.target == caller_sid)
-                return .{ .text = try std.fmt.allocPrint(arena, "not waiting: {s} is waiting for you, so neither would ever finish. Answer it with message_session instead.", .{target.handle}), .status = .err };
+            if (caller_sid != 0 and waitCreatesCycle(self, caller_sid, target_sid))
+                return .{ .text = try std.fmt.allocPrint(arena, "not waiting: {s} is waiting for you (directly or via another session), so neither would ever finish. Answer it with message_session instead.", .{target.handle}), .status = .err };
             try self.agent_waits.append(self.gpa, .{ .caller = caller_sid, .target = target_sid, .reply = reply });
             return .{ .text = "", .parked = true };
         }
@@ -615,4 +627,37 @@ fn agentStateLabel(state: proto.SessionState) []const u8 {
         .awaiting_approval => "waiting on the user",
         .err => "stopped with an error",
     };
+}
+
+/// True when adding edge `caller -> target` would close a cycle in
+/// `self.agent_waits` (catching both 2-node and 3+ node deadlocks).
+fn waitCreatesCycle(self: *Daemon, caller: u64, target: u64) bool {
+    var stack_buf: [64]u64 = undefined;
+    var visited_buf: [64]u64 = undefined;
+    var stack_len: usize = 0;
+    var visited_len: usize = 0;
+    stack_buf[0] = target;
+    stack_len = 1;
+    while (stack_len > 0) {
+        stack_len -= 1;
+        const cur = stack_buf[stack_len];
+        if (cur == caller) return true;
+        var seen = false;
+        for (visited_buf[0..visited_len]) |v| if (v == cur) {
+            seen = true;
+            break;
+        };
+        if (seen) continue;
+        if (visited_len < visited_buf.len) {
+            visited_buf[visited_len] = cur;
+            visited_len += 1;
+        }
+        for (self.agent_waits.items) |w| {
+            if (w.caller == cur and stack_len < stack_buf.len) {
+                stack_buf[stack_len] = w.target;
+                stack_len += 1;
+            }
+        }
+    }
+    return false;
 }

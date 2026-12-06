@@ -872,7 +872,9 @@ fn connectProtocol(
 ) !*ProtocolConn {
     const conn = try ProtocolConn.connect(gpa, io, env);
     errdefer conn.deinit();
-    try conn.send(.{ .hello = .{ .proto_version = proto.proto_version, .client_kind = "e2e-protocol" } });
+    const auth = @import("../client/attach.zig").readAuthToken(gpa, io, env);
+    defer if (auth) |t| gpa.free(t);
+    try conn.send(.{ .hello = .{ .proto_version = proto.proto_version, .client_kind = "e2e-protocol", .auth_token = auth } });
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     _ = try recvTagBounded(conn, arena_state.allocator(), "hello_ok");
@@ -1375,7 +1377,9 @@ fn checkRemoteRebootFlow(gpa: std.mem.Allocator, io: Io, env: *const std.process
     const arena = arena_state.allocator();
 
     var conn = try ProtocolConn.connect(gpa, io, env);
-    try conn.send(.{ .hello = .{ .proto_version = proto.proto_version, .client_kind = "e2e-protocol" } });
+    const auth = @import("../client/attach.zig").readAuthToken(gpa, io, env);
+    defer if (auth) |t| gpa.free(t);
+    try conn.send(.{ .hello = .{ .proto_version = proto.proto_version, .client_kind = "e2e-protocol", .auth_token = auth } });
     const hello = try recvTagBounded(conn, arena, "hello_ok");
     const old_pid = uintField(hello, "daemon_pid") orelse 0;
     _ = try pauseCreate(conn, arena, cwd, "default");
@@ -1512,7 +1516,9 @@ fn checkHandoverFlow(gpa: std.mem.Allocator, io: Io, env: *const std.process.Env
     var watcher = try ProtocolConn.connect(gpa, io, env);
     var watcher_open = true;
     defer if (watcher_open) watcher.deinit();
-    try watcher.send(.{ .hello = .{ .proto_version = proto.proto_version, .client_kind = "e2e-protocol" } });
+    const auth = @import("../client/attach.zig").readAuthToken(gpa, io, env);
+    defer if (auth) |t| gpa.free(t);
+    try watcher.send(.{ .hello = .{ .proto_version = proto.proto_version, .client_kind = "e2e-protocol", .auth_token = auth } });
     const hello = try recvTagBounded(watcher, arena, "hello_ok");
     if (hello.get("handover") == null) return error.HandoverNotAdvertised;
     const old_pid: std.posix.pid_t = @intCast(uintField(hello, "daemon_pid") orelse return error.DaemonPidMissing);
@@ -1647,7 +1653,9 @@ fn checkGuestHandover(gpa: std.mem.Allocator, io: Io, env: *const std.process.En
     var watcher = try ProtocolConn.connect(gpa, io, env);
     var watcher_open = true;
     defer if (watcher_open) watcher.deinit();
-    try watcher.send(.{ .hello = .{ .proto_version = proto.proto_version, .client_kind = "e2e-protocol" } });
+    const auth = @import("../client/attach.zig").readAuthToken(gpa, io, env);
+    defer if (auth) |t| gpa.free(t);
+    try watcher.send(.{ .hello = .{ .proto_version = proto.proto_version, .client_kind = "e2e-protocol", .auth_token = auth } });
     const hello = try recvTagBounded(watcher, arena, "hello_ok");
     const old_pid: std.posix.pid_t = @intCast(uintField(hello, "daemon_pid") orelse return error.DaemonPidMissing);
     try watcher.send(.{ .handover_watch = struct {}{} });

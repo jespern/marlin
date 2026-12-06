@@ -280,3 +280,24 @@ test "guest child bridge policy: reads and searches only, nothing else" {
     };
     for (denied) |tool| try std.testing.expect(!ccReadOnlyAllow(tool));
 }
+
+test "ccAutoAllow blocks NotebookEdit field-precedence spoofing and protected Read targets" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var temp = try @import("../testing/temp_dir.zig").Dir.initFromProcess(gpa, io, "marlin-cc-perms");
+    defer temp.deinit();
+
+    // NotebookEdit must check notebook_path, NOT a decoy safe file_path.
+    const spoofed = try std.fmt.allocPrint(gpa, "{{\"file_path\":\"{s}/safe.ipynb\",\"notebook_path\":\"/etc/victim.ipynb\"}}", .{temp.path});
+    defer gpa.free(spoofed);
+    try std.testing.expect(!permissions.ccAutoAllow(gpa, io, temp.path, "NotebookEdit", spoofed));
+
+    // Read into protected paths must NOT be auto-allowed in any mode.
+    try std.testing.expect(!permissions.ccAutoAllow(gpa, io, temp.path, "Read", "{\"file_path\":\"/home/u/.ssh/id_rsa\"}"));
+    try std.testing.expect(!permissions.ccReadOnlyAllowArgs(gpa, io, temp.path, "Read", "{\"file_path\":\"/home/u/.ssh/id_rsa\"}"));
+    try std.testing.expect(!permissions.ccPlanModeAllow(gpa, io, temp.path, "Read", "{\"file_path\":\"/home/u/.aws/credentials\"}"));
+    try std.testing.expect(!permissions.ccPlanModeAllow(gpa, io, temp.path, "mcp__marlin__message_session", "{}"));
+    try std.testing.expect(permissions.ccPlanModeAllow(gpa, io, temp.path, "ExitPlanMode", "{}"));
+}

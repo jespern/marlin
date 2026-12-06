@@ -438,7 +438,7 @@ fn ccInvoke(
     // ask_user picker tool. Permission ROUTING stays mode-dependent in
     // buildArgv.
     const bridge: ?claude_code.Bridge = if (opts.marlin_exe != null)
-        .{ .marlin_exe = opts.marlin_exe.?, .sid = opts.session_id, .allow_tasks = !read_only_child }
+        .{ .marlin_exe = opts.marlin_exe.?, .sid = opts.session_id, .allow_tasks = !read_only_child, .token = opts.bridge_token }
     else
         null;
     const argv = try claude_code.buildArgv(arena, .{
@@ -460,79 +460,64 @@ fn ccInvoke(
         .max_turns = if (opts.auto_continue_round_budget) null else opts.max_rounds,
         .effort = opts.effort,
         .profile = profile.load(arena, io, opts.tool_environ, opts.cwd) orelse "",
-        .project_settings = if (opts.tool_profile == .full and effectiveApprovalMode(opts) == .default)
-            try project_permissions.claudeSettings(arena, opts.project_permissions, opts.sandbox_options.protected)
+        // Keep protected-root Read/Write denies active in .read_only and .plan
+        // sessions too, not only .full.
+        .project_settings = if (effectiveApprovalMode(opts) == .default or read_only_child or opts.tool_profile == .plan)
+            try project_permissions.claudeSettings(arena, if (opts.tool_profile == .full) opts.project_permissions else null, opts.sandbox_options.protected)
         else
             null,
     });
 
-    // A bridged permission prompt can park on a human for a long time;
-    // stretch Claude Code's MCP tool timeout so the call survives the wait
-    // instead of decaying into a deny. When Marlin exports OTLP, the same
-    // copy also switches on Claude Code's telemetry against the same
-    // collector, with TRACEPARENT nesting its spans under Marlin's turn.
-    // Existing values always win in both cases.
+    // Build a scrubbed child environment (stripping daemon secrets such as
+    // OPENROUTER_API_KEY / ANTHROPIC_API_KEY / AWS_* / OTEL headers), matching
+    // codex_turn / agy_turn / muse_turn. Fail closed on OOM rather than ever
+    // falling back to unscrubbed `opts.tool_environ`.
     var traceparent_buf: [64]u8 = undefined;
     var child_environ: ?std.process.Environ.Map = null;
     defer if (child_environ) |*map| map.deinit();
-    {
-        if (opts.tool_environ) |source| {
-            var map = std.process.Environ.Map.init(gpa);
-            var ok = true;
-            var it = source.iterator();
-            while (it.next()) |entry| {
-                map.put(entry.key_ptr.*, entry.value_ptr.*) catch {
-                    ok = false;
-                    break;
-                };
-            }
-            ok = ok and putGuestCacheEnv(&map, guestAutocompactTokens(opts));
-            if (bridge != null) {
-                if (ok and map.get("MCP_TOOL_TIMEOUT") == null)
-                    map.put("MCP_TOOL_TIMEOUT", "86400000") catch {
-                        ok = false;
-                    };
-                if (ok and map.get("MCP_TIMEOUT") == null)
-                    map.put("MCP_TIMEOUT", "30000") catch {
-                        ok = false;
-                    };
-            }
-            if (opts.otel_guest) |guest| {
-                const trace_id = telemetry_ids.traceId(opts.session_id, ap.turn_id);
-                const root_span = telemetry_ids.spanId(ap.turn_id);
-                const traceparent = std.fmt.bufPrint(
-                    &traceparent_buf,
-                    "00-{s}-{s}-01",
-                    .{ trace_id[0..], root_span[0..] },
-                ) catch unreachable;
-                ok = ok and putEnvDefault(&map, "TRACEPARENT", traceparent);
-                ok = ok and putEnvDefault(&map, "CLAUDE_CODE_ENABLE_TELEMETRY", "1");
-                ok = ok and putEnvDefault(&map, "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA", "1");
-                ok = ok and putEnvDefault(&map, "OTEL_TRACES_EXPORTER", "otlp");
-                ok = ok and putEnvDefault(&map, "OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf");
-                if (guest.base_endpoint.len > 0) {
-                    ok = ok and putEnvDefault(&map, "OTEL_EXPORTER_OTLP_ENDPOINT", guest.base_endpoint);
-                    ok = ok and putEnvDefault(&map, "OTEL_METRICS_EXPORTER", "otlp");
-                    ok = ok and putEnvDefault(&map, "OTEL_LOGS_EXPORTER", "otlp");
-                } else if (guest.traces_endpoint.len > 0) {
-                    ok = ok and putEnvDefault(&map, "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", guest.traces_endpoint);
-                }
-                if (guest.headers.len > 0)
-                    ok = ok and putEnvDefault(&map, "OTEL_EXPORTER_OTLP_HEADERS", guest.headers);
-                if (guest.capture_content) {
-                    ok = ok and putEnvDefault(&map, "OTEL_LOG_USER_PROMPTS", "1");
-                    ok = ok and putEnvDefault(&map, "OTEL_LOG_ASSISTANT_RESPONSES", "1");
-                    ok = ok and putEnvDefault(&map, "OTEL_LOG_TOOL_DETAILS", "1");
-                    ok = ok and putEnvDefault(&map, "OTEL_LOG_TOOL_CONTENT", "1");
-                }
-            }
-            if (ok) child_environ = map else map.deinit();
+    if (opts.tool_environ) |source| {
+        var map = try permissions.toolEnvironment(gpa, source);
+        errdefer map.deinit();
+        if (!putGuestCacheEnv(&map, guestAutocompactTokens(opts))) return error.OutOfMemory;
+        if (bridge != null) {
+            if (map.get("MCP_TOOL_TIMEOUT") == null) try map.put("MCP_TOOL_TIMEOUT", "86400000");
+            if (map.get("MCP_TIMEOUT") == null) try map.put("MCP_TIMEOUT", "30000");
         }
+        if (opts.otel_guest) |guest| {
+            const trace_id = telemetry_ids.traceId(opts.session_id, ap.turn_id);
+            const root_span = telemetry_ids.spanId(ap.turn_id);
+            const traceparent = std.fmt.bufPrint(
+                &traceparent_buf,
+                "00-{s}-{s}-01",
+                .{ trace_id[0..], root_span[0..] },
+            ) catch unreachable;
+            if (!putEnvDefault(&map, "TRACEPARENT", traceparent)) return error.OutOfMemory;
+            if (!putEnvDefault(&map, "CLAUDE_CODE_ENABLE_TELEMETRY", "1")) return error.OutOfMemory;
+            if (!putEnvDefault(&map, "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA", "1")) return error.OutOfMemory;
+            if (!putEnvDefault(&map, "OTEL_TRACES_EXPORTER", "otlp")) return error.OutOfMemory;
+            if (!putEnvDefault(&map, "OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf")) return error.OutOfMemory;
+            if (guest.base_endpoint.len > 0) {
+                if (!putEnvDefault(&map, "OTEL_EXPORTER_OTLP_ENDPOINT", guest.base_endpoint)) return error.OutOfMemory;
+                if (!putEnvDefault(&map, "OTEL_METRICS_EXPORTER", "otlp")) return error.OutOfMemory;
+                if (!putEnvDefault(&map, "OTEL_LOGS_EXPORTER", "otlp")) return error.OutOfMemory;
+            } else if (guest.traces_endpoint.len > 0) {
+                if (!putEnvDefault(&map, "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", guest.traces_endpoint)) return error.OutOfMemory;
+            }
+            if (guest.headers.len > 0)
+                if (!putEnvDefault(&map, "OTEL_EXPORTER_OTLP_HEADERS", guest.headers)) return error.OutOfMemory;
+            if (guest.capture_content) {
+                if (!putEnvDefault(&map, "OTEL_LOG_USER_PROMPTS", "1")) return error.OutOfMemory;
+                if (!putEnvDefault(&map, "OTEL_LOG_ASSISTANT_RESPONSES", "1")) return error.OutOfMemory;
+                if (!putEnvDefault(&map, "OTEL_LOG_TOOL_DETAILS", "1")) return error.OutOfMemory;
+                if (!putEnvDefault(&map, "OTEL_LOG_TOOL_CONTENT", "1")) return error.OutOfMemory;
+            }
+        }
+        child_environ = map;
     }
 
     // A kept guest (keeper.zig) runs on through a daemon restart; without a
     // keeper it is this daemon's child, as before.
-    const guest_environ = if (child_environ) |*map| map else opts.tool_environ;
+    const guest_environ = if (child_environ) |*map| map else null;
     const kept: ?*Kept = resume_kept orelse shared.spawnKept(gpa, io, opts, argv, guest_environ, round, ap.turn_id, "claude_code");
     // False once the kept guest is handed over (detached) or finished.
     var kept_owned = kept != null;

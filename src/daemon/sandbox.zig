@@ -169,6 +169,8 @@ pub fn seatbeltArgv(
     }
     if (paths.protected.marlin_socket != null) {
         try profile.appendSlice(arena, "\n(deny network-outbound (remote unix-socket (literal (param \"PROTECTED_MARLIN_SOCKET\"))))");
+        try profile.appendSlice(arena, "\n(deny file-read* (literal (param \"PROTECTED_MARLIN_TOKEN\")))");
+        try profile.appendSlice(arena, "\n(deny file-write* (literal (param \"PROTECTED_MARLIN_TOKEN\")))");
     }
     try argv.appendSlice(arena, &.{ "/usr/bin/sandbox-exec", "-p", profile.items });
     for (defs) |def| {
@@ -186,6 +188,7 @@ pub fn seatbeltArgv(
     }
     if (paths.protected.marlin_socket) |p| {
         try argv.appendSlice(arena, &.{ "-D", try std.fmt.allocPrint(arena, "PROTECTED_MARLIN_SOCKET={s}", .{p}) });
+        try argv.appendSlice(arena, &.{ "-D", try std.fmt.allocPrint(arena, "PROTECTED_MARLIN_TOKEN={s}.token", .{p}) });
     }
     try argv.appendSlice(arena, &.{ "/bin/bash", "-c", shell_command, "--" });
     try argv.appendSlice(arena, extra_args);
@@ -220,6 +223,9 @@ pub fn landlockArgv(
     }
     if (paths.protected.marlin_config) |p| try argv.appendSlice(arena, &.{ "--protect", p });
     if (paths.protected.marlin_state) |p| try argv.appendSlice(arena, &.{ "--protect", p });
+    if (paths.protected.marlin_socket) |p| {
+        try argv.appendSlice(arena, &.{ "--protect", try std.fmt.allocPrint(arena, "{s}.token", .{p}) });
+    }
     for (paths.write_roots) |path| try argv.appendSlice(arena, &.{ "--write", path });
     try argv.appendSlice(arena, &.{ "--", "/bin/bash", "-c", shell_command, "--" });
     try argv.appendSlice(arena, extra_args);

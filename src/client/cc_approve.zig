@@ -309,9 +309,12 @@ pub fn handleLine(gpa: std.mem.Allocator, line: []const u8, decider: Decider) ?[
             const v = params.object.get("protocolVersion") orelse break :blk default_protocol_version;
             break :blk if (v == .string) v.string else default_protocol_version;
         };
-        const result = std.fmt.allocPrint(gpa,
-            \\{{"protocolVersion":"{s}","capabilities":{{"tools":{{}}}},"serverInfo":{{"name":"marlin-approval-bridge","version":"{s}"}}}}
-        , .{ requested, build_options.version }) catch return null;
+        const EmptyObj = struct {};
+        const result = std.json.Stringify.valueAlloc(gpa, .{
+            .protocolVersion = requested,
+            .capabilities = .{ .tools = EmptyObj{} },
+            .serverInfo = .{ .name = "marlin-approval-bridge", .version = build_options.version },
+        }, .{}) catch return null;
         defer gpa.free(result);
         return rpcResult(gpa, id, result);
     }
@@ -341,7 +344,12 @@ fn handleToolCall(gpa: std.mem.Allocator, id: std.json.Value, params: ?std.json.
         return handleAskUser(gpa, id, p, decider);
     if (std.mem.eql(u8, name.string, show_image.spec_name))
         return handleShowImage(gpa, id, p, decider);
-    if (sessions_tool.isTool(name.string) or (decider.tasks and task_tool.isTool(name.string)))
+    if (sessions_tool.isTool(name.string)) {
+        if (!decider.tasks and std.mem.eql(u8, name.string, sessions_tool.message_name))
+            return rpcError(gpa, id, -32602, "unknown tool");
+        return handleAgentTool(gpa, id, name.string, p, decider);
+    }
+    if (decider.tasks and task_tool.isTool(name.string))
         return handleAgentTool(gpa, id, name.string, p, decider);
     if (!std.mem.eql(u8, name.string, "approve") or !decider.approve)
         return rpcError(gpa, id, -32602, "unknown tool");
@@ -441,11 +449,14 @@ fn toolsWithSessions(gpa: std.mem.Allocator, id: std.json.Value, approve: bool, 
         if (!approve and std.mem.eql(u8, tool.name, "approve")) continue;
         tools.append(arena, tool) catch return null;
     }
-    for (sessions_tool.specs) |spec| tools.append(arena, .{
-        .name = spec.name,
-        .description = spec.description,
-        .inputSchema = std.json.parseFromSliceLeaky(std.json.Value, arena, spec.schema, .{}) catch return null,
-    }) catch return null;
+    for (sessions_tool.specs) |spec| {
+        if (!include_tasks and std.mem.eql(u8, spec.name, sessions_tool.message_name)) continue;
+        tools.append(arena, .{
+            .name = spec.name,
+            .description = spec.description,
+            .inputSchema = std.json.parseFromSliceLeaky(std.json.Value, arena, spec.schema, .{}) catch return null,
+        }) catch return null;
+    }
     if (include_tasks) {
         for (task_tool.specs) |spec| tools.append(arena, .{
             .name = spec.name,
