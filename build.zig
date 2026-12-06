@@ -392,6 +392,35 @@ pub fn build(b: *std.Build) void {
     const e2e_step = b.step("e2e", "Run end-to-end scenarios (real binary, fake provider)");
     e2e_step.dependOn(&e2e_cmd.step);
 
+    // ---- real-TTY end-to-end tests (real binary inside real POSIX PTY + libghostty-vt) ----
+    const shell_pty_module = b.createModule(.{
+        .root_source_file = b.path("src/daemon/shell_pty.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    const tty_runner = b.addExecutable(.{
+        .name = "tty-runner",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/testing/tty_runner.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{
+                .{ .name = "ghostty-vt", .module = ghostty.module("ghostty-vt") },
+                .{ .name = "shell_pty", .module = shell_pty_module },
+                .{ .name = "process_io", .module = process_io_module },
+            },
+        }),
+    });
+    const tty_cmd = b.addRunArtifact(tty_runner);
+    tty_cmd.addArtifactArg(exe);
+    tty_cmd.addArtifactArg(fakeprov);
+    tty_cmd.addPassthruArgs();
+    tty_cmd.has_side_effects = true;
+    const tty_step = b.step("tty-test", "Run real-TTY TUI end-to-end scenarios (POSIX PTY + libghostty-vt)");
+    tty_step.dependOn(&tty_cmd.step);
+
     // ---- reboot convergence (reboot vs kill-9 must restore identical state) ----
     const conv_cmd = b.addSystemCommand(&.{"src/testing/reboot_convergence.sh"});
     conv_cmd.addArtifactArg(exe);

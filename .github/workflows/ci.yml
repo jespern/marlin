@@ -51,6 +51,9 @@ jobs:
       - name: End-to-end scenarios
         run: zig build e2e
 
+      - name: Real-TTY end-to-end scenarios
+        run: zig build tty-test
+
       # Reboot vs kill-9 must restore identical durable state — the
       # load-bearing recovery test (docs/TESTING.md). Linux leg only: it
       # needs lsof/pgrep/sqlite3 and isolated HOME/TMPDIR roots.

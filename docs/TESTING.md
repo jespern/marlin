@@ -20,6 +20,7 @@ CI. Use `zig build fmt` during implementation to format all Zig source and
 | 1b. Web UI | `zig build web-test` | modular web UI protocol, markdown/XSS, shell formatting, SGR, storage, and DOM integration (`src/client/webui/test/*.test.js` via `node --test`, zero npm deps) | none | web UI changes / pre-release |
 | 2. Fixture | `zig build test` (same step) | real recorded provider streams still parse | none | every save |
 | 3. e2e | `zig build e2e` | the REAL binary against a scripted fake provider | localhost only | every commit |
+| 3b. Real-TTY | `zig build tty-test` | the REAL interactive TUI inside a real POSIX PTY rendered via `libghostty-vt` against `marlin-fakeprov` (supports `-- --filter <name>`) | localhost only | every commit |
 | 4. Smoke | `zig build smoke` | live provider behavior hasn't drifted | real OpenRouter (~1¢) | nightly / manual |
 
 **No mocks inside marlin — ever.** The binary under e2e test is the same one
