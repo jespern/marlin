@@ -4494,6 +4494,109 @@ test "empty session draws the welcome card; content reclaims it" {
     try std.testing.expect(!found);
 }
 
+test "in-session bootstrap auto-picks a detected guest and lists guests on the welcome card" {
+    const gpa = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    // Auto-selection prefers guests over unconfigured default OpenRouter.
+    const with_guests = tui.SetupReadiness{
+        .claude_code_available = true,
+        .codex_available = true,
+        .agy_available = true,
+    };
+    const picked = with_guests.resolveInitialModel("openrouter/anthropic/claude-sonnet-4.5");
+    try std.testing.expectEqualStrings("claudecode/default", picked.model);
+    try std.testing.expect(picked.auto_selected);
+    try std.testing.expect(picked.ready);
+    try std.testing.expectEqualStrings("Claude Code · Codex · Antigravity", try with_guests.detectedGuestsLine(arena));
+
+    // Falls through Claude -> Codex -> Muse -> Antigravity -> API key -> unready.
+    const muse_only = tui.SetupReadiness{ .muse_available = true };
+    try std.testing.expectEqualStrings("muse/default", muse_only.resolveInitialModel("openrouter/x").model);
+    try std.testing.expect(muse_only.modelReady("muse/default"));
+
+    const agy_only = tui.SetupReadiness{ .agy_available = true };
+    try std.testing.expectEqualStrings("agy/default", agy_only.resolveInitialModel("openrouter/x").model);
+
+    const api_only = tui.SetupReadiness{ .anthropic_ready = true };
+    const picked_api = api_only.resolveInitialModel("openrouter/x");
+    try std.testing.expectEqualStrings("anthropic/claude-sonnet-4-5", picked_api.model);
+    try std.testing.expect(picked_api.auto_selected);
+    try std.testing.expect(picked_api.ready);
+
+    const blank = tui.SetupReadiness{};
+    const unresolved = blank.resolveInitialModel("openrouter/x");
+    try std.testing.expectEqualStrings("openrouter/x", unresolved.model);
+    try std.testing.expect(!unresolved.auto_selected);
+    try std.testing.expect(!unresolved.ready);
+    try std.testing.expectEqualStrings("", try blank.detectedGuestsLine(arena));
+
+    // Explicit /setup completion always wins over auto-selection.
+    const completed = tui.SetupReadiness{ .completed = true, .claude_code_available = true };
+    const kept = completed.resolveInitialModel("openrouter/custom");
+    try std.testing.expectEqualStrings("openrouter/custom", kept.model);
+    try std.testing.expect(!kept.auto_selected);
+    try std.testing.expect(kept.ready);
+
+    // Draw the welcome card with detected guests + auto-selected model.
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var environ = std.process.Environ.Map.init(gpa);
+    defer environ.deinit();
+    var output: std.Io.Writer.Allocating = .init(gpa);
+    defer output.deinit();
+    var vx = try vaxis.init(threaded.io(), gpa, &environ, .{});
+    defer vx.deinit(gpa, &output.writer);
+    try vx.resize(gpa, &output.writer, .{ .rows = 24, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+
+    var conn: attach.Conn = undefined;
+    conn.sandbox_available = false;
+    conn.network_filtering = false;
+    conn.network_configured = false;
+    var app = App{ .gpa = gpa, .io = threaded.io(), .conn = &conn, .view = .{ .sid = 1, .editor = Editor.init(gpa) } };
+    defer app.deinit();
+    app.setModelStr("claudecode/default");
+    app.setup.readiness = with_guests;
+    app.setup.readiness_known = true;
+    app.setup.auto_selected = true;
+
+    try draw(&app, &vx, arena);
+    var screen: std.ArrayList(u8) = .empty;
+    defer screen.deinit(gpa);
+    var row: u16 = 0;
+    while (row < 24) : (row += 1) {
+        var col: u16 = 0;
+        while (col < 80) : (col += 1) {
+            const cell = vx.window().readCell(col, row) orelse continue;
+            try screen.appendSlice(gpa, cell.char.grapheme);
+        }
+        try screen.append(gpa, '\n');
+    }
+    try std.testing.expect(std.mem.indexOf(u8, screen.items, "claudecode/default · auto-selected (/model to switch)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, screen.items, "Claude Code · Codex · Antigravity") != null);
+    try std.testing.expect(std.mem.indexOf(u8, screen.items, "live shell in this tab") != null);
+
+    // Blank box shows setup needed + none detected without trapping in a modal.
+    app.setModelStr("openrouter/x");
+    app.setup.readiness = blank;
+    app.setup.auto_selected = false;
+    try draw(&app, &vx, arena);
+    screen.clearRetainingCapacity();
+    row = 0;
+    while (row < 24) : (row += 1) {
+        var col: u16 = 0;
+        while (col < 80) : (col += 1) {
+            const cell = vx.window().readCell(col, row) orelse continue;
+            try screen.appendSlice(gpa, cell.char.grapheme);
+        }
+        try screen.append(gpa, '\n');
+    }
+    try std.testing.expect(std.mem.indexOf(u8, screen.items, "openrouter/x · setup needed (/setup)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, screen.items, "none detected · /setup for an API key") != null);
+}
+
 test "tool results retain full blob refs and inline !co stages clipboard text" {
     const gpa = std.testing.allocator;
     var threaded: std.Io.Threaded = .init(gpa, .{});

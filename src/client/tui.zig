@@ -227,7 +227,7 @@ pub const SetupPrompt = setup_mod.SetupPrompt;
 
 pub const setup_provider_items = setup_mod.setup_provider_items;
 
-const SetupReadiness = setup_mod.SetupReadiness;
+pub const SetupReadiness = setup_mod.SetupReadiness;
 
 const OtelCommand = commands.OtelCommand;
 
@@ -522,6 +522,8 @@ pub const VimState = struct {
 /// immediately after setup_apply is encoded. One value per App.
 pub const SetupState = struct {
     readiness: SetupReadiness = .{},
+    readiness_known: bool = false,
+    auto_selected: bool = false,
     provider: ?SetupProvider = null,
     prompt: SetupPrompt = .none,
     required: bool = false,
@@ -3681,6 +3683,7 @@ pub const App = struct {
         // native model write the briefing first), both hand over.
         const starts_handover = requested_guest != null and (current_guest == null or current_guest.? != requested_guest.?);
         self.conn.send(.{ .session_set_model = .{ .sid = self.view.sid, .model = m } }) catch return;
+        self.setup.auto_selected = false;
         self.setModelStr(m);
         if (starts_handover) {
             const guest_name = if (std.mem.startsWith(u8, m, "claudecode/")) m["claudecode/".len..] else m;
@@ -5434,7 +5437,7 @@ pub fn run(
     var cwd_buf: [4096]u8 = undefined;
     var initial_known_ids: std.ArrayList(u64) = .empty;
     var setup_at_start: ?SetupReadiness = null;
-    var start_setup = false;
+    var auto_selected_at_start = false;
     var initial_ids_transferred = false;
     defer if (!initial_ids_transferred) initial_known_ids.deinit(gpa);
 
@@ -5497,13 +5500,13 @@ pub fn run(
             try conn.send(.{ .setup_status = .{ .probe_guests = false } });
             const setup = try conn.recvUntil(arena, .setup_status_result);
             setup_at_start = .fromWire(setup);
-            // First run opens setup only when the default model has no
-            // working backend; otherwise the user gets a session at once.
-            start_setup = !setup.completed and list.sessions.len == 0 and
-                !setup_at_start.?.modelReady(setup.default_model);
+            // In-session bootstrap: pick a ready detected guest or API key
+            // automatically instead of blocking first run with a setup modal.
+            const resolved = setup_at_start.?.resolveInitialModel(setup.default_model);
+            auto_selected_at_start = resolved.auto_selected;
             effort_at_start = setup.default_effort;
-            const configured_model_len = @min(setup.default_model.len, model_buf.len);
-            @memcpy(model_buf[0..configured_model_len], setup.default_model[0..configured_model_len]);
+            const configured_model_len = @min(resolved.model.len, model_buf.len);
+            @memcpy(model_buf[0..configured_model_len], resolved.model[0..configured_model_len]);
             model_at_start = model_buf[0..configured_model_len];
             const cwd_len = try std.process.currentPath(io, &cwd_buf);
             cwd_at_start = cwd_buf[0..cwd_len];
@@ -5559,7 +5562,11 @@ pub fn run(
         try app.terminal_restore_cwd.appendSlice(gpa, terminal_restore_buf[0..len]);
     } else |_| {}
     app.setModelStr(model_at_start);
-    if (setup_at_start) |readiness| app.setup.readiness = readiness;
+    if (setup_at_start) |readiness| {
+        app.setup.readiness = readiness;
+        app.setup.readiness_known = true;
+        app.setup.auto_selected = auto_selected_at_start;
+    }
     app.show_tab_bar = cfg.ui_tab_bar;
     app.bell_enabled = cfg.ui_bell;
     app.stream_pacing = cfg.ui_stream_pacing;
@@ -5586,7 +5593,6 @@ pub fn run(
     // single notice slot.
     app.cacheWelcomeFacts();
     app.checkDaemonBuild(if (conn.transport == .socket) selfExeMtimeMs(gpa, io) else null);
-    if (start_setup) app.requestSetup(true);
 
     var daemon_disconnect_reason: ?[]const u8 = null;
     {

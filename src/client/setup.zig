@@ -32,12 +32,20 @@ pub const SetupReadiness = struct {
     codex_authenticated: bool = false,
     claude_code_available: bool = false,
     claude_code_authenticated: bool = false,
+    muse_available: bool = false,
+    muse_authenticated: bool = false,
     agy_available: bool = false,
     openrouter_ready: bool = false,
     vercel_ready: bool = false,
     anthropic_ready: bool = false,
     litellm_ready: bool = false,
     local_ready: bool = false,
+
+    pub const ResolvedModel = struct {
+        model: []const u8,
+        auto_selected: bool = false,
+        ready: bool = true,
+    };
 
     pub fn fromWire(status: proto.SetupStatus) SetupReadiness {
         return .{
@@ -46,6 +54,8 @@ pub const SetupReadiness = struct {
             .codex_authenticated = status.codex_authenticated,
             .claude_code_available = status.claude_code_available,
             .claude_code_authenticated = status.claude_code_authenticated,
+            .muse_available = status.muse_available,
+            .muse_authenticated = status.muse_authenticated,
             .agy_available = status.agy_available,
             .openrouter_ready = status.openrouter_ready,
             .vercel_ready = status.vercel_ready,
@@ -58,7 +68,7 @@ pub const SetupReadiness = struct {
     /// Whether the backend behind `model` can run a turn. Prefixes Marlin
     /// does not know are trusted; the daemon reports their failures.
     pub fn modelReady(self: SetupReadiness, model: []const u8) bool {
-        const Backend = enum { openrouter, vercel, anthropic, litellm, local, codex, claudecode, agy };
+        const Backend = enum { openrouter, vercel, anthropic, litellm, local, codex, claudecode, muse, agy };
         const prefix = model[0 .. std.mem.indexOfScalar(u8, model, '/') orelse model.len];
         return switch (std.meta.stringToEnum(Backend, prefix) orelse return true) {
             .openrouter => self.openrouter_ready,
@@ -68,8 +78,65 @@ pub const SetupReadiness = struct {
             .local => self.local_ready,
             .codex => self.codex_available,
             .claudecode => self.claude_code_available,
+            .muse => self.muse_available,
             .agy => self.agy_available,
         };
+    }
+
+    /// Pick a ready backend automatically on a fresh install: prefer guests
+    /// (signed-in first when probed, then installed) before native API keys.
+    pub fn pickDefaultModel(self: SetupReadiness) ?[]const u8 {
+        if (self.claude_code_authenticated) return "claudecode/default";
+        if (self.codex_authenticated) return "codex/default";
+        if (self.muse_authenticated) return "muse/default";
+        if (self.claude_code_available) return "claudecode/default";
+        if (self.codex_available) return "codex/default";
+        if (self.muse_available) return "muse/default";
+        if (self.agy_available) return "agy/default";
+        if (self.openrouter_ready) return "openrouter/anthropic/claude-sonnet-4.5";
+        if (self.anthropic_ready) return "anthropic/claude-sonnet-4-5";
+        if (self.vercel_ready) return "vercel/anthropic/claude-sonnet-4.5";
+        if (self.litellm_ready) return "litellm/default";
+        if (self.local_ready) return "local/default";
+        return null;
+    }
+
+    /// Resolve the starting model for a new session on the daemon host.
+    /// Explicit `/setup` completion or an already-ready configured default
+    /// always wins; otherwise auto-pick the best detected guest or key so the
+    /// user can start working from step 1 without a setup modal.
+    pub fn resolveInitialModel(self: SetupReadiness, default_model: []const u8) ResolvedModel {
+        if (self.completed or self.modelReady(default_model)) {
+            return .{ .model = default_model, .auto_selected = false, .ready = true };
+        }
+        if (self.pickDefaultModel()) |picked| {
+            return .{ .model = picked, .auto_selected = true, .ready = true };
+        }
+        return .{ .model = default_model, .auto_selected = false, .ready = false };
+    }
+
+    /// Format the detected guest agents for the in-session bootstrap card.
+    pub fn detectedGuestsLine(self: SetupReadiness, arena: std.mem.Allocator) ![]const u8 {
+        var names: [4][]const u8 = undefined;
+        var n: usize = 0;
+        if (self.claude_code_available) {
+            names[n] = "Claude Code";
+            n += 1;
+        }
+        if (self.codex_available) {
+            names[n] = "Codex";
+            n += 1;
+        }
+        if (self.muse_available) {
+            names[n] = "Muse Code";
+            n += 1;
+        }
+        if (self.agy_available) {
+            names[n] = "Antigravity";
+            n += 1;
+        }
+        if (n == 0) return "";
+        return std.mem.join(arena, " · ", names[0..n]);
     }
 };
 
@@ -121,6 +188,7 @@ pub fn beginSetup(self: *App, required: bool) void {
 
 pub fn applySetupStatus(self: *App, status: proto.SetupStatus) void {
     self.setup.readiness = .fromWire(status);
+    self.setup.readiness_known = true;
     if (!self.setup.status_pending) return;
     self.setup.status_pending = false;
     self.beginSetup(self.setup.required);
@@ -375,6 +443,8 @@ pub fn finishSetup(self: *App, model: []const u8) void {
 pub fn applySetupResult(self: *App, result: @FieldType(proto.DaemonMsg, "setup_result")) void {
     self.setup.apply_pending = false;
     self.setup.readiness.completed = true;
+    self.setup.readiness_known = true;
+    self.setup.auto_selected = false;
     self.setup.required = false;
     self.setup.replace_empty_session = false;
     if (result.session_updated) {

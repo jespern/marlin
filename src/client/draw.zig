@@ -443,11 +443,34 @@ fn drawWelcome(app: *const App, win: vaxis.Window, top_rows: usize, view_h: usiz
         try rows.append(arena, .{ .key = "/quit", .text = "leave without configuring" });
         return drawWelcomeRows(win, top_rows, view_h, arena, rows.items);
     }
-    try rows.append(arena, .{ .key = "model", .text = app.view.model.items });
+    const model_text = app.view.model.items;
+    if (app.setup.auto_selected) {
+        try rows.append(arena, .{
+            .key = "model",
+            .text = try std.fmt.allocPrint(arena, "{s} · auto-selected (/model to switch)", .{model_text}),
+        });
+    } else if (app.setup.readiness_known and !app.setup.readiness.modelReady(model_text)) {
+        try rows.append(arena, .{
+            .key = "model",
+            .text = try std.fmt.allocPrint(arena, "{s} · setup needed (/setup)", .{model_text}),
+            .style = Palette.welcome_warn,
+        });
+    } else {
+        try rows.append(arena, .{ .key = "model", .text = model_text });
+    }
+    if (app.setup.readiness_known) {
+        const guests = try app.setup.readiness.detectedGuestsLine(arena);
+        if (guests.len > 0) {
+            try rows.append(arena, .{ .key = "guests", .text = guests });
+        } else {
+            try rows.append(arena, .{ .key = "guests", .text = "none detected · /setup for an API key" });
+        }
+    }
     try rows.append(arena, .{ .text = "" });
-    try rows.append(arena, .{ .key = "Enter", .text = "send a prompt" });
-    try rows.append(arena, .{ .key = "/", .text = "slash commands · /model switches model" });
-    try rows.append(arena, .{ .key = "Ctrl+N", .text = "new session · ⌥1–⌥9 to switch" });
+    try rows.append(arena, .{ .key = "Enter", .text = "send a prompt · sessions outlive this terminal" });
+    try rows.append(arena, .{ .key = "!!", .text = "live shell in this tab · Ctrl+D returns" });
+    try rows.append(arena, .{ .key = "/", .text = "commands · /model, /setup, /review, /search" });
+    try rows.append(arena, .{ .key = "Ctrl+S", .text = "sessions & live work · Ctrl+N new · ⌥1–⌥9 switch" });
     try rows.append(arena, .{ .key = "Esc ?", .text = "all keyboard shortcuts" });
 
     return drawWelcomeRows(win, top_rows, view_h, arena, rows.items);

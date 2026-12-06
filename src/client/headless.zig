@@ -607,11 +607,12 @@ pub fn run(
     if (!flags.continue_last) {
         try conn.send(.{ .setup_status = .{ .probe_guests = false } });
         const setup = try conn.recvUntil(arena, .setup_status_result);
-        if (flags.model == null and !setup.completed) {
-            try eprint(io, "marlin run: provider setup is incomplete; start Marlin interactively and choose /setup, or pass --model with credentials configured on the daemon host\n", .{});
+        const resolved = @import("setup.zig").SetupReadiness.fromWire(setup).resolveInitialModel(setup.default_model);
+        if (flags.model == null and !resolved.ready) {
+            try eprint(io, "marlin run: no guest agent or API key is configured; install a guest CLI, run /setup in Marlin, or pass --model\n", .{});
             return 2;
         }
-        if (flags.model == null) model_str = setup.default_model;
+        if (flags.model == null) model_str = resolved.model;
         effort = setup.default_effort;
     }
 

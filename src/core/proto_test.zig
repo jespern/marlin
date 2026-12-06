@@ -541,11 +541,15 @@ test "provider setup keeps credentials client to daemon and never echoes them" {
         .default_model = "openrouter/example/model",
         .codex_available = true,
         .codex_authenticated = false,
+        .muse_available = true,
+        .muse_authenticated = true,
     } });
     defer gpa.free(status_line);
     const status = try decode(DaemonMsg, arena_state.allocator(), status_line);
     try std.testing.expect(status.setup_status_result.codex_available);
     try std.testing.expect(!status.setup_status_result.codex_authenticated);
+    try std.testing.expect(status.setup_status_result.muse_available);
+    try std.testing.expect(status.setup_status_result.muse_authenticated);
     try std.testing.expectEqualStrings("openrouter/example/model", status.setup_status_result.default_model);
 
     const result_line = try encode(gpa, DaemonMsg{ .setup_result = .{
