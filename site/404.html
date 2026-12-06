@@ -36,23 +36,27 @@
     -webkit-font-smoothing:antialiased;
     display:grid; place-items:start center; min-height:100svh;
   }
-  .street{
-    position:fixed; inset:0; z-index:-2;
-    background:
-      radial-gradient(ellipse 70% 18% at 50% 74%, rgba(232,165,75,.45), transparent 70%),
-      linear-gradient(to bottom, #0b0612 0%, #2a1838 30%, #5a3048 52%, #a45a42 68%, #c98a5c 74%, #1a1016 80%, #050304 100%);
-  }
-  .street img{ width:100%; height:100%; object-fit:cover; object-position:center 70%; display:block; }
+  /* The street at night over the cutaway beneath it, one 2752x2848
+     picture. It covers the window: tall screens see sky to underground
+     with the sides cropped; wide screens see the full width, placed so
+     the road and the hole under it stay in view. */
+  .street{ position:fixed; inset:0; z-index:-2; background:#07060a; }
+  .street img{ width:100%; height:100%; object-fit:cover; object-position:center 45%; display:block; }
   .screen{
     position:fixed; inset:0; z-index:-1; pointer-events:none;
     background:
       radial-gradient(ellipse at 50% 40%, transparent 45%, rgba(0,0,0,.6) 100%),
       repeating-linear-gradient(to bottom, rgba(0,0,0,.28) 0 1px, transparent 1px 3px);
   }
-  main{ margin-top:22svh; width:min(46rem, 100% - 2rem); text-align:center; }
+  main{ margin-top:12svh; width:min(46rem, 100% - 2rem); text-align:center; position:relative; }
+  /* a pool of shadow behind the message, so the wires and houses don't fight the type */
+  main::before{
+    content:""; position:absolute; z-index:-1; pointer-events:none; inset:-4rem -10vw;
+    background:radial-gradient(ellipse closest-side, rgba(4,3,6,.78), rgba(4,3,6,.5) 55%, transparent);
+  }
   main p{ max-width:60ch; margin-inline:auto; }
   main *{ text-shadow:0 1px 2px #000, 0 0 14px rgba(0,0,0,.9), 0 0 28px rgba(0,0,0,.7); }
-  .code{ color:var(--dim); letter-spacing:.3em; font-size:.8rem; margin:0 auto 1rem; }
+  .code{ color:#b8b2a6; letter-spacing:.3em; font-size:.8rem; margin:0 auto 1rem; }
   .code .live{ color:var(--blood); animation:pulse 1.2s steps(1) infinite; }
   @keyframes pulse{ 50%{ opacity:0; } }
   h1{
@@ -68,7 +72,7 @@
 </style>
 </head>
 <body>
-<div class="street" aria-hidden="true"></div>
+<div class="street" aria-hidden="true"><img src="/assets/street-1376.webp" srcset="/assets/street-1376.webp 1376w, /assets/street-2752.webp 2752w" sizes="max(100vw, 97vh)" width="2752" height="2848" alt="" fetchpriority="high"></div>
 <div class="screen" aria-hidden="true"></div>
 <main>
   <p class="code"><span class="live">●</span> 404 &nbsp;/&nbsp; line dead</p>
