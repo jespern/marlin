@@ -29,6 +29,13 @@ make install
 marlin reboot       # activate it in an already-running daemon
 ```
 
+For a daily driver, prefer `make dev`: the same release flags, but with debug
+info kept (`-Dstrip=false`), so a hung daemon can be sampled (`sample <pid>`)
+and its stacks read. Stripped stacks show only `main + offset`, and a rebuild
+with symbols has a different code layout, so it cannot be symbolicated after the
+fact. The choice is sticky: `!rb` and `marlin reboot --build` rebuild an
+unstripped binary unstripped.
+
 The install is sanity-checked and atomically replaces the resolved executable.
 That means an install.sh binary in `~/.local/bin` is replaced directly; a
 Homebrew entry keeps its public symlink and replaces the currently linked keg

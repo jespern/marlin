@@ -1,4 +1,4 @@
-.PHONY: build install test test-install trim-cache
+.PHONY: build install dev test test-install trim-cache
 
 ZIG ?= zig
 MARLIN_INSTALL_TARGET ?=
@@ -8,6 +8,13 @@ build: trim-cache
 	$(ZIG) build -Doptimize=safe -Dembedded-sqlite=true
 
 install: build
+	MARLIN_INSTALL_TARGET="$(MARLIN_INSTALL_TARGET)" scripts/install-dev.sh zig-out/bin/marlin
+
+# Release flags, but keeps debug info so a wedged daemon can be sampled and
+# symbolicated. Sticky: `!rb` and `marlin reboot --build` rebuild an unstripped
+# binary unstripped (src/client/self_build.zig).
+dev: trim-cache
+	$(ZIG) build -Doptimize=safe -Dembedded-sqlite=true -Dstrip=false
 	MARLIN_INSTALL_TARGET="$(MARLIN_INSTALL_TARGET)" scripts/install-dev.sh zig-out/bin/marlin
 
 test: trim-cache

@@ -3,9 +3,20 @@
 //! to guess how their package manager should update them.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Io = std.Io;
 
 const binary_suffix = "/zig-out/bin/marlin";
+
+/// The rebuild keeps the running binary's debug info: a `make dev` build
+/// (unstripped, so a wedged daemon can be symbolicated) must not turn
+/// stripped on the next `!rb` or `/reboot --build`.
+pub fn buildArgv(stripped: bool) []const []const u8 {
+    return if (stripped)
+        &.{ "zig", "build", "-Doptimize=safe", "-Dembedded-sqlite=true" }
+    else
+        &.{ "zig", "build", "-Doptimize=safe", "-Dembedded-sqlite=true", "-Dstrip=false" };
+}
 
 /// Build and sanity-check the checkout that owns the running executable.
 /// Caller owns the returned candidate path.
@@ -18,7 +29,7 @@ pub fn build(gpa: std.mem.Allocator, io: Io, label: []const u8) ![]u8 {
 
     try eprint(io, "marlin: building {s} in {s}...\n", .{ label, root });
     var child = try std.process.spawn(io, .{
-        .argv = &.{ "zig", "build", "-Doptimize=safe", "-Dembedded-sqlite=true" },
+        .argv = buildArgv(builtin.strip_debug_info),
         .cwd = .{ .path = root },
     });
     const term = try child.wait(io);

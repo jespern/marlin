@@ -12,6 +12,14 @@ test {
     std.testing.refAllDecls(self_build);
 }
 
+test "rebuild keeps the running binary's strip setting" {
+    const stripped = self_build.buildArgv(true);
+    const unstripped = self_build.buildArgv(false);
+    for (stripped) |arg| try std.testing.expect(!std.mem.startsWith(u8, arg, "-Dstrip"));
+    try std.testing.expectEqualStrings("-Dstrip=false", unstripped[unstripped.len - 1]);
+    try std.testing.expectEqualSlices(u8, "-Doptimize=safe", unstripped[2]);
+}
+
 test "source root requires the active zig-out binary" {
     try std.testing.expectEqualStrings(
         "/work/marlin",
