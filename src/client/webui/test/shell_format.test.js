@@ -95,6 +95,14 @@ test('tool display helpers shorten paths and format arguments across tool dialec
     value: 'zig build test',
     isPath: false,
   });
+  assert.deepEqual(
+    toolDisplayArg(
+      'mcp_marlin_task',
+      '{"title":"Run mcp_marlin_task","input":{"prompt":"Inspect the test failure"}}',
+      '/repo',
+    ),
+    { value: 'Inspect the test failure', isPath: false },
+  );
   assert.equal(toolDisplayArg('Bash', '{bad json', '/repo'), null);
 });
 
@@ -119,10 +127,24 @@ test('marlinToolLine resolves shortest unique handle prefix and nested Codex MCP
   assert.equal(line.note, 'first line');
   assert.equal(line.text, 'first line\nsecond line');
 
+  const agyRead = marlinToolLine(
+    'mcp_marlin_read_session',
+    JSON.stringify({ title: 'Run mcp_marlin_read_session', input: { handle: 'abcdef129', last: 8 } }),
+    true,
+    sessions,
+  );
+  assert.equal(agyRead.verb, 'Read session');
+  assert.equal(agyRead.target, 'beta · abcdef129');
+
   const img = marlinToolLine('mcp__marlin__show_image', '{"path":"/tmp/plot.png"}', true, sessions);
   assert.equal(img.verb, 'Showed');
   assert.equal(img.target, 'plot.png');
-  const agyImg = marlinToolLine('mcp_marlin_show_image', '{"path":"/tmp/plot.png"}', true, sessions);
+  const agyImg = marlinToolLine(
+    'mcp_marlin_show_image',
+    '{"title":"Run mcp_marlin_show_image","input":{"path":"/tmp/plot.png"}}',
+    true,
+    sessions,
+  );
   assert.equal(agyImg.verb, 'Showed');
   assert.equal(agyImg.target, 'plot.png');
 });
@@ -135,6 +157,10 @@ test('question and note helpers parse Codex MCP wrappers and rehydration headers
   assert.deepEqual(
     questionArgs('{"arguments":{"question":"Which?","options":["A","B",42]}}'),
     { question: 'Which?', options: ['A', 'B'] },
+  );
+  assert.deepEqual(
+    questionArgs('{"title":"Run mcp_marlin_ask_user","input":{"question":"Which one?","options":["A","B"]}}'),
+    { question: 'Which one?', options: ['A', 'B'] },
   );
   assert.equal(questionAnswerText('{"content":[{"text":"Option A"}]}'), 'Option A');
   assert.equal(questionAnswerText('null'), '');

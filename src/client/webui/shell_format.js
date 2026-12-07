@@ -537,13 +537,7 @@ export function toolDisplayName(name) {
   return name;
 }
 
-export function toolDisplayArg(name, argsJson, cwd) {
-  let a;
-  try {
-    a = JSON.parse(argsJson || '{}');
-  } catch {
-    return null;
-  }
+function extractDisplayArg(name, a, cwd) {
   if (!a || typeof a !== 'object') return null;
   const str = v => (typeof v === 'string' ? v : null);
   const path = v => (v === null ? null : { value: v.startsWith('/') ? shortenDisplayPath(v, cwd) : v, isPath: true });
@@ -574,6 +568,19 @@ export function toolDisplayArg(name, argsJson, cwd) {
   return null;
 }
 
+export function toolDisplayArg(name, argsJson, cwd) {
+  let a;
+  try {
+    a = JSON.parse(argsJson || '{}');
+  } catch {
+    return null;
+  }
+  const direct = extractDisplayArg(name, a, cwd);
+  if (direct !== null) return direct;
+  if (a && a.input && typeof a.input === 'object') return extractDisplayArg(name, a.input, cwd);
+  return null;
+}
+
 export function marlinTool(name) {
   const bare = (name || '').replace(/^mcp__marlin__|^mcp_marlin_|^MCP marlin\//, '');
   return (
@@ -597,18 +604,22 @@ export function marlinToolLine(name, argsJson, done, sessionsCache = []) {
     wait: done ? 'Waited on' : 'Waiting on',
     show_image: done ? 'Showed' : 'Showing',
   }[tool];
-  let a = {};
+  let root = {};
   try {
-    a = JSON.parse(argsJson || '{}') || {};
+    root = JSON.parse(argsJson || '{}') || {};
   } catch {}
-  if (a.arguments && typeof a.arguments === 'object') a = a.arguments;
-  else if (typeof a.arguments === 'string') {
+  let a = root;
+  if (root.arguments && typeof root.arguments === 'object') a = root.arguments;
+  else if (typeof root.arguments === 'string') {
     try {
-      a = JSON.parse(a.arguments) || {};
+      a = JSON.parse(root.arguments) || {};
     } catch {}
+  } else if (root.input && typeof root.input === 'object') {
+    a = root.input;
   }
   if (tool === 'show_image') {
-    return { tool, verb, target: typeof a.path === 'string' ? a.path.split('/').pop() : '', note: '', text: '' };
+    const p = typeof a.path === 'string' ? a.path : typeof root.path === 'string' ? root.path : '';
+    return { tool, verb, target: p ? p.split('/').pop() : '', note: '', text: '' };
   }
   const query = tool !== 'list' && typeof a.handle === 'string' ? a.handle : '';
   const text = typeof a.text === 'string' ? a.text : '';
@@ -643,7 +654,10 @@ export function questionArgs(argsJson) {
   } catch {
     return { question: '', options: [] };
   }
-  if (a && typeof a.arguments === 'object' && a.arguments) a = a.arguments;
+  if (a && typeof a.question !== 'string') {
+    if (a.arguments && typeof a.arguments === 'object') a = a.arguments;
+    else if (a.input && typeof a.input === 'object') a = a.input;
+  }
   return {
     question: typeof a.question === 'string' ? a.question : '',
     options: Array.isArray(a.options) ? a.options.filter(o => typeof o === 'string') : [],

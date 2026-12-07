@@ -2527,3 +2527,73 @@ test "layoutView warm frame allocates zero bytes for cached transcript" {
     try std.testing.expectEqualStrings(first.at(0).text, second.at(0).text);
     try std.testing.expectEqualStrings(first.at(first.len() - 1).text, second.at(second.len() - 1).text);
 }
+
+test "Antigravity input-wrapped MCP tool calls render question, options, session targets, and task prompts" {
+    const gpa = std.testing.allocator;
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    // 1. ask_user wrapped in {"title":"Run mcp_marlin_ask_user","input":{...}}.
+    const ask_args =
+        \\{"title":"Run mcp_marlin_ask_user","input":{"question":"How should we prune the worktrees?","options":["Delete A + remove B worktree dirs (Recommended)","Keep everything"],"toolSummary":"Ask pruning choice"}}
+    ;
+    const parsed_q = layout.questionArgs(arena, ask_args);
+    try std.testing.expectEqualStrings("How should we prune the worktrees?", parsed_q.question);
+    try std.testing.expectEqual(@as(usize, 2), parsed_q.options.len);
+    try std.testing.expectEqualStrings("Delete A + remove B worktree dirs (Recommended)", parsed_q.options[0]);
+
+    var q_lines: std.ArrayList(Line) = .empty;
+    try layout.appendQuestionRecord(
+        arena,
+        &q_lines,
+        .{ .kind = .tool_call, .turn_id = 1, .text = @constCast(ask_args), .label = @constCast("mcp_marlin_ask_user") },
+        .{ .kind = .tool_result, .turn_id = 1, .status = .ok, .text = @constCast("Delete A + remove B worktree dirs (Recommended)"), .label = @constCast("") },
+        100,
+    );
+    var rendered: std.ArrayList(u8) = .empty;
+    for (q_lines.items) |line| try rendered.print(arena, "{s}\n", .{try lineText(arena, line)});
+    try std.testing.expect(std.mem.indexOf(u8, rendered.items, "? How should we prune the worktrees?") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rendered.items, "✓ 1. Delete A + remove B worktree dirs (Recommended)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rendered.items, "  2. Keep everything") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rendered.items, "(question)") == null);
+
+    // 2. Session tools wrapped in {"title":"Run mcp_marlin_...","input":{...}}.
+    const session_handle = @import("../core/session_handle.zig");
+    const jev = session_handle.full(42);
+    const sessions = [_]layout.SessionRef{.{ .sid = 42, .title = "jev" }};
+    const agy_read = try std.fmt.allocPrint(
+        arena,
+        "{{\"title\":\"Run mcp_marlin_read_session\",\"input\":{{\"handle\":\"{s}\",\"last\":8}}}}",
+        .{jev[0..8]},
+    );
+    const read_line = (try layout.marlinToolLine(arena, "mcp_marlin_read_session", agy_read, &sessions, true)).?;
+    try std.testing.expectEqualStrings("Read session", read_line.verb);
+    try std.testing.expectEqualStrings(try std.fmt.allocPrint(arena, "jev · {s}", .{jev[0..8]}), read_line.target);
+
+    const agy_msg = try std.fmt.allocPrint(
+        arena,
+        "{{\"title\":\"Run mcp_marlin_message_session\",\"input\":{{\"handle\":\"{s}\",\"text\":\"Status check\\nMore detail\"}}}}",
+        .{jev[0..8]},
+    );
+    const msg_line = (try layout.marlinToolLine(arena, "mcp_marlin_message_session", agy_msg, &sessions, true)).?;
+    try std.testing.expectEqualStrings("Message to", msg_line.verb);
+    try std.testing.expectEqualStrings(try std.fmt.allocPrint(arena, "jev · {s}", .{jev[0..8]}), msg_line.target);
+    try std.testing.expectEqualStrings("Status check", msg_line.note);
+
+    const agy_img =
+        \\{"title":"Run mcp_marlin_show_image","input":{"path":"/tmp/chart.png"}}
+    ;
+    const img_line = (try layout.marlinToolLine(arena, "mcp_marlin_show_image", agy_img, &sessions, true)).?;
+    try std.testing.expectEqualStrings("Showed", img_line.verb);
+    try std.testing.expectEqualStrings("chart.png", img_line.target);
+
+    // 3. Generic toolDisplayArgDecoded falls back to nested input (e.g. mcp_marlin_task prompt).
+    const agy_task =
+        \\{"title":"Run mcp_marlin_task","input":{"prompt":"Inspect the test failure","toolSummary":"Check failure"}}
+    ;
+    try std.testing.expectEqualStrings(
+        "Inspect the test failure",
+        (try toolDisplayArgDecoded(arena, "mcp_marlin_task", agy_task, "/repo")).?,
+    );
+}

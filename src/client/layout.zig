@@ -1399,27 +1399,36 @@ fn looksLikeHandle(text: []const u8) bool {
 const MarlinToolArgs = struct { handle: ?[]const u8 = null, text: ?[]const u8 = null, path: ?[]const u8 = null };
 
 /// The handle and text of a session tool call. Claude Code and native calls
-/// carry them at the top; Codex records its whole MCP item, with them under
-/// "arguments" (an object, or a JSON string).
+/// carry them at the top; Codex records its whole MCP item under "arguments"
+/// (an object, or a JSON string); Antigravity nests rawInput under "input".
 fn marlinToolArgs(arena: std.mem.Allocator, args_json: []const u8) !MarlinToolArgs {
     const root = try std.json.parseFromSliceLeaky(std.json.Value, arena, args_json, .{});
     if (root != .object) return .{};
-    var obj = root.object;
-    if (obj.get("arguments")) |nested| switch (nested) {
-        .object => |o| obj = o,
+    const top = root.object;
+    var nested: ?std.json.ObjectMap = null;
+    if (top.get("arguments")) |v| switch (v) {
+        .object => |o| nested = o,
         .string => |s| {
             const inner = try std.json.parseFromSliceLeaky(std.json.Value, arena, s, .{});
-            if (inner == .object) obj = inner.object;
+            if (inner == .object) nested = inner.object;
         },
+        else => {},
+    } else if (top.get("input")) |v| switch (v) {
+        .object => |o| nested = o,
         else => {},
     };
     const str = struct {
-        fn get(o: std.json.ObjectMap, key: []const u8) ?[]const u8 {
-            const v = o.get(key) orelse return null;
+        fn get(primary: ?std.json.ObjectMap, fallback: std.json.ObjectMap, key: []const u8) ?[]const u8 {
+            if (primary) |o| if (o.get(key)) |v| if (v == .string) return v.string;
+            const v = fallback.get(key) orelse return null;
             return if (v == .string) v.string else null;
         }
     }.get;
-    return .{ .handle = str(obj, "handle"), .text = str(obj, "text"), .path = str(obj, "path") };
+    return .{
+        .handle = str(nested, top, "handle"),
+        .text = str(nested, top, "text"),
+        .path = str(nested, top, "path"),
+    };
 }
 
 /// A Marlin tool's row: the verb, its target, and a message's first line.
@@ -1536,12 +1545,19 @@ pub fn appendQuestionRecord(
 
 const QuestionArgs = struct { question: []const u8 = "", options: []const []const u8 = &.{} };
 
-/// Native and Claude Code store `{question, options}`; Codex stores its
-/// whole mcpToolCall item with them under `arguments`.
+/// Native and Claude Code store `{question, options}`; Codex nests them under
+/// `arguments`; Antigravity nests rawInput under `input`.
 pub fn questionArgs(alloc: std.mem.Allocator, args_json: []const u8) QuestionArgs {
     const root = std.json.parseFromSliceLeaky(std.json.Value, alloc, args_json, .{}) catch return .{};
     if (root != .object) return .{};
-    const obj = if (root.object.get("arguments")) |inner| (if (inner == .object) inner.object else root.object) else root.object;
+    const obj = if (root.object.get("question") != null)
+        root.object
+    else if (root.object.get("arguments")) |inner|
+        (if (inner == .object) inner.object else root.object)
+    else if (root.object.get("input")) |inner|
+        (if (inner == .object) inner.object else root.object)
+    else
+        root.object;
     var out: QuestionArgs = .{};
     if (obj.get("question")) |q| if (q == .string) {
         out.question = q.string;
@@ -3421,7 +3437,17 @@ pub fn toolDisplayArgDecoded(
             if (paths.items.len > 0) return paths.items;
         }
     }
-    const arg = decodedDisplayArg(tool_name, parsed) orelse return null;
+    const arg = decodedDisplayArg(tool_name, parsed) orelse blk: {
+        // Antigravity nests rawInput under `input`; fall back only when
+        // top-level normalized keys did not yield a display argument.
+        const wrapped = std.json.parseFromSliceLeaky(struct {
+            input: ?DisplayArgsJson = null,
+        }, arena, args_json, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => break :blk null,
+        };
+        break :blk if (wrapped.input) |nested| decodedDisplayArg(tool_name, nested) else null;
+    } orelse return null;
     if (!arg.is_path or !std.fs.path.isAbsolute(arg.value)) return arg.value;
     return shortenDisplayPath(arg.value, cwd);
 }
