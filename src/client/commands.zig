@@ -306,6 +306,7 @@ pub fn commandSuggestions(app: *const App, arena: std.mem.Allocator) ![]const Co
     {
         const rest = std.mem.trimStart(u8, query["/animate".len..], " \t");
         for (effects.kinds) |kind| {
+            if (kind.hidden()) continue;
             const name = kind.name();
             if (rest.len <= name.len and std.ascii.eqlIgnoreCase(rest, name[0..rest.len])) {
                 const replacement = try std.fmt.allocPrint(arena, "/animate {s}", .{name});
@@ -325,6 +326,7 @@ pub fn commandSuggestions(app: *const App, arena: std.mem.Allocator) ![]const Co
     {
         const rest = std.mem.trimStart(u8, query["/screensaver".len..], " \t");
         for (effects.kinds) |kind| {
+            if (kind.hidden()) continue;
             const name = kind.name();
             if (rest.len <= name.len and std.ascii.eqlIgnoreCase(rest, name[0..rest.len])) {
                 const replacement = try std.fmt.allocPrint(arena, "/screensaver {s}", .{name});
@@ -453,7 +455,7 @@ pub fn skillInvocation(text: []const u8) ?SkillInvocation {
     if (text.len < 2 or text[0] != '/') return null;
     var words = std.mem.tokenizeAny(u8, text, " \t\r\n");
     const head = words.next() orelse return null;
-    if (std.mem.eql(u8, head, "/q")) return null;
+    if (std.mem.eql(u8, head, "/q") or std.mem.eql(u8, head, "/lain") or std.mem.eql(u8, head, "/wired")) return null;
     for (composer_commands) |command| if (std.mem.eql(u8, head, command.name)) return null;
     const name = head[1..];
     if (name.len == 0 or !std.ascii.isAlphanumeric(name[0])) return null;
@@ -1034,6 +1036,8 @@ pub fn runCommand(self: *App, cmd: []const u8) void {
         }
         if (!self.applySkyArg(kind, sky_arg)) return;
         self.startScreensaver(kind);
+    } else if (std.mem.eql(u8, head, "/lain") or std.mem.eql(u8, head, "/wired")) {
+        self.startScreensaver(.wired);
     } else if (std.mem.eql(u8, head, "/otel")) {
         self.otelCommand(it.next(), it.rest());
     } else if (std.mem.eql(u8, head, "/config")) {

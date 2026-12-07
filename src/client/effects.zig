@@ -13,6 +13,7 @@ const starfield = @import("starfield.zig");
 const strings = @import("strings.zig");
 const tetris = @import("tetris.zig");
 const pacman = @import("pacman.zig");
+const wired = @import("wired.zig");
 const pixel_effects = @import("pixel_effects.zig");
 const daybreak = @import("daybreak.zig");
 
@@ -33,6 +34,7 @@ pub const Engine = union(enum) {
     plasma: plasma.Engine,
     tetris: tetris.Engine,
     pacman: pacman.Engine,
+    wired: wired.Engine,
     pixel: pixel_effects.Engine,
 
     /// `backend` is what the terminal can do: with `.pixel`, pixel kinds get
@@ -47,6 +49,7 @@ pub const Engine = union(enum) {
             .stars => .{ .stars = starfield.Engine.init(gpa, seed) },
             .tetris => .{ .tetris = tetris.Engine.init(gpa, seed) },
             .pacman => .{ .pacman = pacman.Engine.init(gpa, seed) },
+            .wired => .{ .wired = wired.Engine.init(gpa, seed) },
             // fallback() never names the pixel-only kinds; plasma is the safe cell default.
             .plasma, .tunnel, .metaballs, .horizon, .demo, .daybreak, .orb, .rocket => .{ .plasma = plasma.Engine.init(gpa, seed) },
         };
@@ -60,6 +63,7 @@ pub const Engine = union(enum) {
             .plasma => .plasma,
             .tetris => .tetris,
             .pacman => .pacman,
+            .wired => .wired,
             .pixel => |*engine| engine.kind,
         };
     }

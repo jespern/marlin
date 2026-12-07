@@ -188,6 +188,7 @@ test {
     _ = @import("client/matrix_test.zig");
     _ = @import("client/pacman_test.zig");
     _ = @import("client/tetris_test.zig");
+    _ = @import("client/wired_test.zig");
     _ = @import("client/pixel_effects.zig");
     _ = @import("client/daybreak.zig");
     _ = @import("client/plasma_test.zig");

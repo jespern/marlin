@@ -182,6 +182,39 @@
     color:#efe9de;
     text-shadow:-2px 0 rgba(77,136,214,.75), 2px 0 rgba(127,214,194,.4), 0 0 24px rgba(77,136,214,.22);
     animation:shiver 9s steps(1) infinite;
+    display:inline-flex; justify-content:center; align-items:baseline;
+    margin-inline:auto; user-select:none;
+  }
+  .wm-ch{
+    display:inline-block;
+    transition:transform .55s cubic-bezier(.22,1,.36,1), opacity .35s ease, max-width .45s ease, color .25s ease;
+    max-width:1.4em; overflow:visible;
+  }
+  body.wired-mode h1{
+    text-shadow:-3px 0 rgba(214,51,76,.85), 3px 0 rgba(127,214,194,.55), 0 0 28px rgba(214,51,76,.35);
+  }
+  body.wired-mode .wm-drop{
+    opacity:0; max-width:0; color:#d6334c; pointer-events:none;
+  }
+  body.wired-mode .kicker .live{ color:#d6334c; }
+  body.wired-mode .screen::before{
+    background:
+      radial-gradient(ellipse at 50% 45%, transparent 42%, rgba(0,0,0,.78) 100%),
+      repeating-linear-gradient(to bottom, rgba(0,0,0,.4) 0 1px, transparent 1px 3px);
+  }
+  body.wired-mode .screen::after{
+    opacity:.12;
+    background:radial-gradient(circle, #c92a3e 0 .7px, transparent 1px) 0 0 / 4px 4px;
+  }
+  .wired-note{
+    display:none; margin:.2rem auto 1.2rem; font-size:.82rem; letter-spacing:.08em;
+    color:var(--signal);
+    text-shadow:0 1px 2px #000, 0 0 14px rgba(0,0,0,.9);
+  }
+  .wired-note .hint{ color:var(--dim); }
+  body.wired-mode .wired-note{ display:block; }
+  @media (prefers-reduced-motion:reduce){
+    .wm-ch{ transition:none; }
   }
   @keyframes shiver{
     0%,100%{ transform:none; }
@@ -392,9 +425,10 @@
 <div class="page">
 
   <header class="hero">
-    <p class="kicker"><span class="live">●</span> marlin.wtf &nbsp;/&nbsp; carrier detected</p>
-    <h1>marlin</h1>
-    <p class="tagline">The multiplexer for your agents.</p>
+    <p class="kicker" id="kicker"><span class="live">●</span> marlin.wtf &nbsp;/&nbsp; carrier detected</p>
+    <h1 id="wordmark" aria-label="marlin"><span class="wm-ch wm-drop" data-ch="m" aria-hidden="true">m</span><span class="wm-ch" data-ch="a" aria-hidden="true">a</span><span class="wm-ch wm-drop" data-ch="r" aria-hidden="true">r</span><span class="wm-ch" data-ch="l" aria-hidden="true">l</span><span class="wm-ch" data-ch="i" aria-hidden="true">i</span><span class="wm-ch" data-ch="n" aria-hidden="true">n</span></h1>
+    <p class="tagline" id="tagline">The multiplexer for your agents.</p>
+    <p class="wired-note" id="wirednote">No matter where you go, everyone's connected. <span class="hint">· try <code>/lain</code> in marlin · Esc to return</span></p>
     <p class="sub">
       A daemon that owns your agent sessions, and a terminal that attaches to
       them. <span class="guest"><svg class="ico ico-claude" aria-hidden="true"><use href="#ico-claude"/></svg>Claude Code</span>,
@@ -804,6 +838,58 @@ $ marlin inspect 63df --json</pre>
     document.addEventListener('click',function(e){ if(m.open && !m.contains(e.target)) m.open=false; });
     document.addEventListener('keydown',function(e){ if(e.key==='Escape' && m.open) m.open=false; });
     m.querySelectorAll('a[href^="#"]').forEach(function(a){ a.addEventListener('click',function(){ m.open=false; }); });
+  })();
+
+  // Hidden m[a]r[lin] -> lain easter egg (click wordmark or type "lain").
+  (function(){
+    var wm=document.getElementById('wordmark');
+    var kicker=document.getElementById('kicker');
+    var tagline=document.getElementById('tagline');
+    if(!wm || !kicker || !tagline) return;
+    var chA=wm.querySelector('[data-ch="a"]');
+    var chL=wm.querySelector('[data-ch="l"]');
+    var origKicker=kicker.innerHTML;
+    var origTagline=tagline.textContent;
+    var active=false, buf='';
+
+    function applySwap(on){
+      if(!chA || !chL) return;
+      if(!on){
+        chA.style.transform='';
+        chL.style.transform='';
+        return;
+      }
+      // Once m and r collapse, 'a' and 'l' sit adjacent: swap their exact widths.
+      var wa=chA.getBoundingClientRect().width;
+      var wl=chL.getBoundingClientRect().width;
+      chA.style.transform='translateX('+wl.toFixed(2)+'px)';
+      chL.style.transform='translateX('+(-wa).toFixed(2)+'px)';
+    }
+
+    function setWired(on){
+      if(active===on) return;
+      active=on;
+      document.body.classList.toggle('wired-mode', on);
+      wm.setAttribute('aria-label', on ? 'lain' : 'marlin');
+      kicker.innerHTML=on
+        ? '<span class="live">●</span> protocol 7 &nbsp;/&nbsp; layer 01 · wired'
+        : origKicker;
+      tagline.textContent=on ? 'Present day. Present time.' : origTagline;
+      applySwap(on);
+    }
+
+    wm.addEventListener('click', function(){ setWired(!active); });
+    addEventListener('resize', function(){ if(active) applySwap(true); }, {passive:true});
+    document.addEventListener('keydown', function(e){
+      if(e.key==='Escape' && active){ setWired(false); return; }
+      if(e.metaKey || e.ctrlKey || e.altKey) return;
+      var t=e.target;
+      if(t && (t.tagName==='INPUT' || t.tagName==='TEXTAREA' || t.isContentEditable)) return;
+      if(e.key && e.key.length===1){
+        buf=(buf+e.key.toLowerCase()).slice(-4);
+        if(buf==='lain'){ buf=''; setWired(!active); }
+      }
+    });
   })();
 </script>
 </body>

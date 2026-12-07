@@ -21,6 +21,7 @@ pub const Kind = enum {
     daybreak,
     orb,
     rocket,
+    wired,
 
     pub fn parse(value: []const u8) ?Kind {
         for (std.meta.tags(Kind)) |kind| {
@@ -28,6 +29,7 @@ pub const Kind = enum {
         }
         // daybreak's first name (2026-09-04), kept so a saved config still loads.
         if (std.ascii.eqlIgnoreCase(value, "shadowbox")) return .daybreak;
+        if (std.ascii.eqlIgnoreCase(value, "lain")) return .wired;
         return null;
     }
 
@@ -50,20 +52,26 @@ pub const Kind = enum {
             .daybreak => "a landscape that follows the real sun over your machine (Kitty graphics)",
             .rocket => "moon rocket countdown and launch (Kitty graphics)",
             .orb => "a thinking orb: a glowing, slowly turning sphere of thousands of particles, over blurred Marlin (Kitty graphics)",
+            .wired => "present day, present time (Kitty graphics, or cells)",
         };
+    }
+
+    /// Easter-egg effects stay out of `/help` usage strings and autocomplete.
+    pub fn hidden(self: Kind) bool {
+        return self == .wired;
     }
 
     /// The backend an effect prefers. Pixel kinds need Kitty graphics.
     pub fn backend(self: Kind) Backend {
         return switch (self) {
             .matrix, .strings, .stars, .plasma => .cell,
-            .tetris, .pacman, .tunnel, .metaballs, .horizon, .demo, .daybreak, .orb, .rocket => .pixel,
+            .tetris, .pacman, .tunnel, .metaballs, .horizon, .demo, .daybreak, .orb, .rocket, .wired => .pixel,
         };
     }
 
-    /// Kinds that can also be drawn on cells (every cell kind, plus the games).
+    /// Kinds that can also be drawn on cells (every cell kind, plus the games and wired).
     pub fn cellCapable(self: Kind) bool {
-        return self.backend() == .cell or self == .pacman or self == .tetris;
+        return self.backend() == .cell or self == .pacman or self == .tetris or self == .wired;
     }
 
     /// Effects that only make sense opaque: pixel images cannot interleave
@@ -75,7 +83,7 @@ pub const Kind = enum {
     /// Manual-only effects may be named by `/animate` or `/screensaver`, but
     /// cannot become the idle timer or bare `gs` default.
     pub fn configurable(self: Kind) bool {
-        return self != .tetris;
+        return self != .tetris and !self.hidden();
     }
 
     /// What to run on cells when a pixel effect is requested on a terminal
@@ -99,6 +107,7 @@ pub const usage_list = blk: {
     var text: []const u8 = "";
     var count: usize = 0;
     for (std.meta.tags(Kind)) |kind| {
+        if (kind.hidden()) continue;
         text = text ++ (if (count == 0) "" else "|") ++ @tagName(kind);
         count += 1;
     }
