@@ -160,6 +160,7 @@
     border-top:1px dashed rgba(217,212,202,.16);
     text-transform:none; letter-spacing:.04em; color:var(--ember);
   }
+  .menu-panel a.src + a.src{ margin-top:0; padding-top:.48rem; border-top:none; }
   .menu-panel a.src:hover{ color:#fff; }
   .menu-panel a.src .ico{ margin:0; width:1.05em; height:1.05em; color:currentColor; }
   .install p{ color:var(--ink); }
@@ -228,6 +229,7 @@
     display:flex; flex-wrap:wrap; justify-content:center; align-items:center;
     gap:.6rem 1.25rem; margin:0 auto calc(1.2rem + 10px);
   }
+  .hero-btns{ display:inline-flex; flex-wrap:wrap; justify-content:center; gap:.5rem; }
   .release-line{
     font-size:.78rem; letter-spacing:.16em; text-transform:uppercase;
     color:var(--dim); margin:0;
@@ -400,6 +402,7 @@
   <symbol id="ico-muse" viewBox="0 0 24 24"><path d="M5.91 3.869C6.777 3.869 7.396 4.546 7.396 5.607 7.396 6.669 7.225 7.626 6.941 9.659 6.738 11.084 6.389 13.258 6.243 14.162 6.523 13.628 7.178 12.378 7.294 12.144 8.666 9.375 10.096 6.901 10.508 6.246 11.054 5.372 11.535 5.021 12.278 5.021 12.664 5.022 13.124 5.217 13.352 5.477 13.66 5.829 13.725 6.398 13.714 7.019 13.698 7.97 13.574 9.486 13.405 11.177 13.33 11.929 13.185 13.466 13.087 14.496 13.965 12.925 15.591 10.035 16.246 9.025 16.817 8.146 17.392 7.579 18.164 7.579 18.83 7.579 19.651 8.05 19.603 9.302 19.531 11.149 19.264 15.174 19.143 16.979 19.96 15.79 21.033 14.029 21.436 13.367 21.842 12.698 22.26 12.157 22.894 12.139 23.544 12.12 23.979 12.562 23.999 13.244 24.019 13.927 23.612 14.694 23.072 15.565 22.486 16.511 21.831 17.523 21.033 18.468 20.236 19.413 19.502 20.131 18.384 20.131 17.382 20.131 16.677 19.465 16.628 18.246 16.602 17.607 16.723 16.234 16.814 15.16 16.92 13.917 17.048 12.717 17.137 11.923 16.256 13.535 14.402 16.912 13.568 18.23 12.752 19.52 12.355 19.974 11.493 19.975 10.631 19.975 10.253 19.354 10.241 18.42 10.227 17.407 10.988 11.324 11.246 9.297 10.828 10.191 9.801 12.385 9.157 13.69 8.534 14.953 7.489 17.135 6.73 18.393 6.184 19.298 5.57 19.975 4.66 19.975 3.75 19.975 3.236 19.363 3.236 18.379 3.236 17.395 3.521 15.756 3.827 13.723 3.98 12.739 4.155 11.667 4.352 10.53 4.496 9.708 4.746 8.26 4.9 7.371 4.2 8.461 2.941 10.423 2.558 11.014 2.131 11.671 1.749 12.15 1.115 12.15 0.416 12.15 0 11.605 0 10.971 0 10.337 0.322 9.848 0.846 8.988 1.518 7.883 2.726 6.377 3.388 5.586 4.168 4.654 4.947 3.869 5.91 3.869Z"/></symbol>
   <symbol id="ico-antigravity" viewBox="0 0 24 24"><path fill="url(#ag-grad)" fill-rule="evenodd" d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z"/></symbol>
   <symbol id="ico-github" viewBox="0 0 24 24"><path fill-rule="evenodd" clip-rule="evenodd" d="M12 1C5.923 1 1 5.923 1 12c0 4.867 3.149 8.979 7.521 10.436.55.096.756-.233.756-.522 0-.262-.013-1.128-.013-2.049-2.764.509-3.479-.674-3.699-1.292-.124-.317-.66-1.293-1.127-1.554-.385-.207-.936-.715-.014-.729.866-.014 1.485.797 1.691 1.128.99 1.663 2.571 1.196 3.204.907.096-.715.385-1.196.701-1.471-2.448-.275-5.005-1.224-5.005-5.432 0-1.196.426-2.186 1.128-2.956-.111-.275-.496-1.402.11-2.915 0 0 .921-.288 3.024 1.128a10.193 10.193 0 0 1 2.75-.371c.936 0 1.871.123 2.75.371 2.104-1.43 3.025-1.128 3.025-1.128.605 1.513.221 2.64.111 2.915.701.77 1.127 1.747 1.127 2.956 0 4.222-2.571 5.157-5.019 5.432.399.344.743 1.004.743 2.035 0 1.471-.014 2.654-.014 3.025 0 .289.206.632.756.522C19.851 20.979 23 16.854 23 12c0-6.077-4.922-11-11-11Z"/></symbol>
+  <symbol id="ico-shadybin" viewBox="0 0 24 24"><path fill-rule="evenodd" clip-rule="evenodd" d="M6.4 2h11.2A4.4 4.4 0 0 1 22 6.4v11.2a4.4 4.4 0 0 1-4.4 4.4H6.4A4.4 4.4 0 0 1 2 17.6V6.4A4.4 4.4 0 0 1 6.4 2ZM15.52 8.06A1.18 1.18 0 0 1 17.23 9.69L11.29 15.94A1.18 1.18 0 0 1 9.6 15.96L6.79 13.15A1.18 1.18 0 0 1 8.46 11.48L10.42 13.43Z"/></symbol>
 </svg>
 <div class="wired" aria-hidden="true"><div class="descent" id="descent">
   <img src="assets/room-1-1376.webp" srcset="assets/room-1-1376.webp 1376w, assets/room-1-2752.webp 2752w" sizes="max(100vw, 139vh)" width="2752" height="1536" alt="" decoding="async" fetchpriority="high">
@@ -418,6 +421,7 @@
       <a href="#footprint">performance</a>
       <a href="https://github.com/jespern/marlin/releases">releases</a>
       <a class="src" href="https://github.com/jespern/marlin"><svg class="ico" aria-hidden="true"><use href="#ico-github"/></svg>jespern/marlin</a>
+      <a class="src" href="https://shadybin.dev/registry/github.com/jespern/marlin/"><svg class="ico" aria-hidden="true"><use href="#ico-shadybin"/></svg>shadybin</a>
     </nav>
   </div>
 </details>
@@ -439,7 +443,10 @@
       written in Zig.
     </p>
     <div class="hero-meta">
-      <a class="gh-btn" href="https://github.com/jespern/marlin"><svg class="ico" aria-hidden="true"><use href="#ico-github"/></svg>jespern/marlin</a>
+      <div class="hero-btns">
+        <a class="gh-btn" href="https://github.com/jespern/marlin"><svg class="ico" aria-hidden="true"><use href="#ico-github"/></svg>jespern/marlin</a>
+        <a class="gh-btn" href="https://shadybin.dev/registry/github.com/jespern/marlin/" title="Reproducibly built and audited by shadybin"><svg class="ico" aria-hidden="true"><use href="#ico-shadybin"/></svg>shadybin</a>
+      </div>
       <p class="release-line">Latest release &nbsp;·&nbsp; <a href="https://github.com/jespern/marlin/releases/tag/v0.3.1">v0.3.1</a></p>
     </div>
     <div class="install">
@@ -772,6 +779,7 @@ $ marlin inspect 63df --json</pre>
       <a href="architecture/">architecture</a>
       <a href="#footprint">performance</a>
       <a href="https://github.com/jespern/marlin/releases">releases</a>
+      <a href="https://shadybin.dev/registry/github.com/jespern/marlin/">shadybin</a>
     </nav>
     <p>one hand-written HTML file &nbsp;·&nbsp; <a href="mailto:fish@marlin.wtf">fish@marlin.wtf</a></p>
     <p class="eot">— end of transmission —</p>
