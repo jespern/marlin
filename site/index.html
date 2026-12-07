@@ -643,7 +643,7 @@ $ marlin inspect 63df --json</pre>
       <div class="release">
       <h3>v0.3.1 <span class="date">· 2026-12-07</span></h3>
       <ul class="starlist">
-      <li><b>reproducible Linux releases</b>: unpack <code class="inline">zig-pkg</code> on <code class="inline">tmpfs</code> during Linux release builds so Zig's <code class="inline">installHeadersDirectory</code> hashes Highway headers in deterministic creation order instead of ext4's per-image HTree seed, keeping byte-for-byte <code class="inline">shadybin</code> certification green across AWS and Azure runners and future runner images</li>
+      <li><b>reproducible Linux releases</b>: build Linux releases on <code class="inline">tmpfs</code> (<code class="inline">/dev/shm/marlin</code>) so Zig's <code class="inline">installHeadersDirectory</code> hashes Highway headers in deterministic creation order instead of ext4's per-image HTree seed, keeping byte-for-byte <code class="inline">shadybin</code> certification green across AWS and Azure runners and future runner images</li>
       <li><a href="https://github.com/jespern/marlin/releases/tag/v0.3.1">release on GitHub</a></li>
       </ul>
       </div>

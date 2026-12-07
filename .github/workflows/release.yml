@@ -71,18 +71,19 @@ jobs:
           MARLIN_TARGET: ${{ matrix.target }}
         run: |
           printf '%s\n' "$MARLIN_VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
-          set --
           if [ "$RUNNER_OS" = macOS ]; then
-            set -- -Dmacos-sdk="$(xcrun --sdk macosx --show-sdk-path)"
-          elif [ "$RUNNER_OS" = Linux ]; then
-            # Put zig-pkg on tmpfs so Zig's installHeadersDirectory hashes
-            # files in deterministic creation order instead of ext4's per-image
-            # HTree seed (which differs across AWS/Azure ubuntu-24.04 runners).
-            rm -rf zig-pkg /dev/shm/marlin-zig-pkg
-            mkdir -p /dev/shm/marlin-zig-pkg
-            ln -s /dev/shm/marlin-zig-pkg zig-pkg
+            zig build -Dmacos-sdk="$(xcrun --sdk macosx --show-sdk-path)" -Dtarget="$MARLIN_TARGET" -Doptimize=safe -Dembedded-sqlite=true -Dversion="${MARLIN_VERSION#v}"
+          else
+            # Build in /dev/shm/marlin (tmpfs) so Zig's installHeadersDirectory
+            # hashes files in deterministic creation order instead of ext4's
+            # per-image HTree seed (which differs across AWS/Azure runners).
+            rm -rf /dev/shm/marlin
+            mkdir -p /dev/shm/marlin
+            tar --sort=name --exclude=.git --exclude=.zig-cache --exclude=zig-pkg -cf - . | tar -xf - -C /dev/shm/marlin
+            (cd /dev/shm/marlin && zig build -Dtarget="$MARLIN_TARGET" -Doptimize=safe -Dembedded-sqlite=true -Dversion="${MARLIN_VERSION#v}")
+            mkdir -p zig-out/bin
+            cp /dev/shm/marlin/zig-out/bin/marlin zig-out/bin/marlin
           fi
-          zig build "$@" -Dtarget="$MARLIN_TARGET" -Doptimize=safe -Dembedded-sqlite=true -Dversion="${MARLIN_VERSION#v}"
 
       - name: Package release assets
         env:
