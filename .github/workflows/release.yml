@@ -74,6 +74,13 @@ jobs:
           set --
           if [ "$RUNNER_OS" = macOS ]; then
             set -- -Dmacos-sdk="$(xcrun --sdk macosx --show-sdk-path)"
+          elif [ "$RUNNER_OS" = Linux ]; then
+            # Put zig-pkg on tmpfs so Zig's installHeadersDirectory hashes
+            # files in deterministic creation order instead of ext4's per-image
+            # HTree seed (which differs across AWS/Azure ubuntu-24.04 runners).
+            rm -rf zig-pkg /dev/shm/marlin-zig-pkg
+            mkdir -p /dev/shm/marlin-zig-pkg
+            ln -s /dev/shm/marlin-zig-pkg zig-pkg
           fi
           zig build "$@" -Dtarget="$MARLIN_TARGET" -Doptimize=safe -Dembedded-sqlite=true -Dversion="${MARLIN_VERSION#v}"
 

@@ -406,7 +406,7 @@
     </p>
     <div class="hero-meta">
       <a class="gh-btn" href="https://github.com/jespern/marlin"><svg class="ico" aria-hidden="true"><use href="#ico-github"/></svg>jespern/marlin</a>
-      <p class="release-line">Latest release &nbsp;·&nbsp; <a href="https://github.com/jespern/marlin/releases/tag/v0.3.0">v0.3.0</a></p>
+      <p class="release-line">Latest release &nbsp;·&nbsp; <a href="https://github.com/jespern/marlin/releases/tag/v0.3.1">v0.3.1</a></p>
     </div>
     <div class="install">
       <div class="tabs" role="tablist" aria-label="Install method">
@@ -607,7 +607,15 @@ $ marlin inspect 63df --json</pre>
     <div class="body">
       <h2>What changed.</h2>
       <div class="release">
-      <h3>v0.3.0 <span class="date">· 2026-12-06</span></h3>
+      <h3>v0.3.1 <span class="date">· 2026-12-07</span></h3>
+      <ul class="starlist">
+      <li><b>reproducible Linux releases</b>: unpack <code class="inline">zig-pkg</code> on <code class="inline">tmpfs</code> during Linux release builds so Zig's <code class="inline">installHeadersDirectory</code> hashes Highway headers in deterministic creation order instead of ext4's per-image HTree seed, keeping byte-for-byte <code class="inline">shadybin</code> certification green across AWS and Azure runners and future runner images</li>
+      <li><a href="https://github.com/jespern/marlin/releases/tag/v0.3.1">release on GitHub</a></li>
+      </ul>
+      </div>
+
+      <details class="release">
+      <summary>v0.3.0 <span class="date">· 2026-12-06</span></summary>
       <ul class="starlist">
       <li><b>graceful daemon handovers</b>: <code class="inline">/reboot</code> and <code class="inline">!rb</code> hand open client sockets, live shells, and running Claude Code, Codex, and Antigravity turns (including subagents and parked approvals/questions) straight across to the new daemon without dropping your terminal</li>
       <li><b>Antigravity guest</b>: <code class="inline">agy/*</code> joins Claude Code, Codex, and Muse Code via <code class="inline">agy acp</code>, with background commands, subagents, live catalog discovery, handover, and cost tracking</li>
@@ -622,7 +630,7 @@ $ marlin inspect 63df --json</pre>
       <li><b>under the hood</b>: Zig 0.17.1, vendored SQLite 3.54.1, LibYAML 0.2.7, updated Ghostty / libvaxis / zig-regex, plus a new real-TTY end-to-end test suite</li>
       <li><a href="https://github.com/jespern/marlin/releases/tag/v0.3.0">release on GitHub</a></li>
       </ul>
-      </div>
+      </details>
 
       <details class="release">
       <summary>v0.2.2 <span class="date">· 2026-11-15</span></summary>
