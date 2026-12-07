@@ -211,7 +211,7 @@
     color:var(--signal);
     text-shadow:0 1px 2px #000, 0 0 14px rgba(0,0,0,.9);
   }
-  .wired-note .hint{ color:var(--dim); }
+  .wired-note .hint{ display:block; margin-top:.25rem; font-size:.74rem; color:var(--dim); }
   body.wired-mode .wired-note{ display:block; }
   @media (prefers-reduced-motion:reduce){
     .wm-ch{ transition:none; }
@@ -428,7 +428,7 @@
     <p class="kicker" id="kicker"><span class="live">●</span> marlin.wtf &nbsp;/&nbsp; carrier detected</p>
     <h1 id="wordmark" aria-label="marlin"><span class="wm-ch wm-drop" data-ch="m" aria-hidden="true">m</span><span class="wm-ch" data-ch="a" aria-hidden="true">a</span><span class="wm-ch wm-drop" data-ch="r" aria-hidden="true">r</span><span class="wm-ch" data-ch="l" aria-hidden="true">l</span><span class="wm-ch" data-ch="i" aria-hidden="true">i</span><span class="wm-ch" data-ch="n" aria-hidden="true">n</span></h1>
     <p class="tagline" id="tagline">The multiplexer for your agents.</p>
-    <p class="wired-note" id="wirednote">No matter where you go, everyone's connected. <span class="hint">· try <code>/lain</code> in marlin · Esc to return</span></p>
+    <p class="wired-note" id="wirednote">No matter where you go, everyone's connected.<span class="hint">try <code>/lain</code> in marlin · Esc to return</span></p>
     <p class="sub">
       A daemon that owns your agent sessions, and a terminal that attaches to
       them. <span class="guest"><svg class="ico ico-claude" aria-hidden="true"><use href="#ico-claude"/></svg>Claude Code</span>,
