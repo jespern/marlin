@@ -188,14 +188,15 @@ fn configureYaml(module: *std.Build.Module, b: *std.Build) void {
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
-    // The installed binary is the daily driver: default it to fast so
-    // a plain `zig build` can never silently replace it with a Debug build
-    // (5-10x slower TUI/JSON/sqlite). Deliberately NOT standardOptimizeOption
-    // with preferred_optimize_mode: that replaces -Doptimize with -Drelease
-    // and still defaults to Debug, which broke `marlin reboot --build`'s
-    // explicit -Doptimize=fast. Unit tests keep their own Debug
-    // module below for safety checks and fast compile iteration.
-    const optimize = b.option(std.lang.Optimize, "optimize", "Prioritize performance, safety, or binary size") orelse .fast;
+    // The installed binary is the daily driver: default it to ReleaseSafe
+    // with vendored SQLite and stripped debug info so a plain `zig build`
+    // matches official release builds (optimized, with runtime safety checks,
+    // and never silently replaced by a 5-10x slower Debug build). Deliberately
+    // NOT standardOptimizeOption with preferred_optimize_mode: that replaces
+    // -Doptimize with -Drelease and still defaults to Debug, which broke
+    // `marlin reboot --build`'s explicit -Doptimize flag. Unit tests keep their
+    // own Debug module below for fast compile iteration.
+    const optimize = b.option(std.lang.Optimize, "optimize", "Prioritize performance, safety, or binary size") orelse .safe;
     const release_version = b.option([]const u8, "version", "Marlin version embedded in the binary");
     // Release binaries carry no debug info: it held build-cache paths whose hashes depend
     // on the build machine's CPU (a dependency builds a code generator for the host), so
@@ -205,8 +206,8 @@ pub fn build(b: *std.Build) void {
     const embedded_sqlite = b.option(
         bool,
         "embedded-sqlite",
-        "Compile vendored SQLite into Marlin (official releases enable this)",
-    ) orelse false;
+        "Compile vendored SQLite into Marlin (default: true; pass false for system libsqlite3)",
+    ) orelse true;
     // `zig build --sysroot` is gone in 0.17; release builds name the SDK
     // whose frameworks the power assertion links against.
     const macos_sdk = b.option([]const u8, "macos-sdk", "macOS SDK path for framework lookup (release builds)");

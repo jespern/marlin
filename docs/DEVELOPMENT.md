@@ -11,16 +11,18 @@ into a compact side table; FTS5 powers transcript search when available, with a
 bounded scan fallback for system SQLite builds that omit it. Raw blobs and
 binary attachments are never indexed.
 
-For fast local iteration, `zig build` and `zig build test` link the system
-SQLite library. Official release builds compile the vendored amalgamation into
-the binary. To reproduce that configuration locally:
+Local and official release builds both compile the vendored SQLite amalgamation
+into the binary (`-Doptimize=safe -Dembedded-sqlite=true`, stripped by default)
+so development installs match what ships. Pass `-Dembedded-sqlite=false` to
+link the platform SQLite library instead:
 
 ```sh
 zig build -Doptimize=safe -Dembedded-sqlite=true
 ```
 
 To temporarily replace the Marlin selected by your current `PATH` with this
-checkout's `-Doptimize=fast` build:
+checkout's release-configuration build (`-Doptimize=safe -Dembedded-sqlite=true`,
+stripped):
 
 ```sh
 make install

@@ -693,9 +693,9 @@ stall. Dedicated indexes cover block kind, turn-specific reads, session
 hierarchy, recent authored input, and recent telemetry. Ctrl+R and arrow history use a bounded current-session scan, keeping
 prompts isolated between sessions without a database-wide expression sort.
 
-Local and test builds link the platform SQLite library to keep rebuilds fast.
-Official release builds pass `-Dembedded-sqlite=true` and compile the vendored
-amalgamation into the distributable binary with `SQLITE_ENABLE_FTS5`.
+Local, test, and official release builds default to `-Dembedded-sqlite=true`
+and compile the vendored SQLite amalgamation into the binary with
+`SQLITE_ENABLE_FTS5` (`-Dembedded-sqlite=false` links the platform library).
 
 ### Durable transcript search
 
