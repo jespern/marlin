@@ -415,3 +415,62 @@ test "runAgyTurn handover at end_turn in waiting_background preserves subagents 
     try std.testing.expect(probe.saw_started);
     try std.testing.expectEqualStrings("final audit report", result.text);
 }
+
+test "Antigravity offloaded show_image resources are loaded as inline image attachments" {
+    const gpa = std.testing.allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(dir);
+
+    const png_bytes = @embedFile("png_sample_rgba");
+    try tmp.dir.writeFile(io, .{ .sub_path = "media_0.png", .data = png_bytes });
+    try tmp.dir.writeFile(io, .{ .sub_path = "notes.txt", .data = "not an image\n" });
+
+    const img_path = try std.fs.path.join(gpa, &.{ dir, "media_0.png" });
+    defer gpa.free(img_path);
+    const txt_path = try std.fs.path.join(gpa, &.{ dir, "notes.txt" });
+    defer gpa.free(txt_path);
+
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    // 1. Offloaded PNG marker in tool result body -> extracted and base64-encoded.
+    const update_json =
+        \\{"sessionUpdate":"tool_call_update","toolCallId":"c1","name":"mcp_marlin_show_image","status":"completed"}
+    ;
+    const parsed = try std.json.parseFromSlice(std.json.Value, arena, update_json, .{});
+    const body = try std.fmt.allocPrint(
+        arena,
+        "Shown to the user: preview.png\n[Resource offloaded to file://{s}]\n[Resource offloaded to file://{s}]",
+        .{ img_path, txt_path },
+    );
+    const images = try agy_turn.resultImagesWithOffload(arena, io, parsed.value, body, dir, true);
+    try std.testing.expectEqual(@as(usize, 1), images.len);
+    try std.testing.expectEqualStrings("image/png", images[0].media_type);
+
+    const dec_len = try std.base64.standard.Decoder.calcSizeForSlice(images[0].data_base64);
+    const decoded = try arena.alloc(u8, dec_len);
+    try std.base64.standard.Decoder.decode(decoded, images[0].data_base64);
+    try std.testing.expectEqualStrings(png_bytes, decoded);
+
+    // 2. Fallback to rawInput.path on completed mcp_marlin_show_image when no marker is present.
+    const fallback_json = try std.fmt.allocPrint(
+        arena,
+        "{{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"c2\",\"name\":\"mcp_marlin_show_image\",\"status\":\"completed\",\"rawInput\":{{\"path\":\"{s}\"}}}}",
+        .{img_path},
+    );
+    const parsed_fb = try std.json.parseFromSlice(std.json.Value, arena, fallback_json, .{});
+    const fb_images = try agy_turn.resultImagesWithOffload(arena, io, parsed_fb.value, "Shown to the user: preview.png", dir, true);
+    try std.testing.expectEqual(@as(usize, 1), fb_images.len);
+    try std.testing.expectEqualStrings("image/png", fb_images[0].media_type);
+
+    // 3. Failed call never attaches images.
+    const failed = try agy_turn.resultImagesWithOffload(arena, io, parsed.value, body, dir, false);
+    try std.testing.expectEqual(@as(usize, 0), failed.len);
+}

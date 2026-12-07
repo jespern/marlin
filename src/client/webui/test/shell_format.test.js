@@ -100,7 +100,9 @@ test('tool display helpers shorten paths and format arguments across tool dialec
 
 test('marlinToolLine resolves shortest unique handle prefix and nested Codex MCP arguments', () => {
   assert.equal(marlinTool('mcp__marlin__message_session'), 'message');
+  assert.equal(marlinTool('mcp_marlin_show_image'), 'show_image');
   assert.equal(marlinTool('MCP marlin/show_image'), 'show_image');
+  assert.equal(toolDisplayName('mcp_marlin_task_batch'), 'Tasks');
   const sessions = [
     { handle: 'abcdef123456', title: 'alpha' },
     { handle: 'abcdef129999', title: 'beta' },
@@ -120,10 +122,14 @@ test('marlinToolLine resolves shortest unique handle prefix and nested Codex MCP
   const img = marlinToolLine('mcp__marlin__show_image', '{"path":"/tmp/plot.png"}', true, sessions);
   assert.equal(img.verb, 'Showed');
   assert.equal(img.target, 'plot.png');
+  const agyImg = marlinToolLine('mcp_marlin_show_image', '{"path":"/tmp/plot.png"}', true, sessions);
+  assert.equal(agyImg.verb, 'Showed');
+  assert.equal(agyImg.target, 'plot.png');
 });
 
 test('question and note helpers parse Codex MCP wrappers and rehydration headers', () => {
   assert.equal(isAskUserTool('mcp__marlin__ask_user'), true);
+  assert.equal(isAskUserTool('mcp_marlin_ask_user'), true);
   assert.equal(isAskUserTool('bash'), false);
 
   assert.deepEqual(

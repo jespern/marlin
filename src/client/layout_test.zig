@@ -2011,12 +2011,15 @@ test "Marlin's own tools say what they do and name the session or image, under e
     const gpa = std.testing.allocator;
     var threaded: std.Io.Threaded = .init(gpa, .{});
     defer threaded.deinit();
-    for ([_][]const u8{ "wait_for_session", "mcp__marlin__wait_for_session", "MCP marlin/wait_for_session" }) |name|
+    for ([_][]const u8{ "wait_for_session", "mcp__marlin__wait_for_session", "mcp_marlin_wait_for_session", "MCP marlin/wait_for_session" }) |name|
         try std.testing.expectEqual(layout.MarlinTool.wait, layout.marlinTool(name).?);
+    for ([_][]const u8{ "show_image", "mcp__marlin__show_image", "mcp_marlin_show_image", "MCP marlin/show_image" }) |name|
+        try std.testing.expectEqual(layout.MarlinTool.show_image, layout.marlinTool(name).?);
+    try std.testing.expect(layout.isAskUserTool("mcp_marlin_ask_user"));
     try std.testing.expect(layout.marlinTool("mcp__other__wait_for_session") == null);
-    for ([_][]const u8{ "task", "mcp__marlin__task", "MCP marlin/task" }) |name|
+    for ([_][]const u8{ "task", "mcp__marlin__task", "mcp_marlin_task", "MCP marlin/task" }) |name|
         try std.testing.expectEqualStrings("Task", layout.toolDisplayName(name));
-    for ([_][]const u8{ "task_batch", "mcp__marlin__task_batch", "MCP marlin/task_batch" }) |name|
+    for ([_][]const u8{ "task_batch", "mcp__marlin__task_batch", "mcp_marlin_task_batch", "MCP marlin/task_batch" }) |name|
         try std.testing.expectEqualStrings("Tasks", layout.toolDisplayName(name));
 
     const session_handle = @import("../core/session_handle.zig");

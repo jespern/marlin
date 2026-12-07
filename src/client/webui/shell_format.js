@@ -530,7 +530,7 @@ export function toolDisplayName(name) {
     task: 'Task',
   };
   if (names[n]) return names[n];
-  const bare = (name || '').replace(/^mcp__marlin__|^MCP marlin\//, '');
+  const bare = (name || '').replace(/^mcp__marlin__|^mcp_marlin_|^MCP marlin\//, '');
   if (bare === 'task') return 'Task';
   if (bare === 'task_batch') return 'Tasks';
   if (name === 'plan_update') return 'Plan';
@@ -575,7 +575,7 @@ export function toolDisplayArg(name, argsJson, cwd) {
 }
 
 export function marlinTool(name) {
-  const bare = (name || '').replace(/^mcp__marlin__|^MCP marlin\//, '');
+  const bare = (name || '').replace(/^mcp__marlin__|^mcp_marlin_|^MCP marlin\//, '');
   return (
     {
       sessions: 'list',
@@ -628,7 +628,12 @@ export function marlinToolLine(name, argsJson, done, sessionsCache = []) {
 }
 
 export function isAskUserTool(name) {
-  return name === 'ask_user' || name === 'mcp__marlin__ask_user' || name === 'MCP marlin/ask_user';
+  return (
+    name === 'ask_user' ||
+    name === 'mcp__marlin__ask_user' ||
+    name === 'mcp_marlin_ask_user' ||
+    name === 'MCP marlin/ask_user'
+  );
 }
 
 export function questionArgs(argsJson) {

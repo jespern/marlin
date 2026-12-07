@@ -1151,7 +1151,7 @@ pub const MarlinTool = enum { list, read, message, wait, show_image };
 /// show_image, under each backend's name, like isAskUserTool.
 pub fn marlinTool(name: []const u8) ?MarlinTool {
     var bare = name;
-    for ([_][]const u8{ "mcp__marlin__", "MCP marlin/" }) |prefix| {
+    for ([_][]const u8{ "mcp__marlin__", "mcp_marlin_", "MCP marlin/" }) |prefix| {
         if (std.mem.startsWith(u8, name, prefix)) bare = name[prefix.len..];
     }
     const table = [_]struct { []const u8, MarlinTool }{
@@ -1500,6 +1500,7 @@ fn marlinStatusText(arena: std.mem.Allocator, line: MarlinToolLine) ![]const u8 
 pub fn isAskUserTool(name: []const u8) bool {
     return std.mem.eql(u8, name, "ask_user") or
         std.mem.eql(u8, name, "mcp__marlin__ask_user") or
+        std.mem.eql(u8, name, "mcp_marlin_ask_user") or
         std.mem.eql(u8, name, "MCP marlin/ask_user");
 }
 
@@ -3333,9 +3334,11 @@ pub fn toolDisplayName(tool_name: []const u8) []const u8 {
     if (std.ascii.eqlIgnoreCase(tool_name, "websearch")) return "Search";
     if (std.ascii.eqlIgnoreCase(tool_name, "task") or
         std.mem.eql(u8, tool_name, "mcp__marlin__task") or
+        std.mem.eql(u8, tool_name, "mcp_marlin_task") or
         std.mem.eql(u8, tool_name, "MCP marlin/task")) return "Task";
     if (std.mem.eql(u8, tool_name, "task_batch") or
         std.mem.eql(u8, tool_name, "mcp__marlin__task_batch") or
+        std.mem.eql(u8, tool_name, "mcp_marlin_task_batch") or
         std.mem.eql(u8, tool_name, "MCP marlin/task_batch")) return "Tasks";
     if (std.mem.eql(u8, tool_name, "plan_update")) return "Plan";
     return tool_name;

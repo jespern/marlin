@@ -218,23 +218,24 @@ pub fn ccAutoAllow(
     tool_name: []const u8,
     input_json: []const u8,
 ) bool {
-    const path_read_tools = [_][]const u8{ "Read", "Glob", "Grep", "LS", "NotebookRead", "mcp__marlin__show_image" };
+    const path_read_tools = [_][]const u8{ "Read", "Glob", "Grep", "LS", "NotebookRead", "mcp__marlin__show_image", "mcp_marlin_show_image" };
     for (path_read_tools) |name| {
         if (std.mem.eql(u8, tool_name, name)) {
             return !ccReadTouchesProtected(gpa, io, cwd, input_json);
         }
     }
     const read_only = [_][]const u8{
-        "WebFetch",              "WebSearch",               "Task",                      "ExitPlanMode",                 "TodoWrite",
+        "WebFetch",                      "WebSearch",               "Task",                    "ExitPlanMode",               "TodoWrite",
         // marlin's own bridge picker: the call IS a question to the user,
         // so approving it first would just ask twice.
-        "mcp__marlin__ask_user",
+        "mcp__marlin__ask_user",         "mcp_marlin_ask_user",
         // Other sessions (tools/sessions.zig): never gated, by choice; the
         // hop and per-turn limits bound them.
-        "mcp__marlin__sessions",   "mcp__marlin__read_session", "mcp__marlin__message_session", "mcp__marlin__wait_for_session",
+            "mcp__marlin__sessions",   "mcp__marlin__read_session",  "mcp__marlin__message_session",
+        "mcp__marlin__wait_for_session", "mcp_marlin_sessions",     "mcp_marlin_read_session", "mcp_marlin_message_session", "mcp_marlin_wait_for_session",
         // Durable read-only child sessions (tools/task.zig): children are
         // read-only by construction, matching native sessions' auto-allow.
-        "mcp__marlin__task",     "mcp__marlin__task_batch",
+        "mcp__marlin__task",             "mcp__marlin__task_batch", "mcp_marlin_task",         "mcp_marlin_task_batch",
     };
     for (read_only) |name| if (std.mem.eql(u8, tool_name, name)) return true;
 
@@ -291,9 +292,12 @@ pub fn ccPlanModeAllow(
         "mcp__marlin__ask_user",     "mcp__marlin__sessions",
         "mcp__marlin__read_session", "mcp__marlin__wait_for_session",
         "mcp__marlin__task",         "mcp__marlin__task_batch",
+        "mcp_marlin_ask_user",       "mcp_marlin_sessions",
+        "mcp_marlin_read_session",   "mcp_marlin_wait_for_session",
+        "mcp_marlin_task",           "mcp_marlin_task_batch",
     };
     for (plan_extras) |name| if (std.mem.eql(u8, tool_name, name)) return true;
-    if (std.mem.eql(u8, tool_name, "mcp__marlin__show_image")) {
+    if (std.mem.eql(u8, tool_name, "mcp__marlin__show_image") or std.mem.eql(u8, tool_name, "mcp_marlin_show_image")) {
         return !ccReadTouchesProtected(gpa, io, cwd, input_json);
     }
     return false;

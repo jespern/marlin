@@ -21,6 +21,7 @@ const context = @import("../context.zig");
 const permissions = @import("../permissions.zig");
 const claude_code = @import("../provider/claude_code.zig");
 const agy = @import("../provider/agy.zig");
+const show_image = @import("../tools/show_image.zig");
 const build_options = @import("build_options");
 
 const loop = @import("../loop.zig");
@@ -417,20 +418,78 @@ const Calls = struct {
 };
 
 /// Images in a tool call's content (show_image through Marlin's bridge).
-fn resultImages(arena: std.mem.Allocator, update: std.json.Value) ![]const claude_code.ResultImage {
-    const content = agy.field(update, "content") orelse return &.{};
-    if (content != .array) return &.{};
+/// Antigravity sends inline base64 images for small payloads, and offloads
+/// larger MCP image results to disk with `[Resource offloaded to file://…]`
+/// markers in the text body; load those PNG/JPEG files so Marlin renders them
+/// inline identically across TUI and phone.
+pub fn resultImagesWithOffload(
+    arena: std.mem.Allocator,
+    io: Io,
+    update: std.json.Value,
+    raw_body: []const u8,
+    cwd: []const u8,
+    completed: bool,
+) ![]const claude_code.ResultImage {
     var out: std.ArrayList(claude_code.ResultImage) = .empty;
-    for (content.array.items) |item| {
-        if (!std.mem.eql(u8, agy.strField(item, "type") orelse "", "content")) continue;
-        const inner = agy.field(item, "content") orelse continue;
-        if (!std.mem.eql(u8, agy.strField(inner, "type") orelse "", "image")) continue;
-        try out.append(arena, .{
-            .media_type = agy.strField(inner, "mimeType") orelse continue,
-            .data_base64 = agy.strField(inner, "data") orelse continue,
-        });
+    if (agy.field(update, "content")) |content| if (content == .array) {
+        for (content.array.items) |item| {
+            if (!std.mem.eql(u8, agy.strField(item, "type") orelse "", "content")) continue;
+            const inner = agy.field(item, "content") orelse continue;
+            if (!std.mem.eql(u8, agy.strField(inner, "type") orelse "", "image")) continue;
+            try out.append(arena, .{
+                .media_type = agy.strField(inner, "mimeType") orelse continue,
+                .data_base64 = agy.strField(inner, "data") orelse continue,
+            });
+        }
+    };
+    if (out.items.len > 0 or !completed) return out.items;
+
+    // Scan for Antigravity's `[Resource offloaded to file://<path>]` lines.
+    const marker = "[Resource offloaded to file://";
+    var cursor: usize = 0;
+    while (std.mem.indexOfPos(u8, raw_body, cursor, marker)) |pos| {
+        const start = pos + marker.len;
+        const end = std.mem.indexOfScalarPos(u8, raw_body, start, ']') orelse break;
+        cursor = end + 1;
+        const raw_path = raw_body[start..end];
+        try appendLoadedImage(arena, io, &out, raw_path, cwd);
+    }
+
+    // Fallback: if show_image completed with no inline or offloaded image,
+    // load the path argument directly from rawInput.
+    if (out.items.len == 0 and isShowImageToolName(agy.toolName(update))) {
+        if (agy.field(update, "rawInput")) |input| {
+            if (agy.strField(input, "path")) |path| {
+                try appendLoadedImage(arena, io, &out, path, cwd);
+            }
+        }
     }
     return out.items;
+}
+
+fn isShowImageToolName(name: []const u8) bool {
+    return std.mem.eql(u8, name, "show_image") or
+        std.mem.eql(u8, name, "mcp_marlin_show_image") or
+        std.mem.eql(u8, name, "mcp__marlin__show_image") or
+        std.mem.eql(u8, name, "MCP marlin/show_image");
+}
+
+fn appendLoadedImage(
+    arena: std.mem.Allocator,
+    io: Io,
+    out: *std.ArrayList(claude_code.ResultImage),
+    path: []const u8,
+    cwd: []const u8,
+) !void {
+    if (path.len == 0) return;
+    const loaded = show_image.load(arena, io, path, cwd) catch return;
+    const enc_len = std.base64.standard.Encoder.calcSize(loaded.bytes.len);
+    const b64 = try arena.alloc(u8, enc_len);
+    _ = std.base64.standard.Encoder.encode(b64, loaded.bytes);
+    try out.append(arena, .{
+        .media_type = loaded.mime,
+        .data_base64 = b64,
+    });
 }
 
 fn startCall(
@@ -460,6 +519,7 @@ fn startCall(
 fn finishCall(
     gpa: std.mem.Allocator,
     arena: std.mem.Allocator,
+    io: Io,
     ap: *Appender,
     opts: RunOpts,
     calls: *Calls,
@@ -473,14 +533,15 @@ fn finishCall(
     bg_watch.noteCommandFinish(id);
     noteSubagentTool(bg_watch, update);
     activity.finish(id);
-    const images = try resultImages(arena, update);
+    const completed = std.mem.eql(u8, status, "completed");
     const raw_body = try agy.toolBody(arena, update);
+    const images = try resultImagesWithOffload(arena, io, update, raw_body, opts.cwd, completed);
     const redacted = try permissions.redactSecrets(gpa, opts.secrets, raw_body);
     defer if (redacted) |value| gpa.free(value);
     const body = redacted orelse raw_body;
     try shared.appendGuestResult(gpa, ap, .{
         .call_id = id,
-        .status = if (std.mem.eql(u8, status, "completed")) .ok else .err,
+        .status = if (completed) .ok else .err,
         .inline_body = body[0..@min(body.len, opts.cfg.inline_tool_cap_bytes)],
         .full_body_ref = null,
     }, images);
@@ -552,7 +613,7 @@ fn handleUpdate(
         const status = agy.strField(update, "status") orelse "";
         if (std.mem.eql(u8, status, "completed") or std.mem.eql(u8, status, "failed")) {
             if (!calls.started.contains(id)) return .{};
-            try finishCall(gpa, arena, ap, opts, calls, activity, bg_watch, update, id, status);
+            try finishCall(gpa, arena, io, ap, opts, calls, activity, bg_watch, update, id, status);
         }
         return .{ .is_work = true };
     } else if (std.mem.eql(u8, kind, "usage_update")) {
