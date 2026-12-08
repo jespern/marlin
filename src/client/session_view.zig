@@ -91,6 +91,8 @@ pub const SessionView = struct {
     /// Images staged for this session's draft. They belong to the draft, not
     /// the client: switching tabs must not carry them into another session.
     attachments: std.ArrayList(media.Pending) = .empty,
+    /// Next 1-based placeholder id for newly staged images in this draft.
+    next_attachment_id: usize = 1,
     /// The draft text the daemon holds for this session, as last sent or
     /// received, so a sync sends only a change (App.syncDraft).
     draft_synced: std.ArrayList(u8) = .empty,

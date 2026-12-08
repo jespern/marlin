@@ -2331,6 +2331,132 @@ test "staging images inserts numbered prompt placeholders" {
     try std.testing.expectEqual(@as(usize, 2), app.view.attachments.items.len);
 }
 
+test "deleting an image placeholder removes the block atomically and drops it from submit" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var output: std.Io.Writer.Allocating = .init(gpa);
+    defer output.deinit();
+    var conn: attach.Conn = undefined;
+    conn.gpa = gpa;
+    conn.writer = &output.writer;
+    var app = App{
+        .gpa = gpa,
+        .io = threaded.io(),
+        .conn = &conn,
+        .view = .{ .sid = 1, .editor = Editor.init(gpa) },
+    };
+    defer app.deinit();
+
+    // Paste image #1, delete trailing space + whole [image #1] block, submit plain text -> 0 attachments.
+    app.addAttachment(.{
+        .name = try gpa.dupe(u8, "one.png"),
+        .mime = try gpa.dupe(u8, "image/png"),
+        .data_base64 = try gpa.dupe(u8, "T05F"),
+    });
+    try std.testing.expectEqualStrings("[image #1] ", app.view.editor.text.items);
+    try handleKey(&app, .{ .codepoint = vaxis.Key.backspace });
+    try std.testing.expectEqualStrings("[image #1]", app.view.editor.text.items);
+    try handleKey(&app, .{ .codepoint = vaxis.Key.backspace });
+    try std.testing.expectEqualStrings("", app.view.editor.text.items);
+    try std.testing.expectEqual(@as(usize, 0), app.view.attachments.items.len);
+
+    // Submitting an empty prompt after deleting the only image sends nothing.
+    try handleKey(&app, .{ .codepoint = vaxis.Key.enter });
+    try std.testing.expectEqual(@as(usize, 0), output.written().len);
+
+    // Submitting text after deleting the image sends only the text.
+    app.view.editor.insertSlice("just text");
+    try handleKey(&app, .{ .codepoint = vaxis.Key.enter });
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const first_line = std.mem.trimEnd(u8, output.written(), "\n");
+    const first_msg = try proto.decode(proto.ClientMsg, arena.allocator(), first_line);
+    try std.testing.expectEqualStrings("just text", first_msg.input.text);
+    try std.testing.expectEqual(@as(usize, 0), first_msg.input.attachments.len);
+
+    // Paste two images, delete [image #1], keep [image #2] -> only #2 is uploaded and its label is stripped.
+    output.clearRetainingCapacity();
+    app.view.state = .idle;
+    app.addAttachment(.{
+        .name = try gpa.dupe(u8, "first.png"),
+        .mime = try gpa.dupe(u8, "image/png"),
+        .data_base64 = try gpa.dupe(u8, "RklSU1Q="),
+    });
+    app.addAttachment(.{
+        .name = try gpa.dupe(u8, "second.png"),
+        .mime = try gpa.dupe(u8, "image/png"),
+        .data_base64 = try gpa.dupe(u8, "U0VDT05E"),
+    });
+    try std.testing.expectEqualStrings("[image #1] [image #2] ", app.view.editor.text.items);
+    app.view.editor.cursor = 0;
+    try handleKey(&app, .{ .codepoint = vaxis.Key.delete });
+    try std.testing.expectEqualStrings(" [image #2] ", app.view.editor.text.items);
+    app.view.editor.moveLineEnd();
+    app.view.editor.insertSlice("only second");
+    try handleKey(&app, .{ .codepoint = vaxis.Key.enter });
+    const second_line = std.mem.trimEnd(u8, output.written(), "\n");
+    const second_msg = try proto.decode(proto.ClientMsg, arena.allocator(), second_line);
+    try std.testing.expectEqualStrings("only second", second_msg.input.text);
+    try std.testing.expectEqual(@as(usize, 1), second_msg.input.attachments.len);
+    try std.testing.expectEqualStrings("second.png", second_msg.input.attachments[0].name);
+    try std.testing.expectEqualStrings("U0VDT05E", second_msg.input.attachments[0].data_base64);
+
+    // Ctrl+U followed by Esc u (undo) brings the image back and submits it.
+    output.clearRetainingCapacity();
+    app.view.state = .idle;
+    app.addAttachment(.{
+        .name = try gpa.dupe(u8, "undo.png"),
+        .mime = try gpa.dupe(u8, "image/png"),
+        .data_base64 = try gpa.dupe(u8, "VU5ETw=="),
+    });
+    try handleKey(&app, .{ .codepoint = 'u', .mods = .{ .ctrl = true } });
+    try std.testing.expectEqualStrings("", app.view.editor.text.items);
+    try handleKey(&app, .{ .codepoint = vaxis.Key.escape });
+    try handleKey(&app, .{ .codepoint = 'u' });
+    try std.testing.expectEqualStrings("[image #1] ", app.view.editor.text.items);
+    app.mode = .insert;
+    app.view.editor.insertSlice("restored");
+    try handleKey(&app, .{ .codepoint = vaxis.Key.enter });
+    const third_line = std.mem.trimEnd(u8, output.written(), "\n");
+    const third_msg = try proto.decode(proto.ClientMsg, arena.allocator(), third_line);
+    try std.testing.expectEqualStrings("restored", third_msg.input.text);
+    try std.testing.expectEqual(@as(usize, 1), third_msg.input.attachments.len);
+    try std.testing.expectEqualStrings("undo.png", third_msg.input.attachments[0].name);
+
+    // Deleting one of four images frees a slot for a new attachment, and submitting
+    // recalled history does not carry a stashed draft's image with it.
+    output.clearRetainingCapacity();
+    app.view.state = .idle;
+    app.view.editor.pushHistory("previous prompt");
+    for (0..4) |_| {
+        app.addAttachment(.{
+            .name = try gpa.dupe(u8, "slot.png"),
+            .mime = try gpa.dupe(u8, "image/png"),
+            .data_base64 = try gpa.dupe(u8, "U0xPVA=="),
+        });
+    }
+    try std.testing.expectEqual(@as(usize, 4), app.activeAttachmentCount());
+    // Delete the 4th placeholder (trailing space + [image #4]) to free one slot.
+    try handleKey(&app, .{ .codepoint = vaxis.Key.backspace });
+    try handleKey(&app, .{ .codepoint = vaxis.Key.backspace });
+    try std.testing.expectEqual(@as(usize, 3), app.activeAttachmentCount());
+    app.addAttachment(.{
+        .name = try gpa.dupe(u8, "fifth.png"),
+        .mime = try gpa.dupe(u8, "image/png"),
+        .data_base64 = try gpa.dupe(u8, "RklGVEg="),
+    });
+    try std.testing.expectEqual(@as(usize, 4), app.activeAttachmentCount());
+    // Recall history with Up and submit -> sends history text with 0 attachments.
+    try handleKey(&app, .{ .codepoint = vaxis.Key.up });
+    try std.testing.expectEqualStrings("previous prompt", app.view.editor.text.items);
+    try handleKey(&app, .{ .codepoint = vaxis.Key.enter });
+    const fourth_line = std.mem.trimEnd(u8, output.written(), "\n");
+    const fourth_msg = try proto.decode(proto.ClientMsg, arena.allocator(), fourth_line);
+    try std.testing.expectEqualStrings("previous prompt", fourth_msg.input.text);
+    try std.testing.expectEqual(@as(usize, 0), fourth_msg.input.attachments.len);
+}
+
 test "Ctrl+D aliases Ctrl+W at an empty input prompt but keeps normal-mode scrolling" {
     const gpa = std.testing.allocator;
     var threaded: std.Io.Threaded = .init(gpa, .{});

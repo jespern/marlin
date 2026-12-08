@@ -15,6 +15,7 @@ pub const mac_clipboard_script =
 ;
 
 pub const Pending = struct {
+    id: usize = 0,
     name: []u8,
     mime: []u8,
     data_base64: []u8,

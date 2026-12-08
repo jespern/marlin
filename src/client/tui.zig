@@ -1011,24 +1011,57 @@ pub const App = struct {
     pub fn clearAttachments(self: *App) void {
         for (self.view.attachments.items) |*attachment| attachment.deinit(self.gpa);
         self.view.attachments.clearRetainingCapacity();
+        self.view.next_attachment_id = 1;
+        self.view.editor.clearImageIds();
+    }
+
+    pub fn activeAttachmentCount(self: *const App) usize {
+        var count: usize = 0;
+        for (self.view.attachments.items) |attachment| {
+            if (attachment.id == 0 or Editor.containsImagePlaceholder(self.view.editor.text.items, attachment.id)) {
+                count += 1;
+            }
+        }
+        return count;
+    }
+
+    pub fn pruneUnreachableAttachments(self: *App) void {
+        if (self.view.attachments.items.len == 0) return;
+        var i: usize = 0;
+        while (i < self.view.attachments.items.len) {
+            const id = self.view.attachments.items[i].id;
+            if (id != 0 and !self.view.editor.referencesImageId(id)) {
+                var removed = self.view.attachments.orderedRemove(i);
+                removed.deinit(self.gpa);
+                self.view.editor.removeImageId(id);
+                continue;
+            }
+            i += 1;
+        }
+        if (self.view.attachments.items.len == 0) {
+            self.view.next_attachment_id = 1;
+        }
     }
 
     pub fn addAttachment(self: *App, pending_value: media.Pending) void {
         var pending = pending_value;
-        if (self.view.attachments.items.len >= 4) {
+        self.pruneUnreachableAttachments();
+        if (self.activeAttachmentCount() >= 4) {
             pending.deinit(self.gpa);
             self.setNotice("at most four images may be attached to one message", .{});
             return;
         }
+        pending.id = self.view.next_attachment_id;
+        self.view.next_attachment_id += 1;
         self.view.attachments.append(self.gpa, pending) catch {
             pending.deinit(self.gpa);
             self.setNotice("could not stage image", .{});
             return;
         };
-        self.view.editor.insertImagePlaceholder(self.view.attachments.items.len);
+        self.view.editor.insertImagePlaceholder(pending.id);
         self.setNotice("attached {s} · {d}/4 · Ctrl+V or /attach adds another", .{
             self.view.attachments.items[self.view.attachments.items.len - 1].name,
-            self.view.attachments.items.len,
+            self.activeAttachmentCount(),
         });
     }
 
@@ -2813,6 +2846,33 @@ pub const App = struct {
         self.submitInputWithOptions(text, true);
     }
 
+    /// Take the composer's draft, keep only staged images whose `[image #N]`
+    /// placeholder is still present in the draft text, strip those intact
+    /// placeholders, and submit.
+    pub fn submitComposer(self: *App, immediate: bool) !void {
+        if (self.inputBlockedDuringReconnect(self.view.editor.text.items)) return;
+        var active_ids_buf: [4]usize = undefined;
+        var active_len: usize = 0;
+        var i: usize = 0;
+        while (i < self.view.attachments.items.len) {
+            const id = self.view.attachments.items[i].id;
+            if (id == 0 or Editor.containsImagePlaceholder(self.view.editor.text.items, id)) {
+                if (id != 0 and active_len < active_ids_buf.len) {
+                    active_ids_buf[active_len] = id;
+                    active_len += 1;
+                }
+                i += 1;
+            } else {
+                var removed = self.view.attachments.orderedRemove(i);
+                removed.deinit(self.gpa);
+            }
+        }
+        if (self.view.attachments.items.len == 0) self.view.next_attachment_id = 1;
+        const text = try self.view.editor.takeExpandedWithImageIds(active_ids_buf[0..active_len]);
+        defer self.gpa.free(text);
+        self.submitInputWithOptions(text, immediate);
+    }
+
     /// Ctrl+Enter with an empty composer while messages are queued: interrupt
     /// the active turn and immediately run the queued message.
     pub fn sendQueuedNow(self: *App) void {
@@ -2886,13 +2946,14 @@ pub const App = struct {
         }
         const was_busy = self.view.state == .running or self.view.state == .awaiting_approval;
         var uploads_buf: [4]proto.AttachmentUpload = undefined;
-        for (self.view.attachments.items, 0..) |attachment, i| uploads_buf[i] = .{
+        const upload_count = @min(self.view.attachments.items.len, uploads_buf.len);
+        for (self.view.attachments.items[0..upload_count], 0..) |attachment, i| uploads_buf[i] = .{
             .name = attachment.name,
             .mime = attachment.mime,
             .data_base64 = attachment.data_base64,
         };
-        const uploads = uploads_buf[0..self.view.attachments.items.len];
-        const attachment_label = pendingMediaLabel(self.gpa, self.view.attachments.items) catch null;
+        const uploads = uploads_buf[0..upload_count];
+        const attachment_label = pendingMediaLabel(self.gpa, self.view.attachments.items[0..upload_count]) catch null;
         defer if (attachment_label) |label| self.gpa.free(label);
         const request_id = self.next_input_request_id;
         self.next_input_request_id +%= 1;

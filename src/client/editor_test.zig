@@ -9,6 +9,7 @@ const Editor = editor.Editor;
 const clear = editor.clear;
 const deinit = editor.deinit;
 const deleteAfter = editor.deleteAfter;
+const deleteBefore = editor.deleteBefore;
 const deleteRange = editor.deleteRange;
 const deleteToLineStart = editor.deleteToLineStart;
 const deleteWordAfter = editor.deleteWordAfter;
@@ -33,6 +34,7 @@ const max_history_entry_bytes = editor.max_history_entry_bytes;
 const moveDown = editor.moveDown;
 const moveLeft = editor.moveLeft;
 const moveLineStart = editor.moveLineStart;
+const moveRight = editor.moveRight;
 const moveUp = editor.moveUp;
 const moveWordLeft = editor.moveWordLeft;
 const moveWordRight = editor.moveWordRight;
@@ -141,6 +143,56 @@ test "image placeholder without a staged attachment remains literal" {
     const out = try ed.takeExpandedWithImages(1);
     defer testing.allocator.free(out);
     try testing.expectEqualStrings("look [image #2]", out);
+}
+
+test "image and paste chips move and delete as atomic blocks" {
+    var ed = Editor.init(testing.allocator);
+    defer ed.deinit();
+    ed.insertSlice("see");
+    ed.insertImagePlaceholder(1);
+    try testing.expectEqualStrings("see [image #1] ", ed.text.items);
+
+    // Backspace eats the trailing space, then removes the whole [image #1] block in one press.
+    ed.deleteBefore();
+    try testing.expectEqualStrings("see [image #1]", ed.text.items);
+    ed.deleteBefore();
+    try testing.expectEqualStrings("see ", ed.text.items);
+
+    // Forward delete at '[' removes the whole block; Left/Right step over it atomically.
+    ed.insertImagePlaceholder(2);
+    ed.insertSlice("end");
+    try testing.expectEqualStrings("see [image #2] end", ed.text.items);
+    ed.cursor = "see [image #2]".len;
+    ed.moveLeft();
+    try testing.expectEqual(@as(usize, "see ".len), ed.cursor);
+    ed.moveRight();
+    try testing.expectEqual(@as(usize, "see [image #2]".len), ed.cursor);
+    ed.moveLeft();
+    ed.deleteAfter();
+    try testing.expectEqualStrings("see  end", ed.text.items);
+
+    // Word deletes (Option+Backspace / Ctrl+W) and vim ranges expand over partially overlapped chips.
+    ed.clear();
+    ed.insertSlice("before");
+    ed.insertImagePlaceholder(1);
+    ed.deleteWordBefore();
+    try testing.expectEqualStrings("before ", ed.text.items);
+
+    ed.insertImagePlaceholder(2);
+    ed.deleteWordBeforeWhitespace();
+    try testing.expectEqualStrings("before ", ed.text.items);
+
+    // Paste chips are atomic too, while unbacked literal "[image #9]" still deletes char by char.
+    ed.clear();
+    var big: [600]u8 = undefined;
+    @memset(&big, 'x');
+    ed.paste(&big);
+    ed.deleteBefore();
+    try testing.expectEqualStrings("", ed.text.items);
+
+    ed.insertSlice("[image #9]");
+    ed.deleteBefore();
+    try testing.expectEqualStrings("[image #9", ed.text.items);
 }
 
 test "history walk saves and restores draft" {

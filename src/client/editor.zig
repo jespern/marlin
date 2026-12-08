@@ -32,6 +32,8 @@ text: std.ArrayList(u8) = .empty,
 cursor: usize = 0,
 /// Raw paste payloads, 1-indexed by chip label.
 pastes: std.ArrayList([]u8) = .empty,
+/// Staged image placeholder ids currently known to this draft.
+image_ids: std.ArrayList(usize) = .empty,
 /// Previous submissions, oldest first.
 history: std.ArrayList([]u8) = .empty,
 history_bytes: usize = 0,
@@ -65,6 +67,7 @@ pub fn deinit(self: *Editor) void {
     self.text.deinit(self.gpa);
     for (self.pastes.items) |p| self.gpa.free(p);
     self.pastes.deinit(self.gpa);
+    self.image_ids.deinit(self.gpa);
     for (self.history.items) |h| self.gpa.free(h);
     self.history.deinit(self.gpa);
     if (self.draft) |d| self.gpa.free(d);
@@ -213,23 +216,68 @@ pub fn paste(self: *Editor, data: []const u8) void {
 pub fn insertImagePlaceholder(self: *Editor, index: usize) void {
     var label_buf: [32]u8 = undefined;
     const label = std.fmt.bufPrint(&label_buf, "[image #{d}]", .{index}) catch return;
+    if (!self.hasImageId(index)) {
+        self.image_ids.append(self.gpa, index) catch {};
+    }
     if (self.cursor > 0 and !std.ascii.isWhitespace(self.text.items[self.cursor - 1])) self.insertSlice(" ");
     self.insertSlice(label);
     if (self.cursor == self.text.items.len or !std.ascii.isWhitespace(self.text.items[self.cursor])) self.insertSlice(" ");
+}
+
+pub fn hasImageId(self: *const Editor, id: usize) bool {
+    return std.mem.indexOfScalar(usize, self.image_ids.items, id) != null;
+}
+
+pub fn removeImageId(self: *Editor, id: usize) void {
+    if (std.mem.indexOfScalar(usize, self.image_ids.items, id)) |idx| {
+        _ = self.image_ids.swapRemove(idx);
+    }
+}
+
+pub fn clearImageIds(self: *Editor) void {
+    self.image_ids.clearRetainingCapacity();
+}
+
+pub fn containsImagePlaceholder(text: []const u8, id: usize) bool {
+    var i: usize = 0;
+    while (i < text.len) : (i += 1) {
+        if (text[i] == '[' and std.mem.startsWith(u8, text[i..], "[image #")) {
+            if (parseImageLabel(text[i..])) |image| {
+                if (image.index == id) return true;
+                i += image.label_len - 1;
+            }
+        }
+    }
+    return false;
+}
+
+pub fn referencesImageId(self: *const Editor, id: usize) bool {
+    if (containsImagePlaceholder(self.text.items, id)) return true;
+    if (self.draft) |d| if (containsImagePlaceholder(d, id)) return true;
+    for (self.undo_stack.items) |st| if (containsImagePlaceholder(st.text, id)) return true;
+    for (self.redo_stack.items) |st| if (containsImagePlaceholder(st.text, id)) return true;
+    return false;
 }
 
 /// Submit-time expansion replaces text-paste chips and removes image
 /// placeholders backed by the staged attachment count. Caller owns the
 /// returned slice. Resets the editor.
 pub fn takeExpandedWithImages(self: *Editor, image_count: usize) ![]u8 {
-    return self.takeExpandedImpl(image_count, false);
+    return self.takeExpandedImpl(null, image_count, false);
+}
+
+/// Submit-time expansion that strips only the exact staged image placeholder
+/// ids still attached to this draft. Caller owns the returned slice. Resets
+/// the editor.
+pub fn takeExpandedWithImageIds(self: *Editor, active_ids: []const usize) ![]u8 {
+    return self.takeExpandedImpl(active_ids, 0, false);
 }
 
 pub fn takeExpandedSensitive(self: *Editor) ![]u8 {
-    return self.takeExpandedImpl(0, true);
+    return self.takeExpandedImpl(null, 0, true);
 }
 
-fn takeExpandedImpl(self: *Editor, image_count: usize, sensitive: bool) ![]u8 {
+fn takeExpandedImpl(self: *Editor, active_ids: ?[]const usize, image_count: usize, sensitive: bool) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(self.gpa);
     const t = self.text.items;
@@ -245,7 +293,11 @@ fn takeExpandedImpl(self: *Editor, image_count: usize, sensitive: bool) ![]u8 {
             }
         } else if (t[i] == '[' and std.mem.startsWith(u8, t[i..], "[image #")) {
             if (parseImageLabel(t[i..])) |image| {
-                if (image.index >= 1 and image.index <= image_count) {
+                const is_active = if (active_ids) |ids|
+                    std.mem.indexOfScalar(usize, ids, image.index) != null
+                else
+                    image.index >= 1 and image.index <= image_count;
+                if (is_active) {
                     i += image.label_len;
                     if (out.items.len > 0 and std.ascii.isWhitespace(out.items[out.items.len - 1])) {
                         while (i < t.len and std.ascii.isWhitespace(t[i])) : (i += 1) {}
@@ -340,6 +392,7 @@ fn clearImpl(self: *Editor, sensitive: bool) void {
         self.gpa.free(p);
     }
     self.pastes.clearRetainingCapacity();
+    self.image_ids.clearRetainingCapacity();
 }
 
 // ---------------------------------------------------------------- editing --
@@ -368,13 +421,78 @@ fn nextCpEnd(t: []const u8, i: usize) usize {
     return @min(i + len, t.len);
 }
 
+fn nextChip(self: *const Editor, from: usize) ?Range {
+    const t = self.text.items;
+    var i = from;
+    while (i < t.len) : (i += 1) {
+        if (t[i] != '[') continue;
+        if (std.mem.startsWith(u8, t[i..], "[paste #")) {
+            if (parseChipLabel(t[i..])) |chip| {
+                if (chip.index >= 1 and chip.index <= self.pastes.items.len) {
+                    return .{ .start = i, .end = i + chip.label_len };
+                }
+            }
+        } else if (std.mem.startsWith(u8, t[i..], "[image #")) {
+            if (parseImageLabel(t[i..])) |image| {
+                if (self.hasImageId(image.index)) {
+                    return .{ .start = i, .end = i + image.label_len };
+                }
+            }
+        }
+    }
+    return null;
+}
+
+/// Live chip strictly containing byte offset `pos`.
+fn chipContaining(self: *const Editor, pos: usize) ?Range {
+    var i: usize = 0;
+    while (self.nextChip(i)) |chip| {
+        if (chip.start < pos and pos < chip.end) return chip;
+        if (chip.start >= pos) break;
+        i = chip.end;
+    }
+    return null;
+}
+
+/// Live chip covering byte offset `pos` (including its opening '[').
+fn chipAt(self: *const Editor, pos: usize) ?Range {
+    var i: usize = 0;
+    while (self.nextChip(i)) |chip| {
+        if (chip.start <= pos and pos < chip.end) return chip;
+        if (chip.start > pos) break;
+        i = chip.end;
+    }
+    return null;
+}
+
+/// Expand [start, end) so no live chip is partially deleted.
+fn expandRangeOverChips(self: *const Editor, start: usize, end: usize) Range {
+    const t = self.text.items;
+    var lo = @min(start, t.len);
+    var hi = @min(@max(end, lo), t.len);
+    if (hi == lo) return .{ .start = lo, .end = hi };
+    var i: usize = 0;
+    while (self.nextChip(i)) |chip| {
+        if (lo < chip.end and hi > chip.start) {
+            lo = @min(lo, chip.start);
+            hi = @max(hi, chip.end);
+        }
+        i = chip.end;
+    }
+    return .{ .start = lo, .end = hi };
+}
+
 pub fn moveLeft(self: *Editor) void {
-    self.cursor = prevCpStart(self.text.items, self.cursor);
+    var next = prevCpStart(self.text.items, self.cursor);
+    if (self.chipContaining(next)) |chip| next = chip.start;
+    self.cursor = next;
     self.goal_col = null;
 }
 
 pub fn moveRight(self: *Editor) void {
-    self.cursor = nextCpEnd(self.text.items, self.cursor);
+    var next = nextCpEnd(self.text.items, self.cursor);
+    if (self.chipContaining(next)) |chip| next = chip.end;
+    self.cursor = next;
     self.goal_col = null;
 }
 
@@ -383,7 +501,9 @@ pub fn moveRight(self: *Editor) void {
 /// punctuation and whitespace are boundaries. This follows readline's
 /// backward-word behavior: skip boundaries, then skip the word itself.
 pub fn moveWordLeft(self: *Editor) void {
-    self.cursor = wordStartBefore(self.text.items, self.cursor);
+    var next = wordStartBefore(self.text.items, self.cursor);
+    if (self.chipContaining(next)) |chip| next = chip.start;
+    self.cursor = next;
     self.goal_col = null;
 }
 
@@ -404,7 +524,9 @@ fn wordStartBefore(t: []const u8, cursor: usize) usize {
 
 /// Option+Right / Alt+F: move to the end of the next word.
 pub fn moveWordRight(self: *Editor) void {
-    self.cursor = wordEndAfter(self.text.items, self.cursor);
+    var next = wordEndAfter(self.text.items, self.cursor);
+    if (self.chipContaining(next)) |chip| next = chip.end;
+    self.cursor = next;
     self.goal_col = null;
 }
 
@@ -432,17 +554,14 @@ fn isWordCodepoint(bytes: []const u8) bool {
 pub fn deleteBefore(self: *Editor) void {
     if (self.cursor == 0) return;
     const start = prevCpStart(self.text.items, self.cursor);
-    self.text.replaceRange(self.gpa, start, self.cursor - start, "") catch return;
-    self.cursor = start;
-    self.goal_col = null;
+    self.deleteRange(start, self.cursor);
 }
 
 pub fn deleteAfter(self: *Editor) void {
     const t = self.text.items;
     if (self.cursor >= t.len) return;
     const end = nextCpEnd(t, self.cursor);
-    self.text.replaceRange(self.gpa, self.cursor, end - self.cursor, "") catch return;
-    self.goal_col = null;
+    self.deleteRange(self.cursor, end);
 }
 
 /// Start of the logical line containing byte offset i.
@@ -510,17 +629,23 @@ fn wordEndAfterBig(t: []const u8, i: usize) usize {
 }
 
 pub fn moveWORDStart(self: *Editor) void {
-    self.cursor = wordStartAfterBig(self.text.items, self.cursor);
+    var next = wordStartAfterBig(self.text.items, self.cursor);
+    if (self.chipContaining(next)) |chip| next = chip.end;
+    self.cursor = next;
     self.goal_col = null;
 }
 
 pub fn moveWORDLeft(self: *Editor) void {
-    self.cursor = wordStartBeforeBig(self.text.items, self.cursor);
+    var next = wordStartBeforeBig(self.text.items, self.cursor);
+    if (self.chipContaining(next)) |chip| next = chip.start;
+    self.cursor = next;
     self.goal_col = null;
 }
 
 pub fn moveWORDEnd(self: *Editor) void {
-    self.cursor = wordEndAfterBig(self.text.items, self.cursor);
+    var next = wordEndAfterBig(self.text.items, self.cursor);
+    if (self.chipContaining(next)) |chip| next = chip.end;
+    self.cursor = next;
     self.goal_col = null;
 }
 
@@ -596,22 +721,19 @@ pub fn moveLineEnd(self: *Editor) void {
 
 pub fn deleteToLineEnd(self: *Editor) void {
     const end = lineEnd(self.text.items, self.cursor);
-    self.text.replaceRange(self.gpa, self.cursor, end - self.cursor, "") catch return;
+    self.deleteRange(self.cursor, end);
 }
 
 pub fn deleteToLineStart(self: *Editor) void {
     const start = lineStart(self.text.items, self.cursor);
-    self.text.replaceRange(self.gpa, start, self.cursor - start, "") catch return;
-    self.cursor = start;
+    self.deleteRange(start, self.cursor);
 }
 
 /// Option+Delete / Alt+Backspace: delete backward using the same word
 /// boundaries as Option+Left.
 pub fn deleteWordBefore(self: *Editor) void {
     const start = wordStartBefore(self.text.items, self.cursor);
-    self.text.replaceRange(self.gpa, start, self.cursor - start, "") catch return;
-    self.cursor = start;
-    self.goal_col = null;
+    self.deleteRange(start, self.cursor);
 }
 
 /// Ctrl+W: delete the whitespace-delimited word before the cursor.
@@ -620,17 +742,14 @@ pub fn deleteWordBeforeWhitespace(self: *Editor) void {
     var i = self.cursor;
     while (i > 0 and isSpace(t[i - 1])) i -= 1;
     while (i > 0 and !isSpace(t[i - 1])) i -= 1;
-    self.text.replaceRange(self.gpa, i, self.cursor - i, "") catch return;
-    self.cursor = i;
-    self.goal_col = null;
+    self.deleteRange(i, self.cursor);
 }
 
 /// Alt+D / Option+Forward Delete: delete forward using the same word
 /// boundaries as Option+Right.
 pub fn deleteWordAfter(self: *Editor) void {
     const end = wordEndAfter(self.text.items, self.cursor);
-    self.text.replaceRange(self.gpa, self.cursor, end - self.cursor, "") catch return;
-    self.goal_col = null;
+    self.deleteRange(self.cursor, end);
 }
 
 fn isSpace(c: u8) bool {
@@ -746,10 +865,14 @@ fn placeCursor(self: *Editor, rows: []const Row, row: usize, goal: usize, width:
     }
     // A soft-wrap boundary belongs to the following row. Stay on the target
     // row when its word-wrapped line is shorter than the desired column.
-    self.cursor = if (i == r.end and row + 1 < rows.len and rows[row + 1].start == r.end and i > r.start)
+    var pos = if (i == r.end and row + 1 < rows.len and rows[row + 1].start == r.end and i > r.start)
         previous
     else
         i;
+    if (self.chipContaining(pos)) |chip| {
+        pos = if (pos - chip.start <= chip.end - pos) chip.start else chip.end;
+    }
+    self.cursor = pos;
 }
 
 /// How many rows the input box needs at `width` (1..max_rows).
@@ -857,14 +980,13 @@ fn drawImpl(
 /// helpers below and consumed by the composer's d/c/y operators.
 pub const Range = struct { start: usize, end: usize };
 
-/// Delete [start, end) and leave the cursor at the excision point.
+/// Delete [start, end) and leave the cursor at the excision point, expanding
+/// over any partially overlapped live placeholder chip.
 pub fn deleteRange(self: *Editor, start: usize, end: usize) void {
-    const t = self.text.items;
-    const lo = @min(start, t.len);
-    const hi = @min(@max(end, lo), t.len);
-    if (hi == lo) return;
-    self.text.replaceRange(self.gpa, lo, hi - lo, "") catch return;
-    self.cursor = lo;
+    const r = self.expandRangeOverChips(start, end);
+    if (r.end == r.start) return;
+    self.text.replaceRange(self.gpa, r.start, r.end - r.start, "") catch return;
+    self.cursor = r.start;
     self.goal_col = null;
 }
 
@@ -1089,7 +1211,9 @@ pub fn redo(self: *Editor) bool {
 
 /// vim `w`: cursor to the start of the NEXT word (moveWordRight is `e`).
 pub fn moveWordStart(self: *Editor) void {
-    self.cursor = self.wordForwardRange().end;
+    var next = self.wordForwardRange().end;
+    if (self.chipContaining(next)) |chip| next = chip.end;
+    self.cursor = next;
     self.goal_col = null;
 }
 
@@ -1154,6 +1278,7 @@ pub fn linesRange(self: *const Editor, count: usize, with_newline: bool) Range {
 pub fn replaceUnderCursor(self: *Editor, replacement: []const u8) void {
     const t = self.text.items;
     if (self.cursor >= t.len or replacement.len == 0) return;
+    if (self.chipAt(self.cursor) != null) return;
     const end = nextCpEnd(t, self.cursor);
     self.text.replaceRange(self.gpa, self.cursor, end - self.cursor, replacement) catch return;
     self.goal_col = null;
@@ -1163,6 +1288,7 @@ pub fn replaceUnderCursor(self: *Editor, replacement: []const u8) void {
 pub fn toggleCaseUnderCursor(self: *Editor) void {
     const t = self.text.items;
     if (self.cursor >= t.len) return;
+    if (self.chipAt(self.cursor) != null) return;
     const ch = t[self.cursor];
     if (std.ascii.isLower(ch)) {
         self.text.items[self.cursor] = std.ascii.toUpper(ch);

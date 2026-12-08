@@ -29,6 +29,7 @@ const completeSuggestion = commands.completeSuggestion;
 const isCommandInput = commands.isCommandInput;
 
 pub fn handleKey(app: *App, key: vaxis.Key) !void {
+    defer app.pruneUnreachableAttachments();
     app.cwd_completion_waiting_key = null;
     // A full-size image is a glance: any key (Esc, q, …) closes it and
     // does nothing else.
@@ -529,9 +530,7 @@ pub fn handleKey(app: *App, key: vaxis.Key) !void {
                     completeSuggestion(ed, suggestion, false);
                     app.command_selection = 0;
                     if (suggestion.submit_on_enter) {
-                        const text = try ed.takeExpandedWithImages(app.view.attachments.items.len);
-                        defer app.gpa.free(text);
-                        app.submitInput(text);
+                        try app.submitComposer(false);
                     }
                     return;
                 }
@@ -542,20 +541,15 @@ pub fn handleKey(app: *App, key: vaxis.Key) !void {
                 app.view.sel_anchor = null;
             } else if (isImmediateEnterKey(key)) {
                 if (app.inputBlockedDuringReconnect(ed.text.items)) return;
-                if (!ed.isEmpty() or app.view.attachments.items.len > 0) {
-                    const text = try ed.takeExpandedWithImages(app.view.attachments.items.len);
-                    defer app.gpa.free(text);
-                    app.submitInputImmediate(text);
+                if (!ed.isEmpty() or app.activeAttachmentCount() > 0) {
+                    try app.submitComposer(true);
                 } else if (app.view.queued.items.len > 0) {
                     app.sendQueuedNow();
                 }
             } else if (isNewlineKey(key)) {
                 ed.insertNewline();
             } else if (isEnterKey(key)) {
-                if (app.inputBlockedDuringReconnect(ed.text.items)) return;
-                const text = try ed.takeExpandedWithImages(app.view.attachments.items.len);
-                defer app.gpa.free(text);
-                app.submitInput(text);
+                try app.submitComposer(false);
             } else if (isPreviousInputRowKey(key)) {
                 // Empty composer: the newest queued message comes back to edit
                 // (as in Claude Code); with none queued, Up walks history.
@@ -581,10 +575,8 @@ pub fn handleKey(app: *App, key: vaxis.Key) !void {
             if (isImmediateEnterKey(key)) {
                 const ed = &app.view.editor;
                 if (app.inputBlockedDuringReconnect(ed.text.items)) return;
-                if (!ed.isEmpty() or app.view.attachments.items.len > 0) {
-                    const text = try ed.takeExpandedWithImages(app.view.attachments.items.len);
-                    defer app.gpa.free(text);
-                    app.submitInputImmediate(text);
+                if (!ed.isEmpty() or app.activeAttachmentCount() > 0) {
+                    try app.submitComposer(true);
                 } else if (app.view.queued.items.len > 0) {
                     app.sendQueuedNow();
                 }
@@ -1102,7 +1094,7 @@ pub fn isNewSessionKey(key: vaxis.Key) bool {
 pub fn isArchiveCurrentKey(app: *const App, key: vaxis.Key) bool {
     return (key.matches('w', .{ .ctrl = true }) or
         (app.mode == .insert and key.matches('d', .{ .ctrl = true }))) and
-        app.view.editor.isEmpty() and app.view.attachments.items.len == 0 and
+        app.view.editor.isEmpty() and app.activeAttachmentCount() == 0 and
         app.copy_cursor == null;
 }
 
