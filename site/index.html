@@ -184,7 +184,7 @@
     text-shadow:-2px 0 rgba(77,136,214,.75), 2px 0 rgba(127,214,194,.4), 0 0 24px rgba(77,136,214,.22);
     animation:shiver 9s steps(1) infinite;
     display:inline-flex; justify-content:center; align-items:baseline;
-    margin-inline:auto; user-select:none;
+    margin-inline:auto;
   }
   .wm-ch{
     display:inline-block;
@@ -848,7 +848,7 @@ $ marlin inspect 63df --json</pre>
     m.querySelectorAll('a[href^="#"]').forEach(function(a){ a.addEventListener('click',function(){ m.open=false; }); });
   })();
 
-  // Hidden m[a]r[lin] -> lain easter egg (click wordmark or type "lain").
+  // Hidden m[a]r[lin] -> lain easter egg (type "lain").
   (function(){
     var wm=document.getElementById('wordmark');
     var kicker=document.getElementById('kicker');
@@ -886,7 +886,6 @@ $ marlin inspect 63df --json</pre>
       applySwap(on);
     }
 
-    wm.addEventListener('click', function(){ setWired(!active); });
     addEventListener('resize', function(){ if(active) applySwap(true); }, {passive:true});
     document.addEventListener('keydown', function(e){
       if(e.key==='Escape' && active){ setWired(false); return; }
