@@ -696,7 +696,7 @@ fn sendInput(app: *App, state: *ShellState, bytes: []const u8) void {
 /// After each frame: show the focused shell's Kitty images over their rows
 /// (or the full-screen grid), and drop what is no longer shown or stored.
 pub fn showImages(app: *App, writer: *std.Io.Writer, arena: std.mem.Allocator) !void {
-    const covered = app.picker != null or app.top_view != null or app.shortcut_help;
+    const covered = app.imagesCovered() or app.viewedImage() != null;
     const wants = if (covered) &.{} else try imageWants(app, arena);
     try app.shell_images.update(app.gpa, writer, wants);
     try app.shell_images.forget(writer, imageStored, app);
@@ -743,7 +743,8 @@ pub fn imageWants(app: *App, arena: std.mem.Allocator) ![]const shell_images.Wan
         };
         const rows: isize = @intCast(grid.rows);
         const hidden_top: isize = @max(0, -row_top);
-        const visible_end = @min(row_top + rows, view_h);
+        const clip_rows: isize = @max(0, @as(isize, app.image_clip_row) - top);
+        const visible_end = @min(row_top + rows, @min(view_h, clip_rows));
         const visible_start = @max(row_top, 0);
         if (visible_end <= visible_start) continue;
         const shown_rows = visible_end - visible_start;

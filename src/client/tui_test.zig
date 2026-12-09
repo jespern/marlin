@@ -8381,6 +8381,82 @@ test "clicking a transcript image opens it full size; any click or key closes it
     try std.testing.expectEqual(Mode.insert, app.mode);
 }
 
+test "slash-command menu and full-screen overlays clip or hide inline transcript images" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var environ = std.process.Environ.Map.init(gpa);
+    defer environ.deinit();
+    var vx_out: std.Io.Writer.Allocating = .init(gpa);
+    defer vx_out.deinit();
+    var vx = try vaxis.init(threaded.io(), gpa, &environ, .{});
+    defer vx.deinit(gpa, &vx_out.writer);
+    try vx.resize(gpa, &vx_out.writer, .{ .rows = 24, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+
+    var wire_out: std.Io.Writer.Allocating = .init(gpa);
+    defer wire_out.deinit();
+    var conn: attach.Conn = undefined;
+    conn.gpa = gpa;
+    conn.writer = &wire_out.writer;
+    conn.sandbox_available = false;
+    conn.network_filtering = false;
+    conn.network_configured = false;
+
+    var app = App{
+        .gpa = gpa,
+        .io = threaded.io(),
+        .conn = &conn,
+        .view = .{ .sid = 7, .editor = Editor.init(gpa) },
+        .kitty_graphics = true,
+        .cell_px_w = 8,
+        .cell_px_h = 16,
+    };
+    defer app.deinit();
+    app.setModelStr("claudecode/fable");
+    const pasted = [_]block.MediaRef{.{ .hash = "img1", .mime = "image/png", .name = "clipboard.png", .byte_len = 100 }};
+    app.applyBlock(.{ .id = 1, .session_id = 7, .turn_id = 1, .seq = 1, .ts = 1, .body = .{ .user_msg = .{ .text = "check this", .attachments = &pasted } } });
+    app.blobArrived("img1", @embedFile("png_sample_rgba"));
+
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    var kitty_out: std.Io.Writer.Allocating = .init(gpa);
+    defer kitty_out.deinit();
+
+    // Without the slash-command menu, the inline image is placed.
+    try draw(&app, &vx, arena_state.allocator());
+    try std.testing.expectEqual(@as(usize, 1), app.image_rows.items.len);
+    const img_row = app.image_rows.items[0].screen_row;
+    const img_col = app.image_rows.items[0].image.col;
+    try app.showTranscriptImages(&kitty_out.writer, arena_state.allocator());
+    try std.testing.expect(std.mem.indexOf(u8, kitty_out.written(), "a=p") != null);
+
+    // Typing "/" opens the slash-command menu over the transcript: the covered
+    // image row is clipped out, the Kitty placement is deleted, and mouse hits ignore it.
+    kitty_out.clearRetainingCapacity();
+    app.view.editor.insertSlice("/");
+    try draw(&app, &vx, arena_state.allocator());
+    try std.testing.expectEqual(@as(usize, 0), app.image_rows.items.len);
+    try std.testing.expect(app.imageAtMouse(.{ .row = @intCast(img_row), .col = @intCast(img_col), .button = .left, .mods = .{}, .type = .press }) == null);
+    try app.showTranscriptImages(&kitty_out.writer, arena_state.allocator());
+    try std.testing.expect(std.mem.indexOf(u8, kitty_out.written(), "a=d") != null);
+    try std.testing.expect(std.mem.indexOf(u8, kitty_out.written(), "a=p") == null);
+
+    // Clearing "/" restores the image; full-screen overlays (screensaver, council detail) hide it too.
+    app.view.editor.clear();
+    kitty_out.clearRetainingCapacity();
+    try draw(&app, &vx, arena_state.allocator());
+    try std.testing.expectEqual(@as(usize, 1), app.image_rows.items.len);
+    try app.showTranscriptImages(&kitty_out.writer, arena_state.allocator());
+    try std.testing.expect(std.mem.indexOf(u8, kitty_out.written(), "a=p") != null);
+
+    kitty_out.clearRetainingCapacity();
+    app.screensaver_active = true;
+    try app.showTranscriptImages(&kitty_out.writer, arena_state.allocator());
+    try std.testing.expect(std.mem.indexOf(u8, kitty_out.written(), "a=d") != null);
+    try std.testing.expect(app.imageAtMouse(.{ .row = @intCast(img_row), .col = @intCast(img_col), .button = .left, .mods = .{}, .type = .press }) == null);
+    app.screensaver_active = false;
+}
+
 test "buildMismatch: versions settle it; mtimes only for a local daemon" {
     try std.testing.expectEqual(tui.BuildMismatch.none, tui.buildMismatch("0.0.0-dev+b919e56", "0.0.0-dev+b919e56", 0, null));
     try std.testing.expectEqual(tui.BuildMismatch.version, tui.buildMismatch("0.0.0-dev+b919e56", "0.0.0-dev+655dbf8", 0, null));

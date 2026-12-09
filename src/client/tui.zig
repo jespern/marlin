@@ -875,6 +875,9 @@ pub const App = struct {
     image_display: shell_images.Display = .withBase(shell_images.transcript_first_id),
     /// Image rows this frame's draw put on screen.
     image_rows: std.ArrayList(ImageRow) = .empty,
+    /// Lowest screen row covered by a bottom overlay (command menu / shell
+    /// composer) during this frame's draw; Kitty image placements clip above it.
+    image_clip_row: u16 = std.math.maxInt(u16),
     /// The transcript image opened full size by a click (its blob hash);
     /// empty when none is. Any click or key closes it.
     image_view: [128]u8 = undefined,
@@ -2177,8 +2180,35 @@ pub const App = struct {
         self.stageClipboard(bytes);
     }
 
+    /// True when a modal or full-screen overlay covers the transcript/shell,
+    /// so Kitty graphics placements must be hidden and ignored for mouse clicks.
+    pub fn imagesCovered(self: *const App) bool {
+        if (self.picker != null or self.top_view != null or self.shortcut_help or
+            self.council_detail_name.items.len > 0 or self.screensaver_active or self.web_view)
+            return true;
+        if (self.ui_animation != null) {
+            if (self.effect_engine) |engine| if (engine.kind().fullScreenOnly()) return true;
+        }
+        return false;
+    }
+
+    /// Hide any inline image rows at or below `start_row` (covered by an
+    /// overlay such as the slash-command menu or shell command composer).
+    pub fn clipImageRowsFrom(self: *App, start_row: u16) void {
+        self.image_clip_row = @min(self.image_clip_row, start_row);
+        var i: usize = 0;
+        while (i < self.image_rows.items.len) {
+            if (self.image_rows.items[i].screen_row >= start_row) {
+                _ = self.image_rows.orderedRemove(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
     /// The transcript image under a mouse position, from this frame's rows.
     pub fn imageAtMouse(self: *const App, m: vaxis.Mouse) ?[]const u8 {
+        if (self.imagesCovered()) return null;
         if (m.row < 0 or m.col < 0) return null;
         const row: usize = @intCast(m.row);
         const col: usize = @intCast(m.col);
@@ -2228,7 +2258,7 @@ pub const App = struct {
     /// per contiguous run of an image's rows, cropped to what is on screen.
     pub fn showTranscriptImages(self: *App, writer: *std.Io.Writer, arena: std.mem.Allocator) !void {
         if (self.viewedImage()) |hash| return self.showViewedImage(writer, hash);
-        const covered = self.picker != null or self.top_view != null or self.shortcut_help;
+        const covered = self.imagesCovered();
         var wants: std.ArrayList(shell_images.Want) = .empty;
         const rows = self.image_rows.items;
         var i: usize = 0;

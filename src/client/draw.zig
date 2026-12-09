@@ -194,9 +194,11 @@ pub fn drawCommandMenu(
     const selection_active = !directory_menu or app.cwdMenuSelected();
     const start = if (selection_active) app.command_selection + 1 -| shown else 0;
 
+    const menu_top = input_top - menu_h;
+    app.clipImageRowsFrom(menu_top);
     const menu = win.child(.{
         .x_off = 1,
-        .y_off = @intCast(input_top - menu_h),
+        .y_off = @intCast(menu_top),
         .width = width -| 2,
         .height = menu_h,
     });
@@ -809,6 +811,7 @@ pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
     app.image_rows.clearRetainingCapacity();
     const h = win.height;
     const w = win.width;
+    app.image_clip_row = h;
     if (h < 4 or w < 20) return;
     shell_tab.sync(app);
     if (app.top_view != null) return drawTop(app, win, arena);
@@ -1193,6 +1196,7 @@ fn drawComposer(app: *App, win: vaxis.Window, arena: std.mem.Allocator, g: Compo
     const proposal_ready = g.proposal_ready;
     const input_top = h - 1 - input_h;
     const plan_top = input_top -| plan_h;
+    app.clipImageRowsFrom(plan_top);
     try drawPlan(app, win, arena, plan_top, plan_h);
 
     // ---- input box ----

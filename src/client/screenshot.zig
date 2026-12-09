@@ -295,8 +295,7 @@ pub fn frameFrom(arena: std.mem.Allocator, screen: *const vaxis.Screen, top: usi
 /// The shell's Kitty images as the host terminal shows them: each crop
 /// scaled into its cell box, copied out as RGBA.
 fn imagesFrom(arena: std.mem.Allocator, app: *App, top: usize, end: usize, cell_width: u32, cell_height: u32) ![]const raster.Image {
-    const covered = app.picker != null or app.top_view != null or app.shortcut_help;
-    if (covered) return &.{};
+    if (app.imagesCovered() or app.viewedImage() != null) return &.{};
     const wants = try shell_tab.imageWants(app, arena);
     var images: std.ArrayList(raster.Image) = .empty;
     for (wants) |want| {
