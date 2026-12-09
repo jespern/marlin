@@ -342,7 +342,11 @@ test('transcript controller: optimistic input settles, tool calls fold & fail, i
   assert.equal(qRec.querySelector('.chosen').textContent, '✓ 1. Yes');
 
   // Queued steer card can be cancelled via unqueue button using unquoted u64 sid.
-  tc.showQueue([{ id: '9000000000001', sent: false, input: { text: 'wait' } }]);
+  tc.showQueue([{ id: '9000000000001', sent: false, input: { text: 'wait', attachments: [{ hash: 'h1', mime: 'image/png', name: 'shot.png' }] } }]);
+  const queuedCardEl = queueEl.querySelector('.queued');
+  assert.ok(queuedCardEl);
+  assert.equal(queuedCardEl._text, '↪ wait');
+  assert.equal(queuedCardEl.querySelector('.note')?.textContent, ' [1 image]');
   const cancelBtn = queueEl.querySelector('.unqueue');
   assert.ok(cancelBtn);
   cancelBtn.onclick();

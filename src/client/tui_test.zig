@@ -7332,8 +7332,8 @@ test "queued steering cards survive replay and reconcile each repeated delivery 
         .last_seq = 10,
     } };
     defer app.deinit();
-    app.pushQueuedEcho("also check the docs", "", 1, false);
-    app.pushQueuedEcho("also check the docs", "", 2, false);
+    app.pushQueuedEcho("also check the docs", "", 0, 1, false);
+    app.pushQueuedEcho("also check the docs", "", 0, 2, false);
     app.acknowledgeInput(1);
     app.acknowledgeInput(2);
 
@@ -7719,7 +7719,7 @@ test "the daemon's queue shows as Queued cards, and Up takes the newest back" {
     app.view.editor.pushHistory("earlier prompt");
 
     // Our own send, acknowledged; then the queue listing it and the phone's.
-    app.pushQueuedEcho("also check the docs", "", 55, false);
+    app.pushQueuedEcho("also check the docs", "", 0, 55, false);
     app.handleDaemonLine(try proto.encode(gpa, proto.DaemonMsg{ .ok = .{ .request_id = 55 } }));
     try Queue.set(&app, &.{
         .{ .id = 900, .input = .{ .text = "also check the docs" } },
@@ -7901,7 +7901,7 @@ test "steering cards keep a uniform background and italic text across wrapped li
         .state = .running,
     } };
     defer app.deinit();
-    app.pushQueuedEcho("how is it looking here? Please check the next campaign too.", "", 1, false);
+    app.pushQueuedEcho("how is it looking here? Please check the next campaign too.", "", 0, 1, false);
     app.pushInputEcho(.steer, "how is it looking here? Please check the next campaign too.", 2, null);
     app.view.blocks.items[0].pending_echo = false;
     var arena = std.heap.ArenaAllocator.init(gpa);
@@ -7990,6 +7990,61 @@ test "sending a screenshot during a turn frees the composer for more steering" {
         try std.testing.expectEqualStrings("also check the logs", second.input.text);
         try std.testing.expectEqual(@as(usize, 0), second.input.attachments.len);
         try std.testing.expectEqual(@as(usize, 2), app.view.queued.items.len);
+    }
+}
+
+test "queued messages with pasted images include [image #N] before and after daemon sync" {
+    const gpa = std.testing.allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var output: Io.Writer.Allocating = .init(gpa);
+    defer output.deinit();
+    var conn: attach.Conn = undefined;
+    conn.gpa = gpa;
+    conn.writer = &output.writer;
+    var app = App{ .gpa = gpa, .io = threaded.io(), .conn = &conn, .view = .{
+        .sid = 7,
+        .editor = Editor.init(gpa),
+        .state = .running,
+    } };
+    defer app.deinit();
+
+    // 1. Optimistic queued echo with text + pasted image shows "[image #1]" in the queued line.
+    app.view.editor.insertSlice("look here");
+    app.addAttachment(.{ .name = try gpa.dupe(u8, "shot.png"), .mime = try gpa.dupe(u8, "image/png"), .data_base64 = try gpa.dupe(u8, "iVBORw0KGgo=") });
+    try handleKey(&app, .{ .codepoint = vaxis.Key.enter });
+    {
+        var frame = std.heap.ArenaAllocator.init(gpa);
+        defer frame.deinit();
+        const lines = try layout_mod.layoutQueuedLines(frame.allocator(), app.view.queued.items, 80, 6);
+        try std.testing.expect(lines.items.len >= 2);
+        try std.testing.expectEqualStrings("look here [image #1]", lines.items[1].text2);
+    }
+
+    // 2. Daemon .queued snapshot preserves image count and label across 1-image, 2-image, and image-only entries.
+    const one_ref = [_]block.MediaRef{.{ .hash = "abc", .mime = "image/png", .name = "shot.png", .byte_len = 8 }};
+    const two_refs = [_]block.MediaRef{
+        .{ .hash = "abc", .mime = "image/png", .name = "a.png", .byte_len = 8 },
+        .{ .hash = "def", .mime = "image/png", .name = "b.png", .byte_len = 16 },
+    };
+    app.handleDaemonLine(try proto.encode(gpa, proto.DaemonMsg{ .queued = .{
+        .sid = 7,
+        .items = &.{
+            .{ .id = 10, .input = .{ .text = "look here", .attachments = &one_ref } },
+            .{ .id = 11, .input = .{ .text = "compare", .attachments = &two_refs } },
+            .{ .id = 12, .input = .{ .text = "", .attachments = &one_ref } },
+        },
+    } }));
+    try std.testing.expectEqual(@as(usize, 3), app.view.queued.items.len);
+    try std.testing.expect(std.mem.indexOf(u8, app.view.queued.items[0].label, "shot.png") != null);
+    {
+        var frame = std.heap.ArenaAllocator.init(gpa);
+        defer frame.deinit();
+        const lines = try layout_mod.layoutQueuedLines(frame.allocator(), app.view.queued.items, 80, 8);
+        try std.testing.expect(lines.items.len >= 4);
+        try std.testing.expectEqualStrings("look here [image #1]", lines.items[1].text2);
+        try std.testing.expectEqualStrings("compare [image #1] [image #2]", lines.items[2].text2);
+        try std.testing.expectEqualStrings("[image #1]", lines.items[3].text2);
     }
 }
 

@@ -301,7 +301,9 @@ pub fn replaceQueuedEntries(
             }
         } else {
             for (items, claimed, item_immediate) |item, *taken, *imm| {
-                if (!taken.* and std.mem.eql(u8, entry.text, queuedText(item.input))) {
+                if (!taken.* and entry.image_count == item.input.attachments.len and
+                    std.mem.eql(u8, entry.text, queuedText(item.input)))
+                {
                     taken.* = true;
                     if (entry.immediate) imm.* = true;
                     listed = true;
@@ -318,14 +320,26 @@ pub fn replaceQueuedEntries(
     }
     for (items, item_immediate) |item, imm| {
         const text = gpa.dupe(u8, queuedText(item.input)) catch return;
-        const label = gpa.dupe(u8, item.input.from orelse "") catch {
-            gpa.free(text);
-            return;
-        };
+        const label = if (item.input.from) |from|
+            gpa.dupe(u8, from) catch {
+                gpa.free(text);
+                return;
+            }
+        else if (item.input.attachments.len > 0)
+            layout_mod.mediaLabel(gpa, item.input.attachments) catch {
+                gpa.free(text);
+                return;
+            }
+        else
+            gpa.dupe(u8, "") catch {
+                gpa.free(text);
+                return;
+            };
         entries.append(gpa, .{
             .id = item.id,
             .text = text,
             .label = label,
+            .image_count = item.input.attachments.len,
             .from_agent = item.input.from != null,
             .sent = item.sent,
             .immediate = imm,
@@ -2344,6 +2358,7 @@ pub const App = struct {
         self: *App,
         text: []const u8,
         label: []const u8,
+        image_count: usize,
         request_id: u64,
         immediate: bool,
     ) void {
@@ -2357,6 +2372,7 @@ pub const App = struct {
             .request_id = request_id,
             .text = owned_text,
             .label = owned_label,
+            .image_count = image_count,
             .immediate = immediate,
             .after_seq = self.view.last_seq,
             .timestamp_ms = nowWallMs(self.io),
@@ -2975,7 +2991,7 @@ pub const App = struct {
         self.clearAttachments();
         if (invocation != null) self.view.editor.pushHistory(trimmed);
         if (was_busy) {
-            self.pushQueuedEcho(trimmed, attachment_label orelse "", request_id, immediate);
+            self.pushQueuedEcho(trimmed, attachment_label orelse "", upload_count, request_id, immediate);
             if (immediate)
                 self.setNotice("interrupting turn to send now…", .{})
             else

@@ -427,6 +427,7 @@ pub const QueuedEntry = struct {
     request_id: u64 = 0,
     text: []u8,
     label: []u8,
+    image_count: usize = 0,
     from_agent: bool = false,
     /// Taken by the agent runtime but not yet read between steps.
     sent: bool = false,
@@ -830,10 +831,7 @@ pub fn layoutQueuedLines(
 
     var body: std.ArrayList(Line) = .empty;
     for (queued) |item| {
-        const display_text = if (item.from_agent and item.label.len > 0)
-            try std.fmt.allocPrint(arena, "{s}: {s}", .{ item.label, item.text })
-        else
-            item.text;
+        const display_text = try queuedDisplayText(arena, item);
         const first_prefix: []const u8 = if (item.sent and has_cancellable) " · " else " ↪ ";
         const first_style = if (item.sent and has_cancellable) Palette.prompt_hint else Palette.steer;
         if (std.mem.trim(u8, display_text, " \t\r\n").len == 0) {
@@ -893,6 +891,25 @@ pub fn layoutQueuedLines(
 /// A queue entry the agent took but has not read (Claude Code reads its
 /// input between steps). webui.html says the same.
 pub const sent_label = "Sent, read at its next step";
+
+fn queuedDisplayText(arena: std.mem.Allocator, item: QueuedEntry) ![]const u8 {
+    const base_text = if (item.from_agent and item.label.len > 0)
+        try std.fmt.allocPrint(arena, "{s}: {s}", .{ item.label, item.text })
+    else
+        item.text;
+    if (item.image_count == 0) return base_text;
+    var out: std.ArrayList(u8) = .empty;
+    if (std.mem.trim(u8, base_text, " \t\r\n").len > 0) {
+        try out.appendSlice(arena, base_text);
+    }
+    for (1..item.image_count + 1) |idx| {
+        if (out.items.len > 0 and !std.ascii.isWhitespace(out.items[out.items.len - 1])) {
+            try out.append(arena, ' ');
+        }
+        try out.print(arena, "[image #{d}]", .{idx});
+    }
+    return out.items;
+}
 
 fn wrapInputCard(
     arena: std.mem.Allocator,

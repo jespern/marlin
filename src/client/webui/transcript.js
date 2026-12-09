@@ -242,18 +242,29 @@ export function createTranscriptController({
 
   function queuedCard(item) {
     const v = item.input;
+    const text = v.display_text || v.text || '';
+    const count = Array.isArray(v.attachments) ? v.attachments.length : 0;
     const node = el(
       'div',
       'block user queued' + (item.sent ? ' sent' : ''),
-      v.from ? undefined : '↪ ' + (v.display_text || v.text),
+      v.from ? undefined : '↪ ' + text,
     );
     if (v.from) {
       const line = el('span', 'said-line');
-      line.append(el('span', 'arrow in', '←'), ' ' + v.from + ' · ' + (v.display_text || v.text));
+      line.append(el('span', 'arrow in', '←'), ' ' + v.from + ' · ' + text);
+      if (count) {
+        line.appendChild(
+          el('span', 'note', (text ? ' ' : '') + '[' + count + (count === 1 ? ' image]' : ' images]')),
+        );
+      }
       node.appendChild(line);
       node.onclick = e => {
         if (!e.target.closest?.('.unqueue')) node.classList.toggle('open');
       };
+    } else if (count) {
+      node.appendChild(
+        el('span', 'note', (text ? ' ' : '') + '[' + count + (count === 1 ? ' image]' : ' images]')),
+      );
     }
     if (item.sent) return node;
     const x = el('button', 'unqueue', '×');
