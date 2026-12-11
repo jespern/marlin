@@ -1,0 +1,48 @@
+name: Marlin
+options:
+  bundleIdPrefix: wtf.marlin
+  deploymentTarget:
+    iOS: "18.0"
+  xcodeVersion: "27.0"
+  createIntermediateGroups: true
+
+packages:
+  MarlinCore:
+    path: MarlinCore
+
+targets:
+  Marlin:
+    type: application
+    platform: iOS
+    sources:
+      - path: MarlinApp
+        excludes:
+          - Info.plist
+    dependencies:
+      - package: MarlinCore
+        product: MarlinCore
+    info:
+      path: MarlinApp/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: wtf.marlin.ios
+        PRODUCT_NAME: Marlin
+        MARKETING_VERSION: "0.3.1"
+        CURRENT_PROJECT_VERSION: 1
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MACCATALYST: NO
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: MarlinApp/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+        SWIFT_STRICT_CONCURRENCY: complete
+schemes:
+  Marlin:
+    build:
+      targets:
+        Marlin: all
+    run:
+      config: Debug
+    archive:
+      config: Release

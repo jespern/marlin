@@ -14,3 +14,9 @@ zig-pkg/
 *.local.*
 /tmp/
 zig-out-*/
+
+# iOS / Swift
+ios/Marlin.xcodeproj/
+ios/MarlinCore/.build/
+ios/MarlinCore/.swiftpm/
+ios/DerivedData/
