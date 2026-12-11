@@ -513,7 +513,7 @@ fn handleRequest(ctx: *ConnCtx, req: *std.http.Server.Request) !void {
     // forwarding headers from a misconfigured local proxy — is remote and
     // must be paired.
     var token_buf: [pairing.token_len]u8 = undefined;
-    const auth_device = if (local) null else knownDevice(ctx, &token_buf, headerValue(req, "cookie"));
+    const auth_device = if (local) null else knownDevice(ctx, &token_buf, headerValue(req, "cookie"), headerValue(req, "authorization"));
     const device: ?[]const u8 = if (auth_device) |d| d.token else null;
     const device_id: ?u32 = if (auth_device) |d| d.id else null;
     const paired = local or device != null;
@@ -613,15 +613,27 @@ pub fn publicRoute(method: std.http.Method, path: []const u8) bool {
 
 const AuthDevice = struct { token: []const u8, id: u32 };
 
-/// The device token + id from the request's cookie when it belongs to a paired
-/// device, copied into `buf`; null otherwise.
-fn knownDevice(ctx: *ConnCtx, buf: *[pairing.token_len]u8, cookie_header: ?[]const u8) ?AuthDevice {
+/// The device token + id from either an Authorization: Bearer header (native
+/// clients storing the token in Keychain) or the paired device cookie, copied
+/// into `buf`; null otherwise.
+fn knownDevice(ctx: *ConnCtx, buf: *[pairing.token_len]u8, cookie_header: ?[]const u8, auth_header: ?[]const u8) ?AuthDevice {
     const root = ctx.settings.pairing_root orelse return null;
-    const token = cookieValue(cookie_header, pairing.cookie_name) orelse return null;
+    const token = deviceTokenFromHeaders(cookie_header, auth_header) orelse return null;
     if (token.len != pairing.token_len) return null;
     const id = (pairing.verifyId(ctx.gpa, ctx.io, root, token) catch null) orelse return null;
     @memcpy(buf, token);
     return .{ .token = buf, .id = id };
+}
+
+pub fn deviceTokenFromHeaders(cookie_header: ?[]const u8, auth_header: ?[]const u8) ?[]const u8 {
+    if (auth_header) |raw| {
+        const trimmed = std.mem.trim(u8, raw, " \t");
+        if (trimmed.len > "Bearer ".len and std.ascii.eqlIgnoreCase(trimmed[0.."Bearer ".len], "Bearer ")) {
+            const token = std.mem.trim(u8, trimmed["Bearer ".len..], " \t");
+            if (token.len > 0) return token;
+        }
+    }
+    return cookieValue(cookie_header, pairing.cookie_name);
 }
 
 pub fn deviceCookie(buf: []u8, token: []const u8, secure: bool) []const u8 {
@@ -680,8 +692,13 @@ fn servePair(ctx: *ConnCtx, req: *std.http.Server.Request, head: *const Head, lo
         return;
     };
     std.log.info("paired {s} #{d} from {s}", .{ name, device.id, head.client() });
+    const pair_body = try std.json.Stringify.valueAlloc(ctx.gpa, .{
+        .paired = true,
+        .token = @as([]const u8, &device.token),
+    }, .{});
+    defer ctx.gpa.free(pair_body);
     var cookie_buf: [256]u8 = undefined;
-    try reply(req, access, "{\"paired\":true}", .{ .extra_headers = &.{
+    try reply(req, access, pair_body, .{ .extra_headers = &.{
         json_header[0],
         .{ .name = "cache-control", .value = "no-store" },
         .{ .name = "set-cookie", .value = deviceCookie(&cookie_buf, &device.token, head.https or !local) },

@@ -188,6 +188,7 @@ fn handleWebAndTokens(self: *Daemon, client: *Client, msg: proto.ClientMsg) !voi
             // The client has already persisted [web] enabled; this applies
             // it to the running daemon without a restart.
             self.cfg.web_enabled = wc.enabled;
+            self.syncAdvertisedWeb();
             const service = self.web_service orelse {
                 self.sendTo(client, .{ .err = .{ .code = "web", .msg = "companion unavailable in this daemon" } });
                 return;

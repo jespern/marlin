@@ -85,3 +85,16 @@ test "renderTable strips ANSI/C1 control sequences and rejects injectable remote
     try std.testing.expect(std.mem.indexOf(u8, out, "(invalid target)") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "marlin --remote") == null);
 }
+
+test "formatAdvertisedTxt includes optional web_port and web_host only when configured" {
+    var buf: [256]u8 = undefined;
+    const base = try discovery.formatAdvertisedTxt(&buf, "0.3.1", "jespern", 4, 0, "");
+    try std.testing.expectEqualStrings("0.3.1", discovery.txtValue(base, "v").?);
+    try std.testing.expectEqualStrings("4", discovery.txtValue(base, "sessions").?);
+    try std.testing.expect(discovery.txtValue(base, "web_port") == null);
+    try std.testing.expect(discovery.txtValue(base, "web_host") == null);
+
+    const with_web = try discovery.formatAdvertisedTxt(&buf, "0.3.1", "jespern", 4, 8377, "marlin.example.com");
+    try std.testing.expectEqualStrings("8377", discovery.txtValue(with_web, "web_port").?);
+    try std.testing.expectEqualStrings("marlin.example.com", discovery.txtValue(with_web, "web_host").?);
+}

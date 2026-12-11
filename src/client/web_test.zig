@@ -117,6 +117,15 @@ test "access log names the forwarded client only when the proxy says so" {
     try std.testing.expectEqualStrings("::1", web.clientAddress(&buf, null, ip("::1", 41000), null));
 }
 
+test "device token accepts Authorization Bearer and falls back to device cookie" {
+    try std.testing.expectEqualStrings("tok123", web.deviceTokenFromHeaders(null, "Bearer tok123").?);
+    try std.testing.expectEqualStrings("tok123", web.deviceTokenFromHeaders("marlin_device=cookie456", "bearer  tok123 ").?);
+    try std.testing.expectEqualStrings("cookie456", web.deviceTokenFromHeaders("a=1; marlin_device=cookie456", null).?);
+    try std.testing.expectEqualStrings("cookie456", web.deviceTokenFromHeaders("marlin_device=cookie456", "Basic abc").?);
+    try std.testing.expect(web.deviceTokenFromHeaders(null, "Bearer   ") == null);
+    try std.testing.expect(web.deviceTokenFromHeaders(null, null) == null);
+}
+
 test "device cookie is read from any position and set long-lived" {
     try std.testing.expectEqualStrings("abc", web.cookieValue("marlin_device=abc", "marlin_device").?);
     try std.testing.expectEqualStrings("abc", web.cookieValue("x=1; marlin_device=abc; y=2", "marlin_device").?);

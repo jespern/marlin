@@ -1072,6 +1072,7 @@ pub const Daemon = struct {
             const user = environ.get("USER") orelse "";
             if (advertiser.start(io, build_options.version, user, self.advertisedSessionCount())) {
                 self.advertiser = &advertiser;
+                self.syncAdvertisedWeb();
             } else |err| std.log.warn("discovery: not advertising: {t}", .{err});
         }
 
@@ -4761,6 +4762,23 @@ pub const Daemon = struct {
     /// is empty at boot, so it is the wrong measure.
     fn advertisedSessionCount(self: *Daemon) usize {
         return @intCast(self.store.countSessions(false) catch 0);
+    }
+
+    pub fn syncAdvertisedWeb(self: *Daemon) void {
+        const a = self.advertiser orelse return;
+        if (!self.cfg.web_enabled) {
+            a.setWeb(0, "");
+            return;
+        }
+        var lan_port: u16 = 0;
+        for (self.cfg.web_listen) |addr| {
+            if (!std.mem.eql(u8, addr, "127.0.0.1") and !std.mem.eql(u8, addr, "::1") and !std.ascii.eqlIgnoreCase(addr, "localhost")) {
+                lan_port = self.cfg.web_port;
+                break;
+            }
+        }
+        const web_host: []const u8 = if (self.cfg.web_hosts.len > 0) self.cfg.web_hosts[0] else "";
+        a.setWeb(lan_port, web_host);
     }
 
     fn broadcastLegacySessionList(self: *Daemon) void {

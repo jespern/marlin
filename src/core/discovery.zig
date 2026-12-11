@@ -216,6 +216,8 @@ pub const Advertiser = if (supported) struct {
     version: []const u8 = "",
     user: []const u8 = "",
     sessions: usize = 0,
+    web_port: u16 = 0,
+    web_host: []const u8 = "",
     txt_buf: [512]u8 = undefined,
     name_buf: [256]u8 = undefined,
 
@@ -241,13 +243,7 @@ pub const Advertiser = if (supported) struct {
     }
 
     fn record(self: *Advertiser) ![]u8 {
-        var count: [24]u8 = undefined;
-        const c = try std.fmt.bufPrint(&count, "{d}", .{self.sessions});
-        return buildTxt(&self.txt_buf, &.{
-            .{ .key = "v", .value = self.version },
-            .{ .key = "user", .value = self.user },
-            .{ .key = "sessions", .value = c },
-        });
+        return formatAdvertisedTxt(&self.txt_buf, self.version, self.user, self.sessions, self.web_port, self.web_host);
     }
 
     /// Live session count changed: rewrite the TXT in place (ttl 0 = default).
@@ -259,6 +255,19 @@ pub const Advertiser = if (supported) struct {
         const t = self.record() catch return;
         const err = dnssd.DNSServiceUpdateRecord(self.ref, null, 0, @intCast(t.len), t.ptr, 0);
         if (err != dnssd.ok) std.log.warn("discovery: TXT update failed ({d})", .{err}) else std.log.debug("discovery: sessions={d}", .{n});
+    }
+
+    /// Companion web endpoint changed (e.g. `/web enable` or `/web disable`).
+    pub fn setWeb(self: *Advertiser, port: u16, host: []const u8) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (self.ref == null) return;
+        if (port == self.web_port and std.mem.eql(u8, host, self.web_host)) return;
+        self.web_port = port;
+        self.web_host = host;
+        const t = self.record() catch return;
+        const err = dnssd.DNSServiceUpdateRecord(self.ref, null, 0, @intCast(t.len), t.ptr, 0);
+        if (err != dnssd.ok) std.log.warn("discovery: TXT web update failed ({d})", .{err});
     }
 
     pub fn stop(self: *Advertiser) void {
@@ -297,8 +306,42 @@ pub const Advertiser = if (supported) struct {
         return error.Unsupported;
     }
     pub fn setSessions(_: *Advertiser, _: usize) void {}
+    pub fn setWeb(_: *Advertiser, _: u16, _: []const u8) void {}
     pub fn stop(_: *Advertiser) void {}
 };
+
+/// Build the advertised TXT record, optionally including web companion metadata
+/// (`web_port` for LAN-reachable HTTP and `web_host` for a configured hostname)
+/// so native mobile clients can discover and pair without typing addresses.
+pub fn formatAdvertisedTxt(
+    buf: []u8,
+    version: []const u8,
+    user: []const u8,
+    sessions: usize,
+    web_port: u16,
+    web_host: []const u8,
+) ![]u8 {
+    var count: [24]u8 = undefined;
+    const c = try std.fmt.bufPrint(&count, "{d}", .{sessions});
+    var port_buf: [16]u8 = undefined;
+    var pairs: [5]Pair = undefined;
+    var n: usize = 0;
+    pairs[n] = .{ .key = "v", .value = version };
+    n += 1;
+    pairs[n] = .{ .key = "user", .value = user };
+    n += 1;
+    pairs[n] = .{ .key = "sessions", .value = c };
+    n += 1;
+    if (web_port > 0) {
+        pairs[n] = .{ .key = "web_port", .value = try std.fmt.bufPrint(&port_buf, "{d}", .{web_port}) };
+        n += 1;
+    }
+    if (web_host.len > 0) {
+        pairs[n] = .{ .key = "web_host", .value = web_host };
+        n += 1;
+    }
+    return buildTxt(buf, pairs[0..n]);
+}
 
 const Pending = if (supported) struct {
     name: [:0]const u8,
