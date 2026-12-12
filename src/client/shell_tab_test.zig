@@ -141,10 +141,11 @@ test "!! turns the session into a shell sized to the transcript area" {
     // Typed before the daemon confirmed: held, then flushed in order.
     try std.testing.expect(h.press(.{ .codepoint = 'l', .text = "l" }));
     try std.testing.expect(h.press(.{ .codepoint = 's', .text = "s" }));
+    try std.testing.expect(h.press(.{ .codepoint = vaxis.Key.enter }));
     try std.testing.expectEqual(@as(usize, 0), (try h.sent()).len);
     try h.daemonOpens(open.request_id, 5, "$ ");
     msgs = try h.sent();
-    try std.testing.expectEqualStrings("ls", try decodedInput(arena, msgs[0]));
+    try std.testing.expectEqualStrings("ls\r", try decodedInput(arena, msgs[0]));
     try std.testing.expect(shell_tab.live(&h.app) != null);
 
     var out_buf: [64]u8 = undefined;

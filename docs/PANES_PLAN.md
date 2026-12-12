@@ -178,15 +178,9 @@ doing regardless of whether splits ever land.
 
 ## Explicitly out of scope
 
-- **An embedded interactive shell pane.** That is a PTY plus terminal
-  emulator, a different product from anything above. Shell escapes stay as
-  they are: `! <command>` and bare `!` tear the TUI down, run the child with
-  inherited stdio in the focused session cwd, and reattach on exit. This
-  already gives SSH password prompts, host-key confirmation, `sudo`, and
-  full-screen programs a real terminal. Direct `--remote` refuses shell
-  escapes on purpose (see `docs/ARCHITECTURE.md` §8). If interactive input in
-  `!` ever appears broken, reproduce the exact command and read
-  `runShellRequest` in `src/cli.zig` before designing anything new.
+- **An embedded interactive shell pane.** The TUI already supports
+  [local and session shell tabs](USING.md#shells). This plan does not
+  add a split pane for either.
 - **Arbitrary tiling before two panes prove useful** (M4_PLAN §1).
 - **Pane-per-agent auto-layout** when a session spawns subagents. Tempting,
   but decide it after manual splits exist.

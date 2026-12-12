@@ -1441,7 +1441,7 @@ test "required provider setup still permits an explicit quit" {
     try std.testing.expect(app.should_quit);
 }
 
-test "bang shell escape captures commands and bare interactive requests" {
+test "bang command captures a local one-shot and keeps its history" {
     const gpa = std.testing.allocator;
     var threaded: std.Io.Threaded = .init(gpa, .{});
     defer threaded.deinit();
@@ -1462,12 +1462,8 @@ test "bang shell escape captures commands and bare interactive requests" {
     try std.testing.expectEqualStrings("printf 'hello world'", app.shell_command.items);
     try std.testing.expectEqualStrings("! printf 'hello world'", app.view.editor.history.items[0]);
 
-    app.should_quit = false;
-    app.shell_requested = false;
-    app.runCommand("!");
-    try std.testing.expect(app.shell_requested);
-    try std.testing.expect(app.should_quit);
-    try std.testing.expectEqualStrings("", app.shell_command.items);
+    try app.view.cwd.appendSlice(gpa, "/workspace");
+    try std.testing.expectEqualStrings("/workspace", app.localShellCwd());
 }
 
 // Case: a half-written prompt was gone after a reboot. The client hands the
@@ -1654,44 +1650,71 @@ test "over --remote, a daemon without remote voice leaves dictation local" {
     try std.testing.expect(app.voiceOnDaemon());
 }
 
-test "bang shell escape over --remote runs in the daemon's shell, like !!" {
+test "bang stays local over SSH, double bang goes to the session daemon" {
     const gpa = std.testing.allocator;
     var threaded: std.Io.Threaded = .init(gpa, .{});
     defer threaded.deinit();
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    // `! cmd`, `!cmd` and bare `!` never hand this machine's terminal to a
-    // local shell; each asks the daemon for a shell, as `!!` would.
-    for ([_]struct { input: []const u8, command: ?[]const u8 }{
-        .{ .input = "! pwd", .command = "pwd" },
-        .{ .input = "!ls -la", .command = "ls -la" },
-        .{ .input = "!", .command = null },
-    }) |case| {
-        var output: std.Io.Writer.Allocating = .init(gpa);
-        defer output.deinit();
-        var conn: attach.Conn = undefined;
-        conn.gpa = gpa;
-        conn.writer = &output.writer;
-        conn.remote_shell = true;
-        var app = App{
-            .gpa = gpa,
-            .io = threaded.io(),
-            .conn = &conn,
-            .view = .{ .sid = 1, .editor = Editor.init(gpa) },
-            .remote_transport = true,
-        };
-        defer app.deinit();
-        app.term_cols = 80;
-        app.term_rows = 25;
-
-        app.runCommand(case.input);
-        try std.testing.expect(!app.shell_requested);
-        try std.testing.expect(!app.should_quit);
-        const line = std.mem.trimEnd(u8, output.written(), "\n");
-        const open = (try proto.decode(proto.ClientMsg, arena.allocator(), try arena.allocator().dupe(u8, line))).shell_open;
-        try std.testing.expectEqual(@as(u64, 1), open.sid);
-        if (case.command) |want| try std.testing.expectEqualStrings(want, open.command.?) else try std.testing.expect(open.command == null);
+    var remote: std.Io.Writer.Allocating = .init(gpa);
+    defer remote.deinit();
+    var local: std.Io.Writer.Allocating = .init(gpa);
+    defer local.deinit();
+    var conn: attach.Conn = undefined;
+    conn.gpa = gpa;
+    conn.writer = &remote.writer;
+    conn.remote_shell = true;
+    var local_conn: attach.Conn = undefined;
+    local_conn.gpa = gpa;
+    local_conn.writer = &local.writer;
+    var app = App{
+        .gpa = gpa,
+        .io = threaded.io(),
+        .conn = &conn,
+        .view = .{ .sid = 1, .editor = Editor.init(gpa) },
+        .remote_transport = true,
+    };
+    defer app.deinit();
+    app.local.conn = &local_conn;
+    try app.terminal_restore_cwd.appendSlice(gpa, "/client");
+    try app.view.cwd.appendSlice(gpa, "/server");
+    try std.testing.expectEqualStrings("/client", app.localShellCwd());
+    for ([_][]const u8{ "! pwd", "!pwd" }) |line| {
+        app.runCommand(line);
+        try std.testing.expect(app.shell_requested and app.should_quit);
+        try std.testing.expectEqualStrings("pwd", app.shell_command.items);
+        app.should_quit = false;
+        app.shell_requested = false;
     }
+    app.view.editor.insertSlice("! private argument");
+    app.syncDraft(&app.view);
+    app.view.editor.clear();
+    app.view.state = .running;
+    app.reconnecting = true;
+    app.submitInput("!");
+    try std.testing.expect(!app.should_quit and app.local.state != null);
+    try std.testing.expectEqual(@as(usize, 0), remote.written().len);
+    const a = arena.allocator();
+    const local_open = (try proto.decode(proto.ClientMsg, a, try a.dupe(u8, local.written()))).shell_open;
+    try std.testing.expectEqual(@as(u64, 0), local_open.sid);
+    try std.testing.expectEqualStrings("/client", local_open.cwd.?);
+    try std.testing.expect(local_open.command == null);
+    app.updateCompletionUnread(1, .running, .idle);
+    try std.testing.expect(app.unread_completions.contains(1));
+    app.local.leave(&app);
+    try std.testing.expect(!app.unread_completions.contains(1));
+    app.restoreDraft(1, "!pwd");
+    try std.testing.expect(app.view.editor.isEmpty());
+    try std.testing.expect(!app.inputBlockedDuringReconnect("!ls"));
+    try std.testing.expect(app.inputBlockedDuringReconnect("!! ls"));
+    try std.testing.expect(app.inputBlockedDuringReconnect("!rb"));
+    app.reconnecting = false;
+    app.view.state = .idle;
+    app.runCommand("!! pwd");
+    const remote_open = (try proto.decode(proto.ClientMsg, a, try a.dupe(u8, remote.written()))).shell_open;
+    try std.testing.expectEqual(@as(u64, 1), remote_open.sid);
+    try std.testing.expectEqualStrings("pwd", remote_open.command.?);
+    try std.testing.expect(remote_open.cwd == null);
 }
 
 test "bang rb expands to reboot with build" {

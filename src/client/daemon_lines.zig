@@ -14,6 +14,11 @@ pub const Item = union(enum) {
     line: []u8,
     /// The reader stopped: a stable error name, after every line it read.
     gone: []const u8,
+    // Independent local socket. Even an identical shell ID on the session
+    // transport must never consume its output or receive its input.
+    local_connected: anyerror!*@import("attach.zig").Conn,
+    local_line: []u8,
+    local_gone,
 };
 
 pub const DaemonLines = struct {

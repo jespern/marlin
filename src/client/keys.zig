@@ -896,15 +896,18 @@ pub fn handleMouse(app: *App, m: vaxis.Mouse) void {
     if (terminal_row < app.tabBarRows()) {
         if (m.type == .press and m.button == .left) app.disarmCompact();
         const col: usize = if (m.col < 0) 0 else @intCast(m.col);
-        if (app.tabAtColumn(col)) |sid| {
+        if (app.tabHit(col)) |hit| {
+            const sid = hit.sid;
             if (tabMouseAction(m)) |action| switch (action) {
                 // A tab flagged ! takes you TO the parked approval, not to
                 // the tree's root; keyboard jumps (alt+N, gt) stay literal.
                 .activate => {
+                    if (hit.local_id) |id| return app.local.select(app, id);
                     if (sid == 0) {
                         app.openWeb();
                         return;
                     }
+                    app.local.leave(app);
                     app.web_view = false;
                     const target = app.awaitingSessionInTree(sid) orelse sid;
                     app.switchSession(target, true) catch app.setNotice("could not switch session", .{});

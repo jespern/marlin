@@ -39,7 +39,8 @@ test "shell request runs through configured shell in requested cwd" {
     var environ = std.process.Environ.Map.init(gpa);
     defer environ.deinit();
     try environ.put("SHELL", "/bin/sh");
-    const command = "printf '%s' \"$PWD\" > cwd.txt";
+    try environ.put("MARLIN_REMOTE", "work");
+    const command = "printf '%s' \"$PWD$MARLIN_REMOTE\" > cwd.txt";
     const request = tui.ShellRequest{
         .command = try gpa.dupe(u8, command),
         .cwd = try gpa.dupe(u8, cwd),
@@ -52,6 +53,7 @@ test "shell request runs through configured shell in requested cwd" {
     const actual = try Io.Dir.cwd().readFileAlloc(io, cwd_txt, gpa, .limited(4096));
     defer gpa.free(actual);
     try std.testing.expectEqualStrings(cwd, actual);
+    try std.testing.expectEqualStrings("work", environ.get("MARLIN_REMOTE").?);
 }
 
 test "shell request returns command exit status" {

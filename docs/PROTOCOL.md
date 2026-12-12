@@ -128,11 +128,11 @@ policy that failed open. Both default false when decoding an older daemon.
 | handover_arrived | token | no reply; sent to the successor after resubscribing. The predecessor exits once every token it handed out has arrived (or `[reboot] handover_wait` passes) |
 | shutdown | — | optional daemon_stopping notice, ok, then clean teardown and connection close |
 | gc | expire_before_ms? | gc_result (orphan blobs, expired blobs, bytes reclaimed, pruned_telemetry_turns); holds the store's connection mutex across its transaction |
-| shell_open | request_id?, sid?, cols, rows, cell_width?, cell_height?, theme?, command?, follow_size? | shell_opened then shell_snapshot; starts or attaches to session `sid`'s daemon-owned `!!` shell (gated on hello_ok.remote_shell) |
+| shell_open | request_id?, sid?, cwd?, cols, rows, cell_width?, cell_height?, theme?, command?, follow_size? | shell_opened then shell_snapshot; starts or attaches to the session shell (`hello_ok.remote_shell`). Standalone connections open a fresh shell with `sid` zero and an absolute `cwd` |
 | shell_attach | request_id?, shell_id, cols, rows, cell_width?, cell_height?, theme?, follow_size? | shell_opened then shell_snapshot; attaches to a running shell; `follow_size` tracks the shell's current size until this viewer types |
 | shell_theme | shell_id, theme | no reply; updates the shell's default terminal palette (OSC 4/10/11 replies) |
 | shell_detach | shell_id | ok; stops viewing while leaving the shell running |
-| shell_list | — | shell_list_result now and whenever the set of running shells or a title changes |
+| shell_list | standalone? | watch the session shell catalog by default. With `hello_ok.standalone_shells`, `standalone=true` selects the independent local shell catalog for listing, opening and attaching on this connection |
 | shell_input | shell_id, data_base64 | no reply; forwards keystrokes/pastes to the PTY (attached viewers only) |
 | shell_resize | shell_id, cols, rows, cell_width?, cell_height? | no reply; resizes the PTY and notifies `follow_size` viewers via shell_resized |
 | shell_ack | shell_id, bytes | no reply; flow-control ack for consumed shell_output bytes |

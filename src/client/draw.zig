@@ -78,7 +78,7 @@ pub fn layoutTabBar(arena: std.mem.Allocator, app: *const App, width: usize) !Ta
 
     const states = try app.tabStates(arena);
     var candidates: std.ArrayList(TabCandidate) = .empty;
-    try candidates.ensureTotalCapacityPrecise(arena, app.sessions.items.len);
+    try candidates.ensureTotalCapacityPrecise(arena, @max(1, app.sessions.items.len) + app.local.catalog.len);
     for (app.sessions.items, states) |*session, state| {
         if (session.parent_sid != null or session.kind != .root) continue;
         try candidates.append(arena, .{
@@ -106,6 +106,22 @@ pub fn layoutTabBar(arena: std.mem.Allocator, app: *const App, width: usize) !Ta
             return tui.tabPrecedes(a, b);
         }
     }.lessThan);
+    if (app.local.state != null) for (candidates.items) |*candidate| {
+        candidate.active = false;
+    };
+    for (app.local.catalog) |info| {
+        const name = if (info.title.len != 0) info.title else std.fs.path.basename(info.cwd);
+        const label = if (name.len != 0) try std.fmt.allocPrint(arena, "local · {s}", .{name}) else "local";
+        candidates.appendAssumeCapacity(.{
+            .sid = 0,
+            .local_id = info.shell_id,
+            .label = label[0..hardCellBreak(label, 0, tab_label_max_cells)],
+            .activity = .idle,
+            .active = if (app.local.state) |state| state.shell_id == info.shell_id else false,
+            .shell = true,
+            .created_at = 0,
+        });
+    }
     for (candidates.items, 1..) |*candidate, index| candidate.index = index;
 
     var active_index: usize = 0;
@@ -154,6 +170,7 @@ pub fn layoutTabBar(arena: std.mem.Allocator, app: *const App, width: usize) !Ta
         const item_width = @min(candidate.width(), right_limit - x);
         try items.append(arena, .{
             .sid = candidate.sid,
+            .local_id = candidate.local_id,
             .index = candidate.index,
             .label = candidate.label,
             .activity = candidate.activity,
@@ -572,6 +589,7 @@ fn drawTabBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator) !void {
             .start_col = item.x,
             .end_col = item.x + item.width,
             .sid = item.sid,
+            .local_id = item.local_id,
         }) catch {};
     }
 }
@@ -814,6 +832,10 @@ pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
     const w = win.width;
     app.image_clip_row = h;
     if (h < 4 or w < 20) return;
+    if (app.local.state != null) {
+        if (app.show_tab_bar) try drawTabBar(app, win, arena);
+        return app.local.draw(app, win, arena);
+    }
     shell_tab.sync(app);
     if (app.top_view != null) return drawTop(app, win, arena);
     if (app.image_view_len > 0) return drawImageView(win);
@@ -1231,7 +1253,7 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
     if (app.shell_prefix_pending and shell_tab.active(app)) {
         _ = status_win.print(&.{
             .{ .text = " shell ▸ ", .style = Palette.status_approval },
-            .{ .text = "1-9 tab · n/p next/prev · c new session · [ normal mode · : command · prefix again sends it", .style = Palette.status_bar },
+            .{ .text = "1-9 tab · n/p next/prev · c new session · l local shell · [ normal mode · : command · prefix again sends it", .style = Palette.status_bar },
         }, .{ .wrap = .none });
         return;
     }

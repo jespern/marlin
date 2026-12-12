@@ -22,6 +22,7 @@ const Loop = struct {
 
     pub fn item(self: *Loop, it: Item) !void {
         switch (it) {
+            else => unreachable,
             .line => |line| {
                 defer std.testing.allocator.free(line);
                 try self.log.appendSlice(std.testing.allocator, "l");

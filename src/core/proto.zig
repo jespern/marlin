@@ -587,8 +587,10 @@ pub const ClientMsg = union(enum) {
     /// the session is an ordinary one again. Cell sizes (pixels) are zero
     /// when unknown. With `command` (`!! <command>`), the shell runs just
     /// that and ends with it; ignored when the session already is a shell.
-    /// `follow_size`: see shell_attach.
-    shell_open: struct { request_id: u64 = 0, sid: u64 = 0, cols: u16, rows: u16, cell_width: u16 = 0, cell_height: u16 = 0, theme: ?ShellTheme = null, command: ?[]const u8 = null, follow_size: bool = false },
+    /// `follow_size`: see shell_attach. A standalone shell uses sid 0,
+    /// an explicit local cwd, and a standalone shell_list connection.
+    /// It never belongs to an agent or produces a transcript block.
+    shell_open: struct { request_id: u64 = 0, sid: u64 = 0, cwd: ?[]const u8 = null, cols: u16, rows: u16, cell_width: u16 = 0, cell_height: u16 = 0, theme: ?ShellTheme = null, command: ?[]const u8 = null, follow_size: bool = false },
     /// View and drive a running shell, resizing it to this client. Replies
     /// shell_opened then shell_snapshot; shell_output follows.
     ///
@@ -604,7 +606,7 @@ pub const ClientMsg = union(enum) {
     shell_detach: struct { shell_id: u64 },
     /// Replies shell_list_result now and whenever the set of shells or a
     /// title changes.
-    shell_list: struct {},
+    shell_list: struct { standalone: bool = false },
     /// Keystrokes and pastes bound for the PTY (attached clients only).
     shell_input: struct { shell_id: u64, data_base64: []const u8 },
     shell_resize: struct { shell_id: u64, cols: u16, rows: u16, cell_width: u16 = 0, cell_height: u16 = 0 },
@@ -722,6 +724,7 @@ pub const DaemonMsg = union(enum) {
         daemon_started_at_ms: i64 = 0,
         /// Experimental: the daemon serves shell_open (the `!!` shell tab).
         remote_shell: bool = false,
+        standalone_shells: bool = false,
         /// The daemon serves voice_* (dictation set up and transcribed on its
         /// machine, for clients attached from another one).
         voice: bool = false,

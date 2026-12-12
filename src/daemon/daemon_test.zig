@@ -502,6 +502,35 @@ const ShellRig = struct {
     }
 };
 
+test "standalone shell tabs are private to the shell catalog and never become agent sessions" {
+    const r = try ShellRig.create();
+    defer r.destroy();
+    const send = struct {
+        fn message(rig: *ShellRig, id: u64, msg: proto.ClientMsg) !void {
+            const bytes = try proto.encode(rig.gpa, msg);
+            try rig.daemon.handleEvent(.{ .client_msg = .{ .client_id = id, .msg_line = bytes } });
+        }
+    }.message;
+    try send(r, 1, .{ .shell_list = .{ .standalone = true } });
+    try send(r, 2, .{ .shell_list = .{} });
+    _ = try r.drain(1);
+    _ = try r.drain(2);
+    try send(r, 1, .{ .shell_open = .{ .cwd = "/", .cols = 80, .rows = 24 } });
+    const msgs = try r.drain(1);
+    const id = msgs[0].shell_opened.shell_id;
+    try std.testing.expectEqual(id, msgs[2].shell_list_result.shells[0].shell_id);
+    try std.testing.expectEqual(@as(usize, 0), (try r.drain(2))[0].shell_list_result.shells.len);
+    try send(r, 2, .{ .shell_attach = .{ .shell_id = id, .cols = 80, .rows = 24 } });
+    try std.testing.expectEqualStrings("no_shell", (try r.drain(2))[0].err.code);
+    try std.testing.expect(r.daemon.sessionShell(0) == null);
+    try std.testing.expect(r.daemon.sessionShell(7) == null);
+    try send(r, 1, .{ .shell_close = .{ .shell_id = id } });
+    try std.testing.expectEqual(@as(usize, 0), r.daemon.shells.count());
+    var blocks: std.ArrayList(@import("../core/block.zig").Block) = .empty;
+    try r.daemon.store.loadTailInto(r.arena.allocator(), &blocks, 7, 1);
+    try std.testing.expectEqual(@as(usize, 0), blocks.items.len);
+}
+
 test "!! <command>: the shell runs just that and hands the session back when it ends" {
     const r = try ShellRig.create();
     defer r.destroy();

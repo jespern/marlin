@@ -64,6 +64,7 @@ pub const Conn = struct {
     git_status: bool = false,
     /// Experimental: the daemon serves the `!!` shell tab.
     remote_shell: bool = false,
+    standalone_shells: bool = false,
     /// The daemon sets up and transcribes dictation (hello_ok.voice).
     remote_voice: bool = false,
     pause_resume: bool = false,
@@ -273,7 +274,7 @@ pub fn isRetryableReconnectError(err: anyerror) bool {
     };
 }
 
-const handshake_timeout_ms: u32 = 2_000;
+pub const handshake_timeout_ms: u32 = 2_000;
 /// Remote handshakes cover ssh session setup, remote daemon autostart, and
 /// possibly an interactive ssh auth prompt on /dev/tty; a local-socket
 /// deadline would kill every one of them.
@@ -438,6 +439,7 @@ pub fn handshakeWithTokens(
     conn.session_recaps = hello.session_recaps;
     conn.git_status = hello.git_status;
     conn.remote_shell = hello.remote_shell;
+    conn.standalone_shells = hello.standalone_shells;
     conn.remote_voice = hello.voice;
     conn.pause_resume = hello.pause_resume;
     conn.handover = hello.handover;
@@ -533,6 +535,7 @@ fn connectWithMode(
             // and close it before hello_ok; that is not daemon readiness.
             var child = try std.process.spawn(io, .{
                 .argv = &.{ self_exe, "daemon", "--ready-stdout" },
+                .environ_map = environ,
                 .stdin = .ignore,
                 .stdout = .pipe,
                 .stderr = .ignore,

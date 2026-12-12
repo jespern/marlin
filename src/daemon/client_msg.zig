@@ -222,12 +222,21 @@ fn handleWebAndTokens(self: *Daemon, client: *Client, msg: proto.ClientMsg) !voi
 fn handleShell(self: *Daemon, client: *Client, msg: proto.ClientMsg) !void {
     switch (msg) {
         .shell_open => |so| {
-            try self.openShell(client, so.request_id, so.sid, .{
+            const geometry: shell_host.Geometry = .{
                 .cols = so.cols,
                 .rows = so.rows,
                 .cell_width = so.cell_width,
                 .cell_height = so.cell_height,
-            }, so.command, so.follow_size);
+            };
+            if (client.standalone_shells) {
+                if (so.sid != 0 or so.cwd == null or !std.fs.path.isAbsolute(so.cwd.?)) {
+                    self.sendTo(client, .{ .err = .{ .code = "bad_shell", .msg = "a local shell needs a local directory", .request_id = so.request_id } });
+                    return;
+                }
+                try self.startShell(client, so.request_id, 0, so.cwd.?, geometry, null, false, so.theme);
+                return;
+            }
+            try self.openShell(client, so.request_id, so.sid, geometry, so.command, so.follow_size);
             if (so.theme) |theme| if (self.sessionShell(so.sid)) |host| host.setTheme(theme);
         },
         .shell_attach => |sa| {
@@ -235,6 +244,10 @@ fn handleShell(self: *Daemon, client: *Client, msg: proto.ClientMsg) !void {
                 self.sendTo(client, .{ .err = .{ .code = "no_shell", .msg = "that shell has exited", .request_id = sa.request_id } });
                 return;
             };
+            if ((host.sid == 0) != client.standalone_shells) {
+                self.sendTo(client, .{ .err = .{ .code = "no_shell", .msg = "no such shell", .request_id = sa.request_id } });
+                return;
+            }
             if (sa.theme) |theme| host.setTheme(theme);
             try self.attachShell(client, host, sa.request_id, .{
                 .cols = sa.cols,
@@ -248,7 +261,8 @@ fn handleShell(self: *Daemon, client: *Client, msg: proto.ClientMsg) !void {
             host.detach(client.id);
             self.broadcastShellList();
         },
-        .shell_list => {
+        .shell_list => |list| {
+            client.standalone_shells = list.standalone;
             client.watches_shells = true;
             self.sendShellList(client);
         },
@@ -2137,6 +2151,7 @@ fn handleLifecycle(self: *Daemon, client: *Client, msg: proto.ClientMsg) !void {
                 .daemon_exe = self.marlin_exe orelse "",
                 .daemon_started_at_ms = self.started_at_ms,
                 .remote_shell = true,
+                .standalone_shells = true,
                 .voice = true,
                 .handover = self.marlin_exe != null,
             } });

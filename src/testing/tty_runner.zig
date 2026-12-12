@@ -43,6 +43,8 @@ const scenarios = [_]Scenario{
     .{ .name = "08_pinned_prompt_resize_vim_scroll_and_search", .func = scenarioPinnedPromptResizeScrollSearch },
     .{ .name = "09_live_shell_tab", .func = scenarioLiveShellTab },
     .{ .name = "10_history_recall_fuzzy_search_and_commands", .func = scenarioHistoryRecallAndCommands },
+    .{ .name = "11_local_shell_tabs", .func = scenarioLocalShellTabs },
+    .{ .name = "12_remote_local_shells", .func = scenarioRemoteLocalShells },
 };
 
 pub fn main(init: std.process.Init) !u8 {
@@ -817,4 +819,107 @@ fn scenarioHistoryRecallAndCommands(ctx: *const Context) !void {
 
     try detachCleanly(term);
     try sb.prov.?.waitAndExpectSuccess(default_timeout_ms);
+}
+
+fn scenarioLocalShellTabs(ctx: *const Context) !void {
+    var sb = try Sandbox.create(ctx.gpa, ctx.io, ctx.marlin_bin, ctx.fakeprov_bin, "11", .{});
+    defer sb.deinit();
+    {
+        const term = try sb.spawnMarlin(&.{}, default_cols, default_rows);
+        defer term.destroy();
+        try term.waitForText("testing", default_timeout_ms);
+        try term.sendText("!\r");
+        try term.waitForText("local shell", default_timeout_ms);
+        try term.sendText("kept=eleven; echo FIRST-$kept\r");
+        try term.waitForText("FIRST-eleven", default_timeout_ms);
+        try term.sendKey(.digit_1, .{ .alt = true });
+        try term.waitForText("testing", default_timeout_ms);
+        try term.sendText("!\r");
+        try term.waitForRowContains(0, "3 local", default_timeout_ms);
+        try term.sendText("echo SECOND-${kept:-empty}\r");
+        try term.waitForText("SECOND-empty", default_timeout_ms);
+        try term.sendKey(.arrow_left, .{ .alt = true });
+        try term.waitForText("FIRST-eleven", default_timeout_ms);
+        try term.sendKey(.digit_1, .{ .alt = true });
+        try term.waitForText("testing", default_timeout_ms);
+        try detachCleanly(term);
+    }
+    try std.testing.expectEqual(@as(usize, 1), try countSessions(&sb));
+    const term = try sb.spawnMarlin(&.{"attach"}, default_cols, default_rows);
+    defer term.destroy();
+    try term.waitForRowContains(0, "3 local", default_timeout_ms);
+    try term.sendKey(.digit_2, .{ .alt = true });
+    try term.waitForText("FIRST-eleven", default_timeout_ms);
+    try term.sendText("echo RESTORED-$kept\r");
+    try term.waitForText("RESTORED-eleven", default_timeout_ms);
+    try term.sendKey(.key_d, .{ .ctrl = true });
+    try term.waitForAbsent("3 local", default_timeout_ms);
+    try term.waitForText("testing", default_timeout_ms);
+    try term.sendKey(.arrow_left, .{ .alt = true });
+    try term.waitForText("SECOND-empty", default_timeout_ms);
+    try term.sendKey(.key_d, .{ .ctrl = true });
+    try term.waitForAbsent("2 local", default_timeout_ms);
+    try term.waitForText("testing", default_timeout_ms);
+    try term.waitForAbsent("eleven", default_timeout_ms);
+    try detachCleanly(term);
+}
+
+/// Route the SSH child to a second isolated daemon. Both daemons allocate
+/// their first shell ID, so a connection mixup would type into the wrong PTY.
+fn scenarioRemoteLocalShells(ctx: *const Context) !void {
+    var arena = std.heap.ArenaAllocator.init(ctx.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var remote = try Sandbox.create(ctx.gpa, ctx.io, ctx.marlin_bin, ctx.fakeprov_bin, "12-server", .{});
+    defer remote.deinit();
+    var local = try Sandbox.create(ctx.gpa, ctx.io, ctx.marlin_bin, ctx.fakeprov_bin, "12-client", .{});
+    defer local.deinit();
+    try Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = try std.fs.path.join(a, &.{ remote.work_dir, "where" }), .data = "SESSION_HOST\n" });
+    try Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = try std.fs.path.join(a, &.{ local.work_dir, "where" }), .data = "LOCAL_HOST\n" });
+    {
+        const seed = try remote.spawnMarlin(&.{}, default_cols, default_rows);
+        defer seed.destroy();
+        try seed.waitForText("testing", default_timeout_ms);
+        try detachCleanly(seed);
+    }
+    try local.env.put("TEST_SOCKET", remote.env.get("MARLIN_SOCKET").?);
+    try local.env.put("TEST_STATE", remote.env.get("XDG_STATE_HOME").?);
+    try local.env.put("TEST_MARLIN", ctx.marlin_bin);
+    try local.env.put("PATH", try std.fmt.allocPrint(a, "{s}:/usr/bin:/bin", .{local.work_dir}));
+    try Io.Dir.cwd().writeFile(ctx.io, .{
+        .sub_path = try std.fs.path.join(a, &.{ local.work_dir, "ssh" }),
+        .flags = .{ .permissions = .fromMode(0o700) },
+        .data =
+        \\#!/bin/sh
+        \\unset MARLIN_REMOTE
+        \\MARLIN_SOCKET="$TEST_SOCKET" XDG_STATE_HOME="$TEST_STATE" exec "$TEST_MARLIN" _pipe
+        \\
+        ,
+    });
+    const term = try local.spawnMarlin(&.{ "--remote", "testhost", "attach" }, default_cols, default_rows);
+    defer term.destroy();
+    try term.waitForText("testing", default_timeout_ms);
+    try term.sendText("!cat where\r");
+    try term.waitForAll(&.{ "LOCAL_HOST", "press Enter to return" }, default_timeout_ms);
+    try term.sendText("\r");
+    try term.waitForText("testing", default_timeout_ms);
+    try term.sendText("!!\r");
+    try term.waitForText("shell", default_timeout_ms);
+    try term.sendText("cat where\r");
+    try term.waitForText("SESSION_HOST", default_timeout_ms);
+    try term.sendKey(.key_b, .{ .ctrl = true });
+    try term.sendText("l");
+    try term.waitForRowContains(0, "2 local", default_timeout_ms);
+    try term.sendText("cat where\r");
+    try term.waitForText("LOCAL_HOST", default_timeout_ms);
+    try term.sendKey(.digit_1, .{ .alt = true });
+    try term.waitForText("SESSION_HOST", default_timeout_ms);
+    try term.waitForAbsent("LOCAL_HOST", default_timeout_ms);
+    try term.sendKey(.key_d, .{ .ctrl = true });
+    try term.waitForText("testing", default_timeout_ms);
+    try term.sendKey(.digit_2, .{ .alt = true });
+    try term.waitForText("LOCAL_HOST", default_timeout_ms);
+    try term.sendKey(.key_d, .{ .ctrl = true });
+    try term.waitForText("testing", default_timeout_ms);
+    try detachCleanly(term);
 }

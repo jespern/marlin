@@ -1728,13 +1728,22 @@ lifecycle.
   paths resolve against the session's current cwd. The daemon requires an
   existing directory, canonicalizes it, and broadcasts the new value. Native
   turns and guest turns use that value on their next start/resume.
-  `! <command>` runs through `$SHELL -c` in the focused session cwd;
-  bare `!` starts `$SHELL` interactively. The client tears the TUI down before
-  spawning the inherited-stdio child and reattaches to the durable session when
-  it exits, keeping terminal emulation outside Marlin. Over a direct
-  `--remote` transport the local terminal and the daemon workspace are on
-  different hosts, so `!` becomes `!!` there: a daemon-owned shell on the
-  daemon's host, its run kept in the transcript. `!rb` rebuilds the attached daemon side, `!rb client`
+  `! <command>` runs through the TUI machine's `$SHELL -c` with inherited
+  stdio. The TUI leaves the alternate screen and reattaches after the
+  command. Bare `!` opens a standalone local shell tab. Both use the
+  session directory locally or the TUI's launch directory over `--remote`.
+  `!!` and `!! <command>` use the session daemon and record a transcript.
+
+  The [local tab client](../src/client/local_shell.zig) probes the Unix
+  socket off the UI thread, starting a daemon only on explicit open.
+  A separate connection watches the standalone catalog and attaches to
+  the visible shell. The session subscription stays live. Messages from
+  both connections share the bounded reader queue with distinct tags so
+  overlapping shell IDs cannot route input or output to the other host.
+  Standalone shells use session ID zero, participate in graceful daemon
+  handover and bypass the SQLite transcript and recovery paths.
+
+  `!rb` rebuilds the attached daemon side, `!rb client` rebuilds only the local client
   (or `!rbc`) rebuilds only the local client, `!rb both` rebuilds both, and `!c` copies the
   last output.
   Plain text + `Enter` starts a turn when idle and queues steering

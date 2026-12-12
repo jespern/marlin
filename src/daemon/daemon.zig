@@ -389,6 +389,7 @@ pub const Client = struct {
     watches_session_deltas: bool = false,
     /// Sent shell_list: receives shell_list_result on every change.
     watches_shells: bool = false,
+    standalone_shells: bool = false,
     /// Sent handover_watch: moved across a graceful handover with a token.
     watches_handover: bool = false,
 
@@ -1260,7 +1261,10 @@ pub const Daemon = struct {
             self.sendTo(client, .{ .err = .{ .code = "busy", .msg = "the session is working; wait for its turn to finish", .request_id = request_id } });
             return;
         }
-        const cwd = session.cwd;
+        return self.startShell(client, request_id, sid, session.cwd, geometry, command, follow_size, null);
+    }
+
+    pub fn startShell(self: *Daemon, client: *Client, request_id: u64, sid: u64, cwd: []const u8, geometry: shell_host.Geometry, command: ?[]const u8, follow_size: bool, theme: ?proto.ShellTheme) !void {
         const path = self.environ.get("SHELL") orelse "/bin/sh";
         // A leading '-' in argv[0] asks for a login shell, as terminals do.
         const argv0 = try std.fmt.allocPrint(self.gpa, "-{s}", .{std.fs.path.basename(path)});
@@ -1301,8 +1305,9 @@ pub const Daemon = struct {
             host.destroy();
             return err;
         };
+        if (theme) |colors| host.setTheme(colors);
         self.saveShellState(host);
-        self.broadcastSessionUpsert(sid);
+        if (sid != 0) self.broadcastSessionUpsert(sid);
         // Started at the opener's size: attaching changes nothing.
         try self.attachShell(client, host, request_id, geometry, true);
         if (host.viewer(client.id)) |v| v.follow_size = follow_size;
@@ -1315,6 +1320,11 @@ pub const Daemon = struct {
         for (host.viewers.items) |viewer| if (self.lookupClient(viewer.client_id)) |client|
             self.sendTo(client, .{ .shell_exited = .{ .shell_id = host.id, .code = status.code, .signal = status.signal } });
         const sid = host.sid;
+        if (sid == 0) {
+            host.destroy();
+            self.broadcastShellList();
+            return;
+        }
         self.store.clearLiveShell(sid) catch |err| std.log.warn("could not clear saved shell state: {t}", .{err});
         const text = host.transcript(self.gpa, shell_transcript_max_bytes) catch null;
         const styled = host.styledTranscript(self.gpa, shell_transcript_max_bytes) catch null;
@@ -1333,6 +1343,7 @@ pub const Daemon = struct {
     /// daemon goes down with it (a crash, a reboot, /shutdown) the next start
     /// can show what was there and say what was running.
     fn saveShellState(self: *Daemon, host: *shell_host.Host) void {
+        if (host.sid == 0) return;
         var command_buf: [shell_command_max_bytes]u8 = undefined;
         const command = if (host.pty) |pty| pty.foregroundCommand(&command_buf) orelse "" else "";
         const text = host.transcript(self.gpa, live_shell_max_bytes) catch return;
@@ -1413,6 +1424,7 @@ pub const Daemon = struct {
     }
 
     pub fn sessionShell(self: *Daemon, sid: u64) ?*shell_host.Host {
+        if (sid == 0) return null;
         var it = self.shells.valueIterator();
         while (it.next()) |host| if (host.*.sid == sid) return host.*;
         return null;
@@ -1435,43 +1447,53 @@ pub const Daemon = struct {
         self.endShell(host, .{ .signal = 1 });
     }
 
-    fn shellListMsg(self: *Daemon, arena: std.mem.Allocator) !proto.DaemonMsg {
+    fn shellListMsg(self: *Daemon, arena: std.mem.Allocator, standalone: bool) !proto.DaemonMsg {
         const infos = try arena.alloc(proto.ShellInfo, self.shells.count());
         var it = self.shells.valueIterator();
         var i: usize = 0;
-        while (it.next()) |host| : (i += 1) infos[i] = .{
-            .shell_id = host.*.id,
-            .title = host.*.title(),
-            .cwd = host.*.cwd,
-            .created_at_ms = host.*.created_at_ms,
-            .viewers = @intCast(host.*.viewers.items.len),
-        };
-        std.sort.insertion(proto.ShellInfo, infos, {}, struct {
+        while (it.next()) |host| {
+            if ((host.*.sid == 0) != standalone) continue;
+            infos[i] = .{
+                .shell_id = host.*.id,
+                .title = host.*.title(),
+                .cwd = host.*.cwd,
+                .created_at_ms = host.*.created_at_ms,
+                .viewers = @intCast(host.*.viewers.items.len),
+            };
+            i += 1;
+        }
+        std.sort.insertion(proto.ShellInfo, infos[0..i], {}, struct {
             fn lessThan(_: void, a: proto.ShellInfo, b: proto.ShellInfo) bool {
                 return a.shell_id < b.shell_id;
             }
         }.lessThan);
-        return .{ .shell_list_result = .{ .shells = infos } };
+        return .{ .shell_list_result = .{ .shells = infos[0..i] } };
     }
 
     pub fn sendShellList(self: *Daemon, client: *Client) void {
         var arena = std.heap.ArenaAllocator.init(self.gpa);
         defer arena.deinit();
-        self.sendTo(client, self.shellListMsg(arena.allocator()) catch return);
+        self.sendTo(client, self.shellListMsg(arena.allocator(), client.standalone_shells) catch return);
     }
 
     pub fn broadcastShellList(self: *Daemon) void {
         var arena = std.heap.ArenaAllocator.init(self.gpa);
         defer arena.deinit();
-        const line = proto.encode(arena.allocator(), self.shellListMsg(arena.allocator()) catch return) catch return;
-        self.forEachClient(ShellListCtx{ .self = self, .line = line }, struct {
-            fn send(ctx: ShellListCtx, client: *Client) void {
-                if (client.said_hello and client.watches_shells) ctx.self.sendLine(client, ctx.line);
+        var ctx = ShellListCtx{ .self = self, .arena = arena.allocator() };
+        self.forEachClient(&ctx, struct {
+            fn send(state: *ShellListCtx, client: *Client) void {
+                if (!client.said_hello or !client.watches_shells) return;
+                const line = &state.lines[@intFromBool(client.standalone_shells)];
+                if (line.* == null) {
+                    const list = state.self.shellListMsg(state.arena, client.standalone_shells) catch return;
+                    line.* = proto.encode(state.arena, list) catch return;
+                }
+                state.self.sendLine(client, line.*.?);
             }
         }.send);
     }
 
-    const ShellListCtx = struct { self: *Daemon, line: []const u8 };
+    const ShellListCtx = struct { self: *Daemon, arena: std.mem.Allocator, lines: [2]?[]const u8 = .{ null, null } };
 
     fn shellWinsize(geometry: shell_host.Geometry) shell_pty.Winsize {
         return .{
@@ -1834,7 +1856,7 @@ pub const Daemon = struct {
                 defer self.gpa.free(so.bytes);
                 const host = self.shells.get(so.shell_id) orelse return;
                 host.feed(so.bytes);
-                for (host.takeSignals()) |signal| self.fanOutShellSignal(signal);
+                for (host.takeSignals()) |signal| if (host.sid != 0) self.fanOutShellSignal(signal);
                 host.freeSignals();
                 // Mirrored: the reader may go on, whatever viewers do.
                 if (host.pty) |pty| pty.acknowledge(so.bytes.len);
@@ -1862,7 +1884,7 @@ pub const Daemon = struct {
                     self.broadcastShellList();
                     // Tabs label a shell by what its program calls itself;
                     // the status line shows where it is.
-                    self.broadcastSessionUpsert(host.sid);
+                    if (host.sid != 0) self.broadcastSessionUpsert(host.sid);
                 }
             },
             .shell_exited => |se| {

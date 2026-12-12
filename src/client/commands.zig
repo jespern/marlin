@@ -71,8 +71,8 @@ pub const composer_commands = [_]ComposerCommand{
     .{ .name = "/exit", .description = "leave Marlin (sessions keep running)" },
     .{ .name = "/detach", .description = "leave Marlin (sessions keep running)" },
     .{ .name = "/shutdown", .usage = " [--force]", .description = "leave Marlin and stop its daemon (ends shells and running work)", .accepts_args = true },
-    .{ .name = "!", .usage = " [command]", .description = "run a command, or open an interactive shell (over --remote, as !!)", .accepts_args = true },
-    .{ .name = "!!", .description = "turn this session into a shell (Ctrl+D turns it back); !! <command> runs just that" },
+    .{ .name = "!", .usage = " [command]", .description = "open a local shell tab, or run one local command", .accepts_args = true },
+    .{ .name = "!!", .description = "open a shell on the session host or run one command there" },
     .{ .name = "/screenshot", .usage = " [slim]", .description = "copy the window to the clipboard as an image (Alt+S); slim: transcript only", .accepts_args = true },
     .{ .name = "!c", .description = "copy the last reply's text (no tool calls or output), or the last shell's output" },
     .{ .name = "!co", .description = "copy the last full tool output" },
@@ -447,6 +447,17 @@ pub fn isCommandInput(text: []const u8) bool {
     return trimmed.len > 0 and (trimmed[0] == '/' or trimmed[0] == '!');
 }
 
+/// Only single-bang shell escapes operate independently of the session daemon.
+pub fn isLocalShellInput(text: []const u8) bool {
+    if (!isCommandInput(text)) return false;
+    var words = std.mem.tokenizeAny(u8, text, " \t\r\n");
+    const head = words.next() orelse return false;
+    if (head[0] != '!' or std.mem.startsWith(u8, head, "!!")) return false;
+    if (head.len == 1) return true;
+    for (composer_commands) |command| if (std.mem.eql(u8, head, command.name)) return false;
+    return true;
+}
+
 pub const SkillInvocation = struct { name: []const u8, arguments: []const u8 };
 
 /// An unclaimed slash name is an explicit request to the active agent.
@@ -485,7 +496,7 @@ pub fn runCommand(self: *App, cmd: []const u8) void {
         const force = if (it.next()) |arg| std.mem.eql(u8, arg, "--force") else false;
         if (!force) {
             var busy: usize = 0;
-            var shells: usize = 0;
+            var shells: usize = if (self.remote_transport) 0 else self.local.catalog.len;
             for (self.sessions.items) |s| {
                 if (s.state == .running or s.state == .awaiting_approval) busy += 1;
                 if (s.shell_id != 0) shells += 1;
@@ -1054,8 +1065,8 @@ pub fn runCommand(self: *App, cmd: []const u8) void {
         // panel scrolled to its generated COMMANDS section instead.
         self.shortcut_help = true;
         self.help_scroll = shortcut_help_rows.len;
-    } else if (std.mem.eql(u8, head, "!!")) {
-        shell_tab.open(self, std.mem.trim(u8, it.rest(), " \t"));
+    } else if (std.mem.startsWith(u8, head, "!!")) {
+        shell_tab.open(self, std.mem.trim(u8, cmd[2..], " \t"));
     } else if (head.len > 1 and head[0] == '!') {
         // `!ls -la` — every shell and vim accept the bang glued to the
         // command. The exact `!c`/`!co`/`!rb`/`!rbc` shortcuts matched above.

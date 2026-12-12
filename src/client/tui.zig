@@ -66,6 +66,7 @@ const media = @import("media.zig");
 const render = @import("render.zig");
 const top_view = @import("top.zig");
 const shell_tab = @import("shell_tab.zig");
+const local_shell = @import("local_shell.zig");
 const daemon_lines = @import("daemon_lines.zig");
 const DaemonLines = daemon_lines.DaemonLines;
 const screenshot = @import("screenshot.zig");
@@ -545,6 +546,7 @@ pub const TabActivity = enum {
 };
 
 const TabHit = struct {
+    local_id: ?u64 = null,
     start_col: usize,
     end_col: usize,
     sid: u64,
@@ -571,6 +573,7 @@ pub const CtxHit = struct {
 };
 
 pub const TabLayoutItem = struct {
+    local_id: ?u64 = null,
     sid: u64,
     index: usize,
     label: []const u8,
@@ -940,6 +943,7 @@ pub const App = struct {
     /// cli.zig runs the user's shell, then reattach to this durable session.
     shell_command: std.ArrayList(u8) = .empty,
     shell_requested: bool = false,
+    local: local_shell.Tabs = .{},
     remote_transport: bool = false,
     reconnecting: bool = false,
     /// The daemon is handing over (daemon_handover): the token to present
@@ -1015,6 +1019,7 @@ pub const App = struct {
         self.notification_body.deinit(self.gpa);
         self.pending_new_cwd.deinit(self.gpa);
         self.shell_command.deinit(self.gpa);
+        self.local.deinit();
         self.clipboard_pending.deinit(self.gpa);
         self.clipboard_desc.deinit(self.gpa);
         self.home.deinit(self.gpa);
@@ -1485,7 +1490,7 @@ pub const App = struct {
         }
         if ((prior == .running or prior == .awaiting_approval) and
             (next == .idle or next == .done) and
-            (root_sid != self.rootSessionId(self.view.sid) or !self.terminal_focused))
+            (self.local.state != null or root_sid != self.rootSessionId(self.view.sid) or !self.terminal_focused))
         {
             self.unread_completions.put(self.gpa, root_sid, {}) catch {};
         }
@@ -1504,6 +1509,7 @@ pub const App = struct {
     }
 
     pub fn openWeb(self: *App) void {
+        self.local.leave(self);
         self.web_view = true;
         self.top_view = null;
         self.web_scroll = 0;
@@ -1512,8 +1518,12 @@ pub const App = struct {
     }
 
     pub fn tabAtColumn(self: *const App, col: usize) ?u64 {
+        return (self.tabHit(col) orelse return null).sid;
+    }
+
+    pub fn tabHit(self: *const App, col: usize) ?TabHit {
         for (self.tab_hits.items) |hit| {
-            if (hit.contains(col)) return hit.sid;
+            if (hit.contains(col)) return hit;
         }
         return null;
     }
@@ -1564,7 +1574,9 @@ pub const App = struct {
     pub fn syncDraft(self: *App, view: *SessionView) void {
         // While walking input history the editor shows an old prompt; the
         // draft is what history stashed.
-        const text = view.editor.draft orelse view.editor.text.items;
+        const draft = view.editor.draft orelse view.editor.text.items;
+        // A partly typed local shell command can contain local credentials.
+        const text = if (self.remote_transport and commands.isLocalShellInput(draft)) "" else draft;
         if (std.mem.eql(u8, text, view.draft_synced.items)) return;
         self.conn.send(.{ .session_draft = .{ .sid = view.sid, .text = text } }) catch return;
         view.draft_synced.clearRetainingCapacity();
@@ -1581,6 +1593,7 @@ pub const App = struct {
     /// A draft the daemon kept for `sid` fills its composer, unless the user
     /// already typed something there.
     pub fn restoreDraft(self: *App, sid: u64, text: []const u8) void {
+        if (self.remote_transport and commands.isLocalShellInput(text)) return;
         const view = if (sid == self.view.sid) &self.view else self.saved_views.get(sid) orelse return;
         if (view.editor.text.items.len > 0 or view.editor.draft != null) return;
         view.editor.insertSlice(text);
@@ -1785,9 +1798,9 @@ pub const App = struct {
     /// strip. This is deliberately separate from gt/gT, whose useful Vim-like
     /// contract is MRU navigation across every session (including children).
     pub fn cycleTab(self: *App, direction: i8) void {
+        if (self.local.cycle(self, direction)) return;
         const active_root = self.rootSessionId(self.view.sid);
         const sid = nextRootTabSid(self.sessions.items, active_root, direction) orelse return;
-        if (sid == self.view.sid) return;
         self.switchSession(sid, true) catch self.setNotice("could not switch tab", .{});
     }
 
@@ -1795,11 +1808,20 @@ pub const App = struct {
     /// order (1-based), from any mode. From a focused child
     /// this also jumps to its own root (the highlighted tab).
     pub fn jumpToTab(self: *App, index: usize) void {
+        if (self.local.catalog.len != 0) {
+            var roots: usize = 0;
+            for (self.sessions.items) |*session| {
+                if (session.parent_sid == null and session.kind == .root) roots += 1;
+            }
+            if (roots == 0 and index == 1) return self.local.leave(self);
+            const n = index -| @max(roots, 1);
+            if (n > 0 and n <= self.local.catalog.len) return self.local.select(self, self.local.catalog[n - 1].shell_id);
+        }
         const sid = rootTabSidAtIndex(self.sessions.items, index) orelse {
             self.setNotice("no tab {d}", .{index});
             return;
         };
-        if (sid == self.view.sid) return;
+        self.local.leave(self);
         self.switchSession(sid, true) catch self.setNotice("could not switch tab", .{});
     }
 
@@ -2213,6 +2235,7 @@ pub const App = struct {
     /// True when a modal or full-screen overlay covers the transcript/shell,
     /// so Kitty graphics placements must be hidden and ignored for mouse clicks.
     pub fn imagesCovered(self: *const App) bool {
+        if (self.local.state != null) return true;
         if (self.picker != null or self.top_view != null or self.shortcut_help or
             self.council_detail_name.items.len > 0 or self.screensaver_active or self.web_view)
             return true;
@@ -2909,7 +2932,7 @@ pub const App = struct {
     pub fn inputBlockedDuringReconnect(self: *App, text: []const u8) bool {
         if (!self.reconnecting) return false;
         const trimmed = std.mem.trim(u8, text, " \t\r\n");
-        if (commands.isQuitCommand(trimmed)) return false;
+        if (commands.isQuitCommand(trimmed) or commands.isLocalShellInput(text)) return false;
         self.setNotice("offline — reconnecting; draft kept, submit when connected", .{});
         return true;
     }
@@ -3310,7 +3333,7 @@ pub const App = struct {
     pub fn maybeStartScreensaver(self: *App) void {
         if (self.screensaver_active or self.screensaver_timeout_ms == 0) return;
         // A long build in the shell tab is not idleness.
-        if (shell_tab.active(self)) return;
+        if (self.local.state != null or shell_tab.active(self)) return;
         const deadline = self.screensaver_deadline_ms.load(.acquire);
         if (deadline != 0 and nowWallMs(self.io) >= deadline) self.startScreensaver(self.screensaver_kind);
     }
@@ -3563,13 +3586,15 @@ pub const App = struct {
         return out.items;
     }
 
-    /// `! <cmd>` / `!cmd`: run through $SHELL in the focused session cwd
-    /// (bare `!` = interactive shell). The TUI tears down first; the
-    /// entry point reattaches when the shell exits. Over --remote this
-    /// machine is the wrong one (the session's cwd lives with the daemon),
-    /// so it is `!!` instead: the daemon's shell, on the daemon's machine.
+    /// Never interpret a remote session path on this machine.
+    pub fn localShellCwd(self: *const App) []const u8 {
+        if (!self.remote_transport and self.view.cwd.items.len != 0) return self.view.cwd.items;
+        if (self.terminal_restore_cwd.items.len > 0) return self.terminal_restore_cwd.items;
+        return ".";
+    }
+
     pub fn shellEscape(self: *App, command: []const u8) void {
-        if (self.remote_transport) return shell_tab.open(self, std.mem.trim(u8, command, " \t"));
+        if (std.mem.trim(u8, command, " \t").len == 0) return self.local.open(self);
         self.shell_command.clearRetainingCapacity();
         self.shell_command.appendSlice(self.gpa, std.mem.trim(u8, command, " \t")) catch {
             self.setNotice("could not prepare shell command", .{});
@@ -4989,6 +5014,7 @@ pub fn tabActivityText(activity: TabActivity) []const u8 {
 }
 
 pub const TabCandidate = struct {
+    local_id: ?u64 = null,
     sid: u64,
     index: usize = 0,
     label: []const u8,
@@ -5145,7 +5171,7 @@ pub fn terminalTitle(buf: []u8, cwd: []const u8, state: proto.SessionState, spin
 
 pub fn updateTerminalTitle(app: *App, vx: *vaxis.Vaxis, writer: *std.Io.Writer) !void {
     var buf: [512]u8 = undefined;
-    const title = terminalTitle(&buf, app.view.cwd.items, app.view.state, app.view.spinner_frame);
+    const title = if (app.local.state != null) "local shell" else terminalTitle(&buf, app.view.cwd.items, app.view.state, app.view.spinner_frame);
     if (std.mem.eql(u8, title, app.terminal_title.items)) return;
     try vx.setTitle(writer, title);
     app.terminal_title.clearRetainingCapacity();
@@ -5153,7 +5179,7 @@ pub fn updateTerminalTitle(app: *App, vx: *vaxis.Vaxis, writer: *std.Io.Writer) 
 }
 
 pub fn updateTerminalWorkingDirectory(app: *App, writer: *std.Io.Writer) !void {
-    if (app.remote_transport or app.view.cwd.items.len == 0 or
+    if (app.local.state != null or app.remote_transport or app.view.cwd.items.len == 0 or
         std.mem.eql(u8, app.view.cwd.items, app.terminal_cwd.items)) return;
     try terminal_osc.writeWorkingDirectory(
         writer,
@@ -5233,20 +5259,20 @@ pub const drawTimestampOverlay = drawing.drawTimestampOverlay;
 pub const drawUiAnimation = drawing.drawUiAnimation;
 
 /// Reader thread: daemon socket lines → DaemonLines, waking the main loop.
-fn readerThread(gpa: std.mem.Allocator, conn: *attach.Conn, loop: *vaxis.Loop(Event), lines: *DaemonLines) void {
+pub fn readerThread(gpa: std.mem.Allocator, conn: *attach.Conn, loop: *vaxis.Loop(Event), lines: *DaemonLines, local: bool) void {
     var disconnect_reason: []const u8 = "reader stopped";
     while (true) {
         const owned = conn.readLine() catch |err| {
             disconnect_reason = @errorName(err);
             break;
         };
-        const wake = lines.push(conn.io, .{ .line = owned }) catch {
+        const wake = lines.push(conn.io, if (local) .{ .local_line = owned } else .{ .line = owned }) catch {
             gpa.free(owned);
             return;
         };
         if (wake) loop.postEvent(.daemon_ready) catch return;
     }
-    const wake = lines.push(conn.io, .{ .gone = disconnect_reason }) catch return;
+    const wake = lines.push(conn.io, if (local) .local_gone else .{ .gone = disconnect_reason }) catch return;
     if (wake) loop.postEvent(.daemon_ready) catch {};
 }
 
@@ -5369,7 +5395,7 @@ fn adoptReconnectedConn(app: *App, loop: *vaxis.Loop(Event), lines: *DaemonLines
     // Start the replacement reader against its explicit Conn before swapping
     // App ownership. If spawn fails, the deferred exit join still owns the old
     // thread handle; otherwise its end (queued after its last line) means this join is immediate.
-    const new_rt = std.Thread.spawn(.{}, readerThread, .{ app.gpa, new_conn, loop, lines }) catch {
+    const new_rt = std.Thread.spawn(.{}, readerThread, .{ app.gpa, new_conn, loop, lines, false }) catch {
         new_conn.deinit();
         return false;
     };
@@ -5525,6 +5551,10 @@ fn collectPastedKey(app: *App, gpa: std.mem.Allocator, key: vaxis.Key) void {
 fn pasteText(app: *App, gpa: std.mem.Allocator, text: []const u8) void {
     defer gpa.free(@constCast(text));
     app.hover_mouse = null;
+    if (app.local.state != null) {
+        app.recordUserActivity();
+        return app.local.paste(app, @constCast(text));
+    }
     if (shell_tab.paste(app, @constCast(text))) return app.recordUserActivity();
     if (app.dismissScreensaver()) return;
     app.recordUserActivity();
@@ -5552,6 +5582,7 @@ pub fn dispatchEvent(
             app.hover_mouse = null;
             app.recordUserActivity();
             if (screenshot.isKey(key)) return screenshot.request(app, .full);
+            if (app.local.state != null) return app.local.key(app, key);
             if (shell_tab.key(app, key)) return;
             if (app.dismissScreensaver()) return;
             try handleKey(app, key);
@@ -5569,6 +5600,8 @@ pub fn dispatchEvent(
         .mouse => |m| {
             app.presence_last_activity_ms = nowWallMs(app.io);
             if (app.screensaver_active) return;
+            if (m.row < app.tabBarRows() and m.button == .left) return handleMouse(app, m);
+            if (app.local.state != null) return app.local.mouse(app, m);
             if (shell_tab.mouse(app, m)) return;
             app.hover_mouse = if (m.type == .motion and m.button == .none) m else null;
             vx.setMouseShape(if (linkUriAtMouse(vx.window(), m) != null or (app.image_view_len == 0 and app.imageAtMouse(m) != null) or app.ctxHitAtMouse(m)) .pointer else .default);
@@ -5584,7 +5617,7 @@ pub fn dispatchEvent(
         },
         .focus_in => {
             app.terminal_focused = true;
-            _ = app.unread_completions.remove(app.rootSessionId(app.view.sid));
+            if (app.local.state == null) _ = app.unread_completions.remove(app.rootSessionId(app.view.sid));
             app.presence_last_activity_ms = nowWallMs(app.io);
         },
         .focus_out => {
@@ -5594,6 +5627,9 @@ pub fn dispatchEvent(
         .color_report => |report| {
             app.terminal_theme.applyReport(report);
             shell_tab.themeChanged(app);
+            if (app.local.state) |state| if (state.shell_id) |id| if (shell_tab.theme(app)) |theme| {
+                if (app.local.conn) |c| c.send(.{ .shell_theme = .{ .shell_id = id, .theme = theme } }) catch {};
+            };
         },
         .tick => {
             app.maybeRequestGitStatus(nowWallMs(app.io));
@@ -5651,6 +5687,9 @@ pub fn dispatchEvent(
 fn handleDaemonItem(app: *App, item: daemon_lines.Item, verdicts: *TransportVerdicts) void {
     switch (item) {
         .line => |line| app.handleDaemonLine(line),
+        .local_line => |line| app.local.handle(app, line),
+        .local_connected => |result| app.local.connected(app, result),
+        .local_gone => app.local.disconnected(app),
         .gone => |reason| {
             shell_tab.connectionLost(app);
             verdicts.conn_lost = reason;
@@ -6043,18 +6082,24 @@ pub fn run(
 
         // -- daemon reader thread --
         var lines: DaemonLines = .{};
-        var rt = try std.Thread.spawn(.{}, readerThread, .{ app.gpa, app.conn, &loop, &lines });
+        var rt = try std.Thread.spawn(.{}, readerThread, .{ app.gpa, app.conn, &loop, &lines, false });
         // Joined at exit: we shutdown() the socket which EOFs the reader —
         // closing the fd under a live read is a BADF panic on the Threaded Io.
         // Both defers read their CURRENT values: reconnection replaces the
         // conn and respawns the reader mid-session.
         defer app.conn.deinit();
-        defer while (lines.pop(io)) |item| if (item == .line) gpa.free(item.line);
+        defer while (lines.pop(io)) |item| switch (item) {
+            .line, .local_line => |line| gpa.free(line),
+            .local_connected => |result| if (result) |c| c.deinit() else |_| {},
+            else => {},
+        };
         defer rt.join();
+        defer app.local.stop();
         // A reader blocked on a full queue would never see the shutdown.
         defer lines.close(io);
         defer app.conn.shutdown();
         conn_owned = false;
+        app.local.start(&app, &lines, self_exe);
         var reconnect_job: ReconnectJob = undefined;
         var reconnect_thread: ?std.Thread = null;
         defer if (reconnect_thread) |t| {
@@ -6289,7 +6334,7 @@ pub fn run(
             errdefer gpa.free(command);
             shell = .{
                 .command = command,
-                .cwd = try gpa.dupe(u8, app.view.cwd.items),
+                .cwd = try gpa.dupe(u8, app.localShellCwd()),
             };
         }
         ro.* = .{ .request = app.reboot_request, .shell = shell, .sid = app.view.sid };

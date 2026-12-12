@@ -72,6 +72,10 @@ permissions. What Marlin adds is everything around them:
   can list the other sessions, read one, message it, and wait for its answer.
   Marlin also serves MCP at `POST /mcp` for external assistants
   ([setup](docs/CONFIGURATION.md#marlin-as-an-mcp-server)).
+- **Local shell tabs.** Type `!` to open a shell on the computer running the
+  TUI, even with `--remote`. Switch tabs or detach and the local daemon keeps
+  it running. `!pwd` runs one local command. Both keep output out of the
+  agent transcript. See [shell shortcuts](docs/USING.md#shells).
 - **A real shell in every session.** `!!` turns a session into a login shell
   on the daemon's host. It survives detaching and restarts, works interactively
   on paired phones too, and `Ctrl+D` hands the session back with the shell's
@@ -139,9 +143,10 @@ Inside the TUI:
 | `/search <query>` | search every transcript |
 | `/cwd <path>` | change the session's directory |
 | `/group`, `/move <n>` | group tabs by project, or reorder the current tab |
+| `!` | open a persistent local shell tab |
+| `!<command>` | run one command locally, including over `--remote` |
 | `!!` | turn the session into a shell; `Ctrl+D` hands it back |
 | `!! <command>` | run one command in that shell; its output joins the transcript |
-| `!<command>` | run one command in the session's workspace |
 | `Shift+Tab` | Plan mode |
 | `Alt+S`, `/screenshot` | copy a PNG of the window |
 | `/pause`, `/resume` | suspend and continue work |

@@ -255,13 +255,17 @@ pub fn runShellRequest(
 ) !u8 {
     const shell = environ.get("SHELL") orelse "/bin/sh";
     const interactive = request.command.len == 0;
+    // A nested marlin in a local command must not inherit --remote.
+    var local = try environ.clone(environ.allocator);
+    defer local.deinit();
+    _ = local.swapRemove(attach.remote_env);
     var child = try std.process.spawn(io, .{
         .argv = if (interactive)
             &.{shell}
         else
             &.{ shell, "-c", request.command },
         .cwd = .{ .path = request.cwd },
-        .environ_map = environ,
+        .environ_map = &local,
         .stdin = .inherit,
         .stdout = .inherit,
         .stderr = .inherit,

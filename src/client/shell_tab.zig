@@ -116,7 +116,7 @@ fn gutterCols(state: *const ShellState) u16 {
 }
 
 /// The transcript area: everything but the tab bar and `bottom_rows`.
-fn gridSize(app: *const App, gutter: u16) Grid {
+pub fn gridSize(app: *const App, gutter: u16) Grid {
     const raw_cols: u16 = @intCast(std.math.clamp(app.term_cols, 1, std.math.maxInt(u16)));
     return .{
         .cols = @max(raw_cols -| gutter, 1),
@@ -126,7 +126,7 @@ fn gridSize(app: *const App, gutter: u16) Grid {
     };
 }
 
-fn nextRequestId(app: *App) u64 {
+pub fn nextRequestId(app: *App) u64 {
     const id = app.next_input_request_id;
     app.next_input_request_id += 1;
     return id;
@@ -334,7 +334,7 @@ pub fn key(app: *App, k: vaxis.Key) bool {
         // Opening: keep what was typed for when the shell is up. While
         // reconnecting, keys are dropped: typing blind into a shell that
         // may have moved on is not safe.
-        if (state.shell_id == null) if (k.text) |text| state.pending.appendSlice(app.gpa, text) catch {};
+        if (state.attached) holdKey(state, k);
         return true;
     };
     if (!emulator.onAlternateScreen() and k.matches(vaxis.Key.escape, .{})) {
@@ -354,6 +354,12 @@ pub fn key(app: *App, k: vaxis.Key) bool {
     emulator.encodeKey(&out.writer, k) catch return true;
     sendInput(app, state, out.written());
     return true;
+}
+
+/// Text and Return can arrive in one burst before the initial snapshot.
+pub fn holdKey(state: *ShellState, k: vaxis.Key) void {
+    const bytes = if (k.matches(vaxis.Key.enter, .{})) "\r" else k.text orelse return;
+    state.pending.appendSlice(state.gpa, bytes) catch {};
 }
 
 /// The key after the prefix.
@@ -376,6 +382,7 @@ fn prefixCommand(app: *App, state: *ShellState, k: vaxis.Key) void {
         '1'...'9' => app.jumpToTab(k.codepoint - '0'),
         'n' => app.cycleTab(1),
         'p' => app.cycleTab(-1),
+        'l' => app.local.open(app),
         'c' => app.newSession() catch app.setNotice("could not create session", .{}),
         's' => screenshot.request(app, .full),
         '[', vaxis.Key.escape => {
@@ -617,16 +624,20 @@ pub fn opened(app: *App, msg: anytype) void {
         state.shell_id = msg.shell_id;
         if (msg.command) |cmd| state.setCommand(cmd);
         state.attached = true;
-        if (state.pending.items.len > 0) {
-            sendInput(app, state, state.pending.items);
-            state.pending.clearRetainingCapacity();
-        }
         return;
     };
 }
 
 pub fn snapshot(app: *App, msg: anytype) void {
     const state = findShell(app, msg.shell_id) orelse return;
+    restoreSnapshot(app, state, msg);
+    if (state.live() != null and state.pending.items.len != 0) {
+        sendInput(app, state, state.pending.items);
+        state.pending.clearRetainingCapacity();
+    }
+}
+
+pub fn restoreSnapshot(app: *App, state: *ShellState, msg: anytype) void {
     const decoder = std.base64.standard.Decoder;
     const len = decoder.calcSizeForSlice(msg.data_base64) catch return;
     const bytes = app.gpa.alloc(u8, len) catch return;
@@ -644,10 +655,14 @@ pub fn snapshot(app: *App, msg: anytype) void {
 }
 
 pub fn output(app: *App, msg: anytype) void {
+    feedOutput(app, app.conn, findShell(app, msg.shell_id), msg);
+}
+
+pub fn feedOutput(app: *App, conn: *@import("attach.zig").Conn, target: ?*ShellState, msg: anytype) void {
     const decoder = std.base64.standard.Decoder;
     const len = decoder.calcSizeForSlice(msg.data_base64) catch return;
-    defer app.conn.send(.{ .shell_ack = .{ .shell_id = msg.shell_id, .bytes = len } }) catch {};
-    const state = findShell(app, msg.shell_id) orelse return;
+    defer conn.send(.{ .shell_ack = .{ .shell_id = msg.shell_id, .bytes = len } }) catch {};
+    const state = target orelse return;
     const emulator = state.emulator orelse return;
     const bytes = app.gpa.alloc(u8, len) catch return;
     defer app.gpa.free(bytes);
@@ -681,6 +696,10 @@ pub fn failed(app: *App, request_id: u64, code: []const u8, message: []const u8)
 }
 
 fn sendInput(app: *App, state: *ShellState, bytes: []const u8) void {
+    sendInputOn(app, app.conn, state, bytes);
+}
+
+pub fn sendInputOn(app: *App, conn: *@import("attach.zig").Conn, state: *ShellState, bytes: []const u8) void {
     if (bytes.len == 0) return;
     const id = state.shell_id orelse {
         state.pending.appendSlice(app.gpa, bytes) catch {};
@@ -690,7 +709,7 @@ fn sendInput(app: *App, state: *ShellState, bytes: []const u8) void {
     const encoder = std.base64.standard.Encoder;
     const buf = app.gpa.alloc(u8, encoder.calcSize(bytes.len)) catch return;
     defer app.gpa.free(buf);
-    app.conn.send(.{ .shell_input = .{ .shell_id = id, .data_base64 = encoder.encode(buf, bytes) } }) catch {};
+    conn.send(.{ .shell_input = .{ .shell_id = id, .data_base64 = encoder.encode(buf, bytes) } }) catch {};
 }
 
 /// After each frame: show the focused shell's Kitty images over their rows

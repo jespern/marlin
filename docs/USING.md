@@ -90,10 +90,38 @@ is unavailable.
   combine model perspectives through the same delegation mechanism.
 - **Terminal ergonomics.** Modal editing, `Ctrl+R` input history, transcript
   search, image attachments, and shell escapes keep routine work close.
-  `!<command>` runs in the session workspace; bare `!` opens a local shell.
-  Over `--remote` the workspace lives with the daemon, so `!` works like `!!`
-  there: the daemon's shell, on the daemon's machine.
+  Use [`!` for local work and `!!` for the session host](#shells).
   See [terminal effects](TERMINAL_EFFECTS.md) for the optional playful bits.
 - **Small deployment footprint.** One native binary, daemon-owned setup and
   credentials, and SSH for remote transport. MCP servers, custom tools, and
   hooks extend it at process boundaries.
+
+## Shells
+
+| Type in the TUI | Where it runs | Where output goes |
+|---|---|---|
+| `!` | New login shell on the TUI machine | A persistent tab labelled `local` |
+| `!pwd` or `! pwd` | One command on the TUI machine | Your terminal, then Enter returns to Marlin |
+| `!!` | Login shell in the current agent session | The session transcript when the shell exits |
+| `!! pwd` | One command on the session host | The session transcript |
+
+With `marlin --remote work`, `!pwd` prints the directory where you started
+Marlin and `!! pwd` prints the workspace on `work`. If you SSH into `work`
+and start Marlin there, the TUI itself runs on `work`. For a local session
+both shortcuts start in the session directory. Existing shortcuts such as
+`!rb` and `!c` still work. Use a space after `!` to run a command with the
+same name as a shortcut.
+
+Local tabs follow the agent tabs. Use Alt+number, Alt+Left/Right or the
+mouse to switch. From either kind of shell, press the shell prefix
+(Ctrl+B by default) then `l` to open another local tab. In a local tab,
+prefix then `d` returns to the agent without closing the shell. Esc enters
+scrollback at a prompt, `j` and `k` scroll, and `i` resumes typing.
+Use `exit` or Ctrl+D at an empty prompt to end the shell.
+
+Marlin starts the local daemon on demand. All TUIs using that local daemon
+see the same local tabs, even when attached to different remote hosts.
+You can detach and reattach while the local daemon runs. Stopping it ends
+its shells. Local tabs use the daemon's login shell and environment with
+daemon credentials filtered out. One-shot commands inherit the TUI's
+environment with Marlin's remote routing removed.
