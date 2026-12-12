@@ -31,7 +31,11 @@ pub const Navigator = struct {
             const h = if (hosts.len == 0) null else hosts[n];
             const owner = if (h) |host| &host.app else app;
             const name = if (h) |host| host.name() else "local";
-            try labels.append(a, try std.fmt.allocPrint(a, "host · {s}", .{name}));
+            const row = if (hosts.len > 1)
+                try std.fmt.allocPrint(a, "host · {s} · {s}", .{ name, h.?.tab_mark })
+            else
+                try std.fmt.allocPrint(a, "host · {s}", .{name});
+            try labels.append(a, row);
             try actions.append(a, .{ .tab = .{ .host = h, .sid = owner.view.sid } });
         }
         // Host names take precedence over matching model or directory names.

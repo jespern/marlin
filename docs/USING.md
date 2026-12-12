@@ -105,6 +105,11 @@ for an SSH alias literally named `local`. Switch with Alt+number, the mouse
 or `/go`. Each host keeps its own live connection, history and drafts.
 That costs memory per open host and keeps switches off the network.
 
+With multiple hosts open, `⌂1 marlin` is local and `v2 api` is on
+`victory`. Alt+2 still selects the second tab. Marlin uses a longer
+prefix or a numbered mark when needed to distinguish hosts. `/go` shows
+the full names beside their marks. Standalone local shells always show `⌂`.
+
 Use Ctrl+Shift+P or `/go [filter]` to find a host, project directory,
 session, local shell or command. Choosing a command puts it in an empty
 composer for editing. `/search query` stays on the current host.
@@ -126,7 +131,7 @@ Plain `marlin` still starts in the current project.
 
 | Type in the TUI | Where it runs | Where output goes |
 |---|---|---|
-| `!` | New login shell on the TUI machine | A persistent tab labelled `local` |
+| `!` | New login shell on the TUI machine | A persistent shell tab marked `⌂` |
 | `!pwd` or `! pwd` | One command on the TUI machine | A local tab, then Enter returns to Marlin |
 | `!c pwd` | One command on the TUI machine | System clipboard only |
 | `!!c pwd` | One command on the session host | Clipboard and session transcript |

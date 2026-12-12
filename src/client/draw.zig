@@ -114,11 +114,11 @@ pub fn tabCandidates(arena: std.mem.Allocator, app: *const App) ![]TabCandidate 
         for (hosts) |h| {
             const first = candidates.items.len;
             try appendRoots(arena, &h.app, &candidates);
+            const mark = if (h.app.reconnecting) try std.fmt.allocPrint(arena, "○{s}", .{h.tab_mark}) else h.tab_mark;
             for (candidates.items[first..]) |*tab| {
                 tab.active = tab.active and app.host == h;
                 tab.host = h;
-                const label = try std.fmt.allocPrint(arena, "{s}{s} · {s}", .{ if (h.app.reconnecting) "○ " else "", h.name(), tab.label });
-                tab.label = label[0..hardCellBreak(label, 0, tab_label_max_cells)];
+                tab.mark = mark;
             }
         }
     } else try appendRoots(arena, app, &candidates);
@@ -127,10 +127,11 @@ pub fn tabCandidates(arena: std.mem.Allocator, app: *const App) ![]TabCandidate 
     };
     for (app.local.catalog) |info| {
         const name = if (info.title.len != 0) info.title else std.fs.path.basename(info.cwd);
-        const label = if (name.len != 0) try std.fmt.allocPrint(arena, "local · {s}", .{name}) else "local";
+        const label = if (name.len != 0) name else "shell";
         candidates.appendAssumeCapacity(.{
             .sid = 0,
             .local_id = info.shell_id,
+            .mark = tui.Workspace.local_mark,
             .label = label[0..hardCellBreak(label, 0, tab_label_max_cells)],
             .activity = .idle,
             .active = if (app.local.state) |state| state.shell_id == info.shell_id else false,
@@ -198,6 +199,7 @@ pub fn layoutTabBar(arena: std.mem.Allocator, app: *const App, width: usize) !Ta
             .sid = candidate.sid,
             .local_id = candidate.local_id,
             .host = candidate.host,
+            .mark = candidate.mark,
             .index = candidate.index,
             .label = candidate.label,
             .activity = candidate.activity,
@@ -594,7 +596,7 @@ fn drawTabBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator) !void {
             .height = 1,
         });
         tab.fill(.{ .style = style });
-        const index_text = try std.fmt.allocPrint(arena, "{d}", .{item.index});
+        const index_text = try std.fmt.allocPrint(arena, "{s}{d}", .{ item.mark, item.index });
         var index_style = style;
         index_style.bold = false;
         index_style.dim = true;

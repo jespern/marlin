@@ -835,7 +835,7 @@ fn scenarioLocalShellTabs(ctx: *const Context) !void {
         try term.sendKey(.digit_1, .{ .alt = true });
         try term.waitForText("testing", default_timeout_ms);
         try term.sendText("!\r");
-        try term.waitForRowContains(0, "3 local", default_timeout_ms);
+        try term.waitForRowContains(0, "$ ⌂3 ", default_timeout_ms);
         try term.sendText("echo SECOND-${kept:-empty}\r");
         try term.waitForText("SECOND-empty", default_timeout_ms);
         try term.sendKey(.arrow_left, .{ .alt = true });
@@ -847,18 +847,18 @@ fn scenarioLocalShellTabs(ctx: *const Context) !void {
     try std.testing.expectEqual(@as(usize, 1), try countSessions(&sb));
     const term = try sb.spawnMarlin(&.{"attach"}, default_cols, default_rows);
     defer term.destroy();
-    try term.waitForRowContains(0, "3 local", default_timeout_ms);
+    try term.waitForRowContains(0, "$ ⌂3 ", default_timeout_ms);
     try term.sendKey(.digit_2, .{ .alt = true });
     try term.waitForText("FIRST-eleven", default_timeout_ms);
     try term.sendText("echo RESTORED-$kept\r");
     try term.waitForText("RESTORED-eleven", default_timeout_ms);
     try term.sendKey(.key_d, .{ .ctrl = true });
-    try term.waitForAbsent("3 local", default_timeout_ms);
+    try term.waitForAbsent("$ ⌂3 ", default_timeout_ms);
     try term.waitForText("testing", default_timeout_ms);
     try term.sendKey(.arrow_left, .{ .alt = true });
     try term.waitForText("SECOND-empty", default_timeout_ms);
     try term.sendKey(.key_d, .{ .ctrl = true });
-    try term.waitForAbsent("2 local", default_timeout_ms);
+    try term.waitForAbsent("$ ⌂2 ", default_timeout_ms);
     try term.waitForText("testing", default_timeout_ms);
     try term.waitForAbsent("eleven", default_timeout_ms);
     try detachCleanly(term);
@@ -891,7 +891,7 @@ fn scenarioRemoteLocalShells(ctx: *const Context) !void {
         \\
         ,
     });
-    const term = try local.spawnMarlin(&.{ "--remote", "testhost" }, default_cols, default_rows);
+    const term = try local.spawnMarlin(&.{ "--remote", "victory" }, default_cols, default_rows);
     defer term.destroy();
     try term.waitForText("testing", default_timeout_ms);
     try term.sendText("!exit 7\r");
@@ -910,7 +910,7 @@ fn scenarioRemoteLocalShells(ctx: *const Context) !void {
     try term.waitForText("LIVE_SESSION_HOST", default_timeout_ms);
     try term.sendKey(.key_b, .{ .ctrl = true });
     try term.sendText("l");
-    try term.waitForRowContains(0, "2 local", default_timeout_ms);
+    try term.waitForRowContains(0, "$ ⌂2 ", default_timeout_ms);
     try term.sendText("cat where\r");
     try term.waitForText("LOCAL_HOST", default_timeout_ms);
     try term.sendKey(.digit_1, .{ .alt = true });
@@ -923,8 +923,8 @@ fn scenarioRemoteLocalShells(ctx: *const Context) !void {
     try term.sendKey(.key_d, .{ .ctrl = true });
     try term.waitForText("testing", default_timeout_ms);
     try term.sendText("/host local\r");
-    try term.waitForRowContains(0, "1 testhost ·", default_timeout_ms);
-    try term.waitForRowContains(0, "2 local ·", default_timeout_ms);
+    try term.waitForRowContains(0, "❯ v1 work", default_timeout_ms);
+    try term.waitForRowContains(0, "❯ ⌂2 work", default_timeout_ms);
     try term.waitForAbsent("SESSION_HOST", default_timeout_ms);
     try term.expectClipboard("!!c cat where\r", "LOCAL_HOST");
     try term.waitForText("LOCAL_HOST", default_timeout_ms);
@@ -946,11 +946,11 @@ fn scenarioRemoteLocalShells(ctx: *const Context) !void {
     try term.waitForText("LOCAL_HOST", default_timeout_ms);
     try detachCleanly(term);
 
-    const again = try local.spawnMarlin(&.{ "--remote", "testhost" }, default_cols, default_rows);
+    const again = try local.spawnMarlin(&.{ "--remote", "victory" }, default_cols, default_rows);
     defer again.destroy();
     try again.waitForText("SESSION_HOST", default_timeout_ms);
     try again.sendText("/workspace open demo\r");
-    try again.waitForRowContains(0, "2 local ·", default_timeout_ms);
+    try again.waitForRowContains(0, "❯ ⌂2 work", default_timeout_ms);
     try again.waitForText("LOCAL_HOST", default_timeout_ms);
     try again.sendKey(.digit_1, .{ .alt = true });
     try again.waitForText("SESSION_HOST", default_timeout_ms);

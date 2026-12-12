@@ -37,3 +37,27 @@ test "workspace replacement keeps selections on hosts with overlapping session i
     try expect(layout.hosts[1].positions.len == 0);
     try expect(layout.shell.?.created_at_ms == 99);
 }
+
+test "compact host marks reserve home for local and stay distinct during parallel connects" {
+    const tui = @import("tui.zig");
+    var ws: tui.Workspace = undefined;
+    ws.hosts = .empty;
+    ws.connecting = .empty;
+    defer ws.hosts.deinit(std.testing.allocator);
+    defer ws.connecting.deinit(std.testing.allocator);
+    var first: tui.Host = undefined;
+    var second: tui.Host = undefined;
+    var buf: [32]u8 = undefined;
+    const eq = std.testing.expectEqualStrings;
+    try eq("⌂", ws.tabMark("local", &buf));
+    try eq("l", ws.tabMark("ssh:local", &buf));
+    first.tab_mark = ws.tabMark("jesper@Victory.local", &first.mark_buf);
+    try eq("v", first.tab_mark);
+    try ws.hosts.append(std.testing.allocator, &first);
+    second.tab_mark = ws.tabMark("venus", &second.mark_buf);
+    try eq("ve", second.tab_mark);
+    try ws.connecting.append(std.testing.allocator, &second);
+    try eq("ver", ws.tabMark("verona", &buf));
+    try eq("v", first.tab_mark);
+    try eq("@1·", ws.tabMark("10.0.0.1", &buf));
+}

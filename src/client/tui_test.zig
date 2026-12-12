@@ -4245,6 +4245,39 @@ test "tab bar is permanent, root-only, chronological, and rolls up child activit
     try std.testing.expectEqual(@as(u64, 99), fallback.items[0].sid);
 }
 
+test "mixed hosts use one cell each and preserve the tab label and click target" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var ws: tui.Workspace = undefined;
+    ws.hosts = .empty;
+    var hosts: [2]tui.Host = undefined;
+    for (&hosts, [_][]const u8{ "⌂", "v" }) |*h, mark| {
+        h.tab_mark = mark;
+        h.workspace = &ws;
+        h.app = .{ .host = h, .gpa = gpa, .io = threaded.io(), .conn = undefined, .view = .{ .sid = 1, .editor = Editor.init(gpa) } };
+        try ws.hosts.append(arena.allocator(), h);
+        try h.app.view.cwd.appendSlice(gpa, "/work/api");
+    }
+    defer for (&hosts) |*h| h.app.deinit();
+    const app = &hosts[1].app;
+    const bar = try layoutTabBar(arena.allocator(), app, 25);
+    try std.testing.expectEqual(2, bar.items.len);
+    for (bar.items, &hosts, 0..) |item, *h, i| {
+        try std.testing.expectEqualStrings("api", item.label);
+        try std.testing.expectEqualStrings(h.tab_mark, item.mark);
+        try std.testing.expectEqual(12, item.width);
+        try std.testing.expectEqual(13 * i, item.x);
+        try std.testing.expect(item.host == h and item.active == (h == &hosts[1]));
+    }
+    const narrow = try layoutTabBar(arena.allocator(), app, 14);
+    try std.testing.expect(narrow.hidden_left and narrow.items.len == 1);
+    try std.testing.expectEqualStrings("v", narrow.items[0].mark);
+    try std.testing.expectEqual(2, narrow.items[0].index);
+}
+
 test "tab bar marks shell tabs apart from agent tabs and sizes for the glyph" {
     const gpa = std.testing.allocator;
     var threaded: std.Io.Threaded = .init(gpa, .{});

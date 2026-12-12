@@ -575,6 +575,7 @@ pub const CtxHit = struct {
 };
 
 pub const TabLayoutItem = struct {
+    mark: []const u8 = "",
     host: ?*Host = null,
     local_id: ?u64 = null,
     sid: u64,
@@ -5085,6 +5086,7 @@ pub fn tabActivityText(activity: TabActivity) []const u8 {
 }
 
 pub const TabCandidate = struct {
+    mark: []const u8 = "",
     host: ?*Host = null,
     local_id: ?u64 = null,
     sid: u64,
@@ -5099,7 +5101,7 @@ pub const TabCandidate = struct {
     pub fn width(self: TabCandidate) usize {
         // leading space + kind glyph + separator + index + separator + label
         // + two activity cells + trailing space
-        return decimalDigits(self.index) + displayWidth(self.label) + 7;
+        return displayWidth(self.mark) + decimalDigits(self.index) + displayWidth(self.label) + 7;
     }
 };
 
@@ -5883,6 +5885,8 @@ pub const RebootPlan = struct {
 /// draws or receives keys. Socket readers never share a queue across hosts.
 pub const Host = struct {
     workspace: *Workspace,
+    mark_buf: [32]u8 = undefined,
+    tab_mark: []const u8 = "",
     preferred_sid: ?u64 = null,
     search_target: ?*App = null,
     search_id: u64 = 0,
@@ -5911,6 +5915,7 @@ pub const Host = struct {
         errdefer ws.gpa.destroy(h);
         h.* = .{ .workspace = ws, .env = try ws.env.clone(ws.gpa) };
         errdefer h.env.deinit();
+        h.tab_mark = ws.tabMark(destination, &h.mark_buf);
         if (std.mem.eql(u8, destination, "local")) {
             _ = h.env.swapRemove(attach.remote_env);
         } else try h.env.put(attach.remote_env, if (std.mem.eql(u8, destination, "ssh:local")) "local" else destination);
@@ -6249,6 +6254,34 @@ pub const Workspace = struct {
         ws.hosts.deinit(ws.gpa);
         ws.connecting.deinit(ws.gpa);
         ws.saved.deinit(ws.gpa);
+    }
+
+    pub const local_mark = "⌂";
+
+    fn markTaken(ws: *const Workspace, mark: []const u8) bool {
+        for (ws.hosts.items) |h| if (std.mem.eql(u8, mark, h.tab_mark)) return true;
+        for (ws.connecting.items) |h| if (std.mem.eql(u8, mark, h.tab_mark)) return true;
+        return false;
+    }
+
+    /// Assign once, so adding a host or sorting a workspace never renames
+    /// existing tabs. Keep digits separate from the Alt+number shortcut.
+    pub fn tabMark(ws: *const Workspace, destination: []const u8, buf: *[32]u8) []const u8 {
+        if (std.mem.eql(u8, destination, "local")) return local_mark;
+        const remote = if (std.mem.eql(u8, destination, "ssh:local")) "local" else destination;
+        const alias = if (std.mem.lastIndexOfScalar(u8, remote, '@')) |at| remote[at + 1 ..] else remote;
+        for (alias[0..@min(3, alias.len)], 0..) |c, i| {
+            if (!std.ascii.isAlphabetic(c)) break;
+            buf[i] = std.ascii.toLower(c);
+            const prefix = buf[0 .. i + 1];
+            if (!ws.markTaken(prefix)) return prefix;
+        }
+        // Numeric targets and aliases with the same first three letters.
+        var n: usize = 1;
+        while (true) : (n += 1) {
+            const mark = std.fmt.bufPrint(buf, "@{d}·", .{n}) catch unreachable;
+            if (!ws.markTaken(mark)) return mark;
+        }
     }
 
     pub fn find(ws: *Workspace, destination: []const u8) ?*Host {
