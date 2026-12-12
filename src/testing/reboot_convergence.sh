@@ -113,13 +113,27 @@ run_leg() { # $1 = leg name, $2 = "reboot" | "kill9"
   done
   [ -n "$port" ] || { echo "FAIL: no provider port ($leg)"; exit 1; }
 
-  local -a marlin_env=(env HOME="$state" TMPDIR="$state" XDG_STATE_HOME="$state" \
+  local -a marlin_env=(env -i MARLIN_DISCOVERY=0 SHELL=/bin/sh HOME="$state" TMPDIR="$state" XDG_STATE_HOME="$state" \
       MARLIN_SOCKET="$sock" MARLIN_DAEMON_PGID=inherit MARLIN_NETWORK_BLOCKLISTS= \
       MARLIN_BASE_URL_LOCAL="http://127.0.0.1:$port/v1" \
       PATH=/usr/bin:/bin:/usr/sbin:/sbin)
 
   run_bounded 30 "$leg first turn" "${marlin_env[@]}" \
       "$MARLIN" run --quiet --model local/testing "first task" > /dev/null
+
+  # Seed a second, older session so --continue still resumes the native
+  # turn. Use the same SQLite serialization for both recovery paths.
+  local db="$state/marlin/marlin.db"
+  sqlite3 -bail "$db" <<'SQL'
+.timeout 5000
+BEGIN IMMEDIATE;
+INSERT INTO sessions(id,title,created_at,cwd,model,draft,tab_order)
+ VALUES(1,'parked',1,'/','local/testing','draft to keep',2);
+INSERT INTO session_pauses(session_id,restart,approval_mode) VALUES(1,0,'default');
+INSERT INTO paused_inputs(id,session_id,body_json) VALUES
+ (1,1,json_object('text','queued first')), (2,1,json_object('text','queued second'));
+COMMIT;
+SQL
 
   if [ "$mode" = reboot ]; then
     # Coordinated: reboot + exec into `version` (harmless follow-up).
@@ -129,9 +143,8 @@ run_leg() { # $1 = leg name, $2 = "reboot" | "kill9"
     # Crash: SIGKILL the daemon holding the socket.
     local dpid
     dpid="$(find_daemon "$sock")"
-    [ -n "$dpid" ] && kill -9 "$dpid"
-    rm -f "$sock"
-    sleep 0.3
+    [ -n "$dpid" ] || { echo "FAIL: no isolated daemon to crash"; exit 1; }
+    kill -9 "$dpid"
   fi
 
   # Restart (autostart) + continue the session on the new daemon.
@@ -146,17 +159,31 @@ run_leg() { # $1 = leg name, $2 = "reboot" | "kill9"
   wait_provider
   ACTIVE_STATE=""
 
-  # Normalize: kinds + bodies only (ids/timestamps legitimately differ).
-  sqlite3 "$state/marlin/marlin.db" \
-    "PRAGMA busy_timeout=5000; SELECT seq, kind, body_json FROM blocks ORDER BY seq;" \
-    > "$SUITE_TMP/$leg.dump"
+  # Require the saved values as well as equality (both paths could lose them).
+  local kept
+  kept="$(sqlite3 -bail "$db" <<'SQL'
+SELECT s.draft,s.tab_order,p.restart,p.approval_mode,json_extract(i.body_json,'$.text')
+ FROM sessions s JOIN session_pauses p ON p.session_id=s.id
+ JOIN paused_inputs i ON i.session_id=s.id WHERE s.id=1 ORDER BY i.id;
+SQL
+)"
+  [ "$kept" = $'draft to keep|2|0|default|queued first\ndraft to keep|2|0|default|queued second' ] || {
+    echo "FAIL: $leg lost durable state ($kept)"
+    exit 1
+  }
+  sqlite3 -bail "$db" > "$SUITE_TMP/$leg.dump" <<'SQL'
+.mode quote
+SELECT seq,kind,body_json FROM blocks ORDER BY seq;
+SELECT title,model,effort,status,draft,plan_mode,approval_mode,tab_order,archived_at IS NOT NULL
+ FROM sessions ORDER BY created_at;
+SQL
 }
 
 run_leg A reboot
 run_leg B kill9
 
 if diff -u "$SUITE_TMP/A.dump" "$SUITE_TMP/B.dump"; then
-  echo "CONVERGENCE OK: reboot and kill-9 restore identical block logs"
+  echo "CONVERGENCE OK: reboot and kill-9 restore identical blocks, sessions, drafts and paused input"
   rm -rf "$SUITE_TMP"
 else
   echo "CONVERGENCE FAILED: states diverge (artifacts kept in $SUITE_TMP)"

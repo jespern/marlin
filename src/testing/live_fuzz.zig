@@ -295,10 +295,16 @@ fn cycle(state: *Workspace, arena: Allocator, seed: u64, history: ?soak.History,
         phase = .reply;
         const peer = try state.connect();
         defer peer.deinit();
+        // A second client must see the same unresolved approval even
+        // after another viewer parks a shell or edits the pending queue.
+        try peer.send(proto.ClientMsg{ .sub = .{ .sid = steering.sid, .from_seq = 0 } });
+        var peer_buf: [32]u8 = undefined;
+        const peer_id = try runner.waitApproval(peer, arena, steering.sid, &peer_buf);
+        if (!std.mem.eql(u8, peer_id, approval_id)) return error.ApprovalReplayMismatch;
         const other: proto.ApprovalAnswer = if (decision == .granted) .denied else .granted;
         // The second reply is stale, even if it arrives on another connection.
         const first = if (random.boolean()) conn else peer;
-        for ([_]*Conn{ first, peer }, [_]proto.ApprovalAnswer{ decision, other }) |client, answer| {
+        for ([_]*Conn{ first, if (first == peer) conn else peer }, [_]proto.ApprovalAnswer{ decision, other }) |client, answer| {
             try client.send(proto.ClientMsg{ .approve = .{ .sid = steering.sid, .approval_id = approval_id, .decision = answer } });
             _ = try recv(client, arena, "ok");
         }

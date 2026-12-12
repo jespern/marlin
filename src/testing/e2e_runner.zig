@@ -205,6 +205,23 @@ pub fn main(init: std.process.Init) !u8 {
         return 0;
     }
 
+    if (args.len >= 5 and std.mem.eql(u8, args[4], "--soak-guests")) {
+        const cycles = if (args.len > 5) try std.fmt.parseUnsigned(usize, args[5], 10) else 10;
+        if (cycles == 0 or args.len > 6) return error.InvalidArguments;
+        for (0..cycles) |i| {
+            print(io, "guest recovery cycle {d}/{d}\n", .{ i + 1, cycles });
+            for ([_][]const u8{
+                "55_handover_guest_claude.json", "56_handover_guest_codex.json",
+                "57_handover_guest_agy.json",    "51_remote_reboot.json",
+            }) |name| {
+                var memory = std.heap.ArenaAllocator.init(gpa);
+                defer memory.deinit();
+                try runScenario(gpa, io, memory.allocator(), marlin_bin, fakeprov_bin, scenarios_dir, temp_root, name, null);
+            }
+        }
+        return 0;
+    }
+
     if (args.len >= 5 and std.mem.eql(u8, args[4], "--soak")) {
         const opt = try @import("soak.zig").Options.parse(args[5..]);
         errdefer print(io, "replay with zig build soak -- {d} {d} {d} {t}\n", .{ opt.cycles, opt.every, opt.seed, opt.history });

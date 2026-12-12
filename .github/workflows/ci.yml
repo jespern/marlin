@@ -44,6 +44,14 @@ jobs:
       - name: Unit + fixture tests
         run: zig build test
 
+      - name: Web client
+        if: runner.os == 'Linux'
+        run: zig build web-test
+
+      - name: Swift core and shared wire fixtures
+        if: runner.os == 'macOS'
+        run: swift test --package-path ios/MarlinCore
+
       - name: Verify embedded-SQLite release configuration
         if: runner.os == 'Linux'
         run: zig build -Doptimize=safe -Dembedded-sqlite=true
@@ -55,6 +63,11 @@ jobs:
         run: |
           zig build soak -- 6 2 1
           zig build soak -- 6 2 1 fixed
+
+      - name: Replay guest handovers, SSH and competing approvals
+        run: |
+          zig build fuzz-live -- 1 5
+          zig build soak-guests -- 2
 
       - name: Real-TTY end-to-end scenarios
         run: zig build tty-test

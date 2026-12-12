@@ -402,6 +402,7 @@ pub fn build(b: *std.Build) void {
 
     for ([_]struct { name: []const u8, description: []const u8 }{
         .{ .name = "fuzz-live", .description = "Randomized turns, steering, approvals and shell handovers (optional seed and case count)" },
+        .{ .name = "soak-guests", .description = "Repeat guest handovers and SSH recovery in isolated stores (cycles)" },
         .{ .name = "soak", .description = "Repeat turns on one store and measure resources (cycles, handover interval, seed, growing|fixed)" },
     }) |mode| {
         const cmd = b.addRunArtifact(e2e_runner);
