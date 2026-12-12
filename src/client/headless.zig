@@ -501,9 +501,9 @@ fn resolveSessionArg(
     arena: std.mem.Allocator,
     query: []const u8,
 ) !?ResolvedSession {
-    try conn.send(.{ .session_list = .{ .include_archived = true } });
+    try conn.send(.{ .session_list = .{ .include_archived = true, .lookup = query } });
     const list = try conn.recvUntil(arena, .session_list_result);
-    const ids = try sessionIds(arena, list.sessions);
+    const ids = list.known_ids orelse try sessionIds(arena, list.sessions);
     const sid = session_handle.resolve(query, ids) catch |err| {
         switch (err) {
             error.PrefixTooShort => try eprint(io, "marlin: session handle '{s}' is too short (use at least {d} characters)\n", .{ query, session_handle.min_prefix_len }),
@@ -604,9 +604,17 @@ pub fn run(
     // Headless mode never prompts. Ask the daemon host for its durable
     // default (important over SSH), and fail before creating a doomed session
     // when a fresh installation has not completed interactive setup.
+    var remote_home: ?[]const u8 = null;
     if (!flags.continue_last) {
         try conn.send(.{ .setup_status = .{ .probe_guests = false } });
         const setup = try conn.recvUntil(arena, .setup_status_result);
+        if (conn.transport == .child) {
+            if (!std.fs.path.isAbsolute(setup.home)) {
+                try eprint(io, "marlin run: remote home unavailable, update the remote daemon\n", .{});
+                return 1;
+            }
+            remote_home = setup.home;
+        }
         const resolved = @import("setup.zig").SetupReadiness.fromWire(setup).resolveInitialModel(setup.default_model);
         if (flags.model == null and !resolved.ready) {
             try eprint(io, "marlin run: no guest agent or API key is configured; install a guest CLI, run /setup in Marlin, or pass --model\n", .{});
@@ -628,11 +636,11 @@ pub fn run(
         sid = list.sessions[0].sid; // newest first
     } else {
         var cwd_buf: [4096]u8 = undefined;
-        const cwd_len = try std.process.currentPath(io, &cwd_buf);
+        const cwd = remote_home orelse cwd_buf[0..try std.process.currentPath(io, &cwd_buf)];
         // Headless one-shots auto-approve: there is no one to ask.
         const approvals: []const u8 = if (flags.ask) "default" else "auto";
         try conn.send(.{ .session_create = .{
-            .cwd = cwd_buf[0..cwd_len],
+            .cwd = cwd,
             .model = model_str,
             .effort = effort,
             .approvals = approvals,
@@ -1174,28 +1182,42 @@ pub fn ls(
     const arena = arena_state.allocator();
     // Always load archived ids so every displayed handle is globally unique;
     // ordinary `ls` merely filters those rows from its output.
-    try conn.send(.{ .session_list = .{ .include_archived = true } });
+    try conn.send(.{ .session_list = .{ .include_archived = true, .brief = true } });
     const list = try conn.recvUntil(arena, .session_list_result);
-    const ids = try sessionIds(arena, list.sessions);
-
+    const rows = list.brief orelse legacy: {
+        const entries = try arena.alloc(proto.BriefSession, list.sessions.len);
+        for (entries, list.sessions) |*entry, s| entry.* = .{
+            .sid = s.sid,
+            .title = s.title,
+            .model = s.model,
+            .archived = s.archived,
+            .child = s.parent_sid != null,
+            .running = s.running,
+        };
+        break :legacy entries;
+    };
+    const ids = try arena.alloc(u64, rows.len);
+    for (rows, ids) |s, *id| id.* = s.sid;
     var visible: usize = 0;
-    for (list.sessions) |session| if (include_archived or !session.archived) {
+    for (rows) |session| if (include_archived or !session.archived) {
         visible += 1;
     };
     if (visible == 0) {
         try print(io, "no sessions\n", .{});
         return 0;
     }
-    for (list.sessions) |s| {
+    const handles = try session_handle.displayAll(arena, ids);
+    var buf: [8192]u8 = undefined;
+    var stdout = Io.File.stdout().writerStreaming(io, &buf);
+    for (rows, handles) |s, handle| {
         if (!include_archived and s.archived) continue;
         const marker: []const u8 = if (s.running) "●" else " ";
-        const hierarchy: []const u8 = if (s.parent_sid != null) "  ↳" else "";
+        const hierarchy: []const u8 = if (s.child) "  ↳" else "";
         const title = if (s.title.len > 0) s.title else "(untitled)";
         const archived = if (s.archived) "  archived" else "";
-        var handle_buf: session_handle.Full = undefined;
-        const handle = session_handle.display(&handle_buf, s.sid, ids);
-        try print(io, "{s}{s} {s}  {s}  [{s}]{s}\n", .{ marker, hierarchy, handle, title, s.model, archived });
+        try stdout.interface.print("{s}{s} {s}  {s}  [{s}]{s}\n", .{ marker, hierarchy, handle, title, s.model, archived });
     }
+    try stdout.interface.flush();
     return 0;
 }
 

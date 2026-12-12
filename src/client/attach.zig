@@ -65,6 +65,7 @@ pub const Conn = struct {
     /// Experimental: the daemon serves the `!!` shell tab.
     remote_shell: bool = false,
     standalone_shells: bool = false,
+    shell_capture: bool = false,
     /// The daemon sets up and transcribes dictation (hello_ok.voice).
     remote_voice: bool = false,
     pause_resume: bool = false,
@@ -440,6 +441,7 @@ pub fn handshakeWithTokens(
     conn.git_status = hello.git_status;
     conn.remote_shell = hello.remote_shell;
     conn.standalone_shells = hello.standalone_shells;
+    conn.shell_capture = hello.shell_capture;
     conn.remote_voice = hello.voice;
     conn.pause_resume = hello.pause_resume;
     conn.handover = hello.handover;

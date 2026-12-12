@@ -223,13 +223,6 @@ test "normal-mode reflexes: Esc cancels pending state, `!cmd` glues, counts do n
     app.view.editor.clear();
     app.mode = .normal;
 
-    // `!ls -la` is a shell escape, not an unknown command.
-    app.runCommand("!ls -la");
-    try std.testing.expect(app.shell_requested);
-    try std.testing.expectEqualStrings("ls -la", app.shell_command.items);
-    app.shell_requested = false;
-    app.should_quit = false;
-
     // q detaches immediately, even with live sessions — they keep running
     // in the daemon, so nothing is lost.
     app.replaceSessionSummaries(&.{
@@ -828,7 +821,7 @@ test "named animations and screensavers share the selected effect engine" {
     // `!s [effect]` is the /screensaver shortcut, not a shell escape.
     app.runCommand("!s strings");
     try std.testing.expect(app.screensaver_active);
-    try std.testing.expect(!app.shell_requested);
+    try std.testing.expect(app.local.state == null);
     try std.testing.expectEqual(effects.Kind.strings, app.effect_engine.?.kind());
     try std.testing.expect(app.dismissScreensaver());
 
@@ -1456,10 +1449,17 @@ test "bang command captures a local one-shot and keeps its history" {
     };
     defer app.deinit();
 
+    var output: std.Io.Writer.Allocating = .init(gpa);
+    defer output.deinit();
+    var conn: attach.Conn = undefined;
+    conn.gpa = gpa;
+    conn.writer = &output.writer;
+    conn.shell_capture = true;
+    app.local.conn = &conn;
     app.submitInput("! printf 'hello world'");
-    try std.testing.expect(app.shell_requested);
-    try std.testing.expect(app.should_quit);
-    try std.testing.expectEqualStrings("printf 'hello world'", app.shell_command.items);
+    try std.testing.expect(app.local.state != null);
+    try std.testing.expect(!app.should_quit);
+    try std.testing.expectEqualStrings("printf 'hello world'", app.local.state.?.command);
     try std.testing.expectEqualStrings("! printf 'hello world'", app.view.editor.history.items[0]);
 
     try app.view.cwd.appendSlice(gpa, "/workspace");
@@ -1667,6 +1667,8 @@ test "bang stays local over SSH, double bang goes to the session daemon" {
     var local_conn: attach.Conn = undefined;
     local_conn.gpa = gpa;
     local_conn.writer = &local.writer;
+    local_conn.shell_capture = true;
+    conn.shell_capture = true;
     var app = App{
         .gpa = gpa,
         .io = threaded.io(),
@@ -1679,13 +1681,17 @@ test "bang stays local over SSH, double bang goes to the session daemon" {
     try app.terminal_restore_cwd.appendSlice(gpa, "/client");
     try app.view.cwd.appendSlice(gpa, "/server");
     try std.testing.expectEqualStrings("/client", app.localShellCwd());
-    for ([_][]const u8{ "! pwd", "!pwd" }) |line| {
+    for ([_][]const u8{ "! pwd", "!pwd", "!c pwd" }) |line| {
         app.runCommand(line);
-        try std.testing.expect(app.shell_requested and app.should_quit);
-        try std.testing.expectEqualStrings("pwd", app.shell_command.items);
-        app.should_quit = false;
-        app.shell_requested = false;
+        try std.testing.expect(app.local.state != null and !app.should_quit);
+        try std.testing.expectEqualStrings("pwd", app.local.state.?.command);
+        try std.testing.expectEqual(line[1] == 'c', app.local.state.?.capture);
+        app.local.leave(&app);
+        local.clearRetainingCapacity();
     }
+    app.view.editor.insertSlice("!c private argument");
+    app.syncDraft(&app.view);
+    app.view.editor.clear();
     app.view.editor.insertSlice("! private argument");
     app.syncDraft(&app.view);
     app.view.editor.clear();
@@ -1710,11 +1716,11 @@ test "bang stays local over SSH, double bang goes to the session daemon" {
     try std.testing.expect(app.inputBlockedDuringReconnect("!rb"));
     app.reconnecting = false;
     app.view.state = .idle;
-    app.runCommand("!! pwd");
+    app.runCommand("!!c pwd");
     const remote_open = (try proto.decode(proto.ClientMsg, a, try a.dupe(u8, remote.written()))).shell_open;
     try std.testing.expectEqual(@as(u64, 1), remote_open.sid);
     try std.testing.expectEqualStrings("pwd", remote_open.command.?);
-    try std.testing.expect(remote_open.cwd == null);
+    try std.testing.expect(remote_open.cwd == null and remote_open.capture);
 }
 
 test "bang rb expands to reboot with build" {

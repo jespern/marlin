@@ -45,3 +45,16 @@ test "ambiguous prefixes are rejected and display handles extend" {
     var buf: Full = undefined;
     try std.testing.expectEqual(@as(usize, default_len + 1), display(&buf, display_known[0], &display_known).len);
 }
+
+test "bulk display matches isolated handles including archived collisions and preserves order" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const ids = [_]u64{ 64_176, 3, 42, 62_757, 117 };
+    for (0..ids.len + 1) |n| {
+        const batch = try session_handle.displayAll(arena.allocator(), ids[0..n]);
+        for (batch, ids[0..n]) |handle, id| {
+            var buf: Full = undefined;
+            try std.testing.expectEqualStrings(display(&buf, id, ids[0..n]), handle);
+        }
+    }
+}

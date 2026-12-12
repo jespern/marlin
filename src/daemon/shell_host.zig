@@ -39,6 +39,7 @@ fn clampGeometry(g: Geometry) Geometry {
 }
 
 pub const Viewer = struct {
+    capture: bool = false,
     client_id: u64,
     unacked: usize = 0,
     /// Dropped live bytes while behind; owed a snapshot.

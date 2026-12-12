@@ -1250,7 +1250,7 @@ pub const Daemon = struct {
     /// Turn session `sid` into a shell (`!!`): a login shell on a PTY in the
     /// session's cwd, with `client` attached. A session that already is a
     /// shell is attached to instead. Failures reply err with the request id.
-    pub fn openShell(self: *Daemon, client: *Client, request_id: u64, sid: u64, geometry: shell_host.Geometry, command: ?[]const u8, follow_size: bool) !void {
+    pub fn openShell(self: *Daemon, client: *Client, request_id: u64, sid: u64, geometry: shell_host.Geometry, command: ?[]const u8, follow_size: bool, capture: bool) !void {
         const session = (try self.getOrLoadSession(sid)) orelse {
             self.sendTo(client, .{ .err = .{ .code = "no_session", .msg = "unknown session", .request_id = request_id } });
             return;
@@ -1261,10 +1261,10 @@ pub const Daemon = struct {
             self.sendTo(client, .{ .err = .{ .code = "busy", .msg = "the session is working; wait for its turn to finish", .request_id = request_id } });
             return;
         }
-        return self.startShell(client, request_id, sid, session.cwd, geometry, command, follow_size, null);
+        return self.startShell(client, request_id, sid, session.cwd, geometry, command, follow_size, null, capture);
     }
 
-    pub fn startShell(self: *Daemon, client: *Client, request_id: u64, sid: u64, cwd: []const u8, geometry: shell_host.Geometry, command: ?[]const u8, follow_size: bool, theme: ?proto.ShellTheme) !void {
+    pub fn startShell(self: *Daemon, client: *Client, request_id: u64, sid: u64, cwd: []const u8, geometry: shell_host.Geometry, command: ?[]const u8, follow_size: bool, theme: ?proto.ShellTheme, capture: bool) !void {
         const path = self.environ.get("SHELL") orelse "/bin/sh";
         // A leading '-' in argv[0] asks for a login shell, as terminals do.
         const argv0 = try std.fmt.allocPrint(self.gpa, "-{s}", .{std.fs.path.basename(path)});
@@ -1310,29 +1310,35 @@ pub const Daemon = struct {
         if (sid != 0) self.broadcastSessionUpsert(sid);
         // Started at the opener's size: attaching changes nothing.
         try self.attachShell(client, host, request_id, geometry, true);
-        if (host.viewer(client.id)) |v| v.follow_size = follow_size;
+        if (host.viewer(client.id)) |v| {
+            v.follow_size = follow_size;
+            v.capture = capture and run.len > 0;
+        }
     }
 
     /// The shell is over (exited, or killed): tell its viewers, record its
     /// transcript in the session, and make the session ordinary again.
     fn endShell(self: *Daemon, host: *shell_host.Host, status: shell_pty.Status) void {
         _ = self.shells.remove(host.id);
-        for (host.viewers.items) |viewer| if (self.lookupClient(viewer.client_id)) |client|
-            self.sendTo(client, .{ .shell_exited = .{ .shell_id = host.id, .code = status.code, .signal = status.signal } });
         const sid = host.sid;
+        const want_text = sid != 0 or for (host.viewers.items) |v| {
+            if (v.capture) break true;
+        } else false;
+        const text = if (want_text) host.transcript(self.gpa, shell_transcript_max_bytes) catch null else null;
+        defer if (text) |owned| self.gpa.free(owned);
+        for (host.viewers.items) |viewer| if (self.lookupClient(viewer.client_id)) |client|
+            self.sendTo(client, .{ .shell_exited = .{ .shell_id = host.id, .code = status.code, .signal = status.signal, .output = if (viewer.capture) text else null } });
         if (sid == 0) {
             host.destroy();
             self.broadcastShellList();
             return;
         }
         self.store.clearLiveShell(sid) catch |err| std.log.warn("could not clear saved shell state: {t}", .{err});
-        const text = host.transcript(self.gpa, shell_transcript_max_bytes) catch null;
         const styled = host.styledTranscript(self.gpa, shell_transcript_max_bytes) catch null;
         defer if (styled) |owned| self.gpa.free(owned);
         // The block is written before the host (which owns the commands) goes.
         defer host.destroy();
         if (text) |owned| {
-            defer self.gpa.free(owned);
             self.appendSessionBlock(sid, .{ .shell_transcript = .{ .text = owned, .styled = styled, .exit_code = status.code, .signal = status.signal, .ran = host.ran, .commands = host.commands.items } });
         }
         self.broadcastShellList();
@@ -2694,7 +2700,8 @@ pub const Daemon = struct {
         }
         const known = try a.alloc(u64, rows.len);
         for (rows, known) |row, *sid| sid.* = row.id;
-        for (rows) |row| {
+        const handles = try session_handle.displayAll(a, known);
+        for (rows, handles) |row, handle| {
             var uuid_buf: [36]u8 = undefined;
             try job.marlin.claude.put(a, try a.dupe(u8, claude_code.sessionUuid(&uuid_buf, row.id)), row.id);
             if (try self.store.getCodexThreadId(row.id)) |thread| {
@@ -2705,9 +2712,8 @@ pub const Daemon = struct {
                 defer self.gpa.free(conversation);
                 try job.marlin.agy.put(a, try a.dupe(u8, conversation), row.id);
             }
-            var handle_buf: session_handle.Full = undefined;
             try job.marlin.names.put(a, row.id, .{
-                .handle = try a.dupe(u8, session_handle.display(&handle_buf, row.id, known)),
+                .handle = handle,
                 .title = try a.dupe(u8, row.title),
             });
         }
@@ -4698,6 +4704,41 @@ pub const Daemon = struct {
         };
     }
 
+    pub fn sendBriefSessions(self: *Daemon, client: *Client) !void {
+        const rows = try self.store.listSessions(true);
+        defer {
+            for (rows) |row| row.deinit(self.gpa);
+            self.gpa.free(rows);
+        }
+        const entries = try self.gpa.alloc(proto.BriefSession, rows.len);
+        defer self.gpa.free(entries);
+        for (rows, entries) |row, *entry| {
+            const live = self.sessions.get(row.id);
+            entry.* = .{
+                .sid = row.id,
+                .title = row.title,
+                .model = row.model,
+                .child = row.parent_sid != null,
+                .archived = row.archived,
+                .running = if (live) |s| s.state == .running else std.mem.eql(u8, row.status, "running"),
+            };
+        }
+        self.sendTo(client, .{ .session_list_result = .{ .sessions = &.{}, .brief = entries } });
+    }
+
+    pub fn sendSessionLookup(self: *Daemon, client: *Client, query: []const u8) !void {
+        var arena = std.heap.ArenaAllocator.init(self.gpa);
+        defer arena.deinit();
+        const known = try self.store.sessionIds(arena.allocator());
+        // Ambiguity diagnostics also need the candidate titles and directories.
+        const sid = session_handle.resolve(query, known) catch return self.sendSessionList(client, true);
+        const row = try self.store.getSessionListing(sid);
+        defer row.deinit(self.gpa);
+        const infos = try self.sessionInfos(&.{row});
+        defer self.freeSessionInfos(infos);
+        self.sendTo(client, .{ .session_list_result = .{ .sessions = infos, .known_ids = known } });
+    }
+
     pub fn sendSessionList(self: *Daemon, client: *Client, include_archived: bool) !void {
         const rows = try self.store.listSessions(include_archived);
         defer {
@@ -4728,8 +4769,7 @@ pub const Daemon = struct {
             const handle = try self.gpa.dupe(u8, &full_handle);
             errdefer self.gpa.free(handle);
             const live = self.sessions.get(row.id);
-            const stored_pause = if (live == null) try self.store.getPause(row.id) else null;
-            defer if (stored_pause) |paused| paused.deinit(self.gpa);
+            const host = self.sessionShell(row.id);
 
             const state = if (live) |session|
                 session.state
@@ -4747,7 +4787,7 @@ pub const Daemon = struct {
                 .effort = row.effort,
                 .status = row.status,
                 .state = state,
-                .pause = if (live) |session| sessionPauseState(session) else if (stored_pause != null) .paused else .none,
+                .pause = if (live) |session| sessionPauseState(session) else if (row.paused) .paused else .none,
                 .created_at = row.created_at,
                 .tab_order = row.tab_order,
                 .running = state == .running,
@@ -4760,9 +4800,9 @@ pub const Daemon = struct {
                 .network_filtering = self.network.isActive() and
                     (if (live) |session| session.network_filtering_enabled else true),
                 .archived = row.archived,
-                .shell_id = if (self.sessionShell(row.id)) |host| host.id else 0,
-                .shell_title = if (self.sessionShell(row.id)) |host| host.title() else "",
-                .shell_cwd = if (self.sessionShell(row.id)) |host| host.cwd else "",
+                .shell_id = if (host) |shell| shell.id else 0,
+                .shell_title = if (host) |shell| shell.title() else "",
+                .shell_cwd = if (host) |shell| shell.cwd else "",
                 .handle = handle,
             };
             filled = i + 1;
@@ -5521,6 +5561,7 @@ pub const Daemon = struct {
         self.sendTo(client, .{ .setup_status_result = .{
             .completed = self.cfg.setup_completed,
             .default_model = self.cfg.model_default,
+            .home = self.environ.get("HOME") orelse "",
             .default_effort = self.cfg.effort_default,
             .codex_available = self.codexAvailable(),
             .codex_authenticated = probe_guests and self.codexAuthenticated(),

@@ -138,6 +138,7 @@ pub const McpServerInfo = struct {
 /// Daemon-host readiness for first-run setup. A remote client must never
 /// infer these facts from its own environment or installed binaries.
 pub const SetupStatus = struct {
+    home: []const u8 = "",
     completed: bool = false,
     default_model: []const u8,
     default_effort: ReasoningEffort = .auto,
@@ -295,7 +296,7 @@ pub const ClientMsg = union(enum) {
         /// daemon resolves it; 0, or no live shell, keeps `cwd`.
         cwd_from_sid: u64 = 0,
     },
-    session_list: struct { include_archived: bool = false },
+    session_list: struct { include_archived: bool = false, lookup: ?[]const u8 = null, brief: bool = false },
     /// Recent authored messages for client-side fuzzy Ctrl+R recall. Results
     /// are newest-first within sid; sid=0 explicitly searches across sessions.
     input_history: struct { sid: u64 = 0, limit: u32 = 256 },
@@ -590,7 +591,7 @@ pub const ClientMsg = union(enum) {
     /// `follow_size`: see shell_attach. A standalone shell uses sid 0,
     /// an explicit local cwd, and a standalone shell_list connection.
     /// It never belongs to an agent or produces a transcript block.
-    shell_open: struct { request_id: u64 = 0, sid: u64 = 0, cwd: ?[]const u8 = null, cols: u16, rows: u16, cell_width: u16 = 0, cell_height: u16 = 0, theme: ?ShellTheme = null, command: ?[]const u8 = null, follow_size: bool = false },
+    shell_open: struct { capture: bool = false, request_id: u64 = 0, sid: u64 = 0, cwd: ?[]const u8 = null, cols: u16, rows: u16, cell_width: u16 = 0, cell_height: u16 = 0, theme: ?ShellTheme = null, command: ?[]const u8 = null, follow_size: bool = false },
     /// View and drive a running shell, resizing it to this client. Replies
     /// shell_opened then shell_snapshot; shell_output follows.
     ///
@@ -725,6 +726,7 @@ pub const DaemonMsg = union(enum) {
         /// Experimental: the daemon serves shell_open (the `!!` shell tab).
         remote_shell: bool = false,
         standalone_shells: bool = false,
+        shell_capture: bool = false,
         /// The daemon serves voice_* (dictation set up and transcribed on its
         /// machine, for clients attached from another one).
         voice: bool = false,
@@ -736,7 +738,7 @@ pub const DaemonMsg = union(enum) {
     /// tokens 0: the guest compacts on its own schedule.
     session_autocompact_result: struct { sid: u64, tokens: u64, uses_default: bool },
     session_created: struct { sid: u64, request_id: u64 = 0 },
-    session_list_result: struct { sessions: []const SessionInfo },
+    session_list_result: struct { sessions: []const SessionInfo, known_ids: ?[]const u64 = null, brief: ?[]const BriefSession = null },
     input_history_result: struct { entries: []const InputHistoryEntry, sid: u64 = 0 },
     voice_status_result: VoiceStatus,
     voice_setup_progress: struct { done: u64, total: u64 },
@@ -910,11 +912,20 @@ pub const DaemonMsg = union(enum) {
     /// shell in another tab can still reach the user).
     shell_signal: ShellSignal,
     /// The shell exited (`code`) or was killed by a signal (`signal`).
-    shell_exited: struct { shell_id: u64, code: ?i32 = null, signal: ?i32 = null },
+    shell_exited: struct { output: ?[]const u8 = null, shell_id: u64, code: ?i32 = null, signal: ?i32 = null },
     /// The shell's size changed; only to viewers that attached with
     /// `follow_size`.
     shell_resized: struct { shell_id: u64, cols: u16, rows: u16 },
     shell_list_result: struct { shells: []const ShellInfo },
+};
+
+pub const BriefSession = struct {
+    sid: u64,
+    title: []const u8,
+    model: []const u8,
+    child: bool,
+    archived: bool,
+    running: bool,
 };
 
 pub const SessionInfo = struct {

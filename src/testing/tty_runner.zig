@@ -876,12 +876,7 @@ fn scenarioRemoteLocalShells(ctx: *const Context) !void {
     defer local.deinit();
     try Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = try std.fs.path.join(a, &.{ remote.work_dir, "where" }), .data = "SESSION_HOST\n" });
     try Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = try std.fs.path.join(a, &.{ local.work_dir, "where" }), .data = "LOCAL_HOST\n" });
-    {
-        const seed = try remote.spawnMarlin(&.{}, default_cols, default_rows);
-        defer seed.destroy();
-        try seed.waitForText("testing", default_timeout_ms);
-        try detachCleanly(seed);
-    }
+    try local.env.put("TEST_HOME", remote.work_dir);
     try local.env.put("TEST_SOCKET", remote.env.get("MARLIN_SOCKET").?);
     try local.env.put("TEST_STATE", remote.env.get("XDG_STATE_HOME").?);
     try local.env.put("TEST_MARLIN", ctx.marlin_bin);
@@ -892,17 +887,23 @@ fn scenarioRemoteLocalShells(ctx: *const Context) !void {
         .data =
         \\#!/bin/sh
         \\unset MARLIN_REMOTE
-        \\MARLIN_SOCKET="$TEST_SOCKET" XDG_STATE_HOME="$TEST_STATE" exec "$TEST_MARLIN" _pipe
+        \\HOME="$TEST_HOME" MARLIN_SOCKET="$TEST_SOCKET" XDG_STATE_HOME="$TEST_STATE" exec "$TEST_MARLIN" _pipe
         \\
         ,
     });
-    const term = try local.spawnMarlin(&.{ "--remote", "testhost", "attach" }, default_cols, default_rows);
+    const term = try local.spawnMarlin(&.{ "--remote", "testhost" }, default_cols, default_rows);
     defer term.destroy();
+    try term.waitForText("testing", default_timeout_ms);
+    try term.sendText("!exit 7\r");
+    try term.waitForText("exit 7 · press Enter", default_timeout_ms);
+    try term.sendText("\r");
     try term.waitForText("testing", default_timeout_ms);
     try term.sendText("!cat where\r");
     try term.waitForAll(&.{ "LOCAL_HOST", "press Enter to return" }, default_timeout_ms);
     try term.sendText("\r");
     try term.waitForText("testing", default_timeout_ms);
+    try term.expectClipboard("!c cat where\r", "LOCAL_HOST");
+    try term.expectClipboard("!!c cat where\r", "SESSION_HOST");
     try term.sendText("!!\r");
     try term.waitForText("shell", default_timeout_ms);
     try term.sendText("cat where\r");

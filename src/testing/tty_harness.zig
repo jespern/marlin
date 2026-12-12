@@ -42,6 +42,9 @@ pub const PtyTerm = struct {
     generation: u64 = 0,
     exited: bool = false,
     exit_status: shell_pty.Status = .{},
+    expected_clipboard: [256]u8 = undefined,
+    expected_len: usize = 0,
+    matched_len: usize = 0,
 
     pub fn spawn(
         gpa: std.mem.Allocator,
@@ -148,6 +151,15 @@ pub const PtyTerm = struct {
     fn onOutput(ctx: *anyopaque, pty: *shell_pty.Shell, bytes: []const u8) void {
         const self: *PtyTerm = @ptrCast(@alignCast(ctx));
         self.mutex.lockUncancelable(self.io);
+        if (self.expected_len != 0) for (bytes) |byte| {
+            if (self.expected_clipboard[self.matched_len] == byte) {
+                self.matched_len += 1;
+                if (self.matched_len == self.expected_len) {
+                    self.expected_len = 0;
+                    break;
+                }
+            } else self.matched_len = @intFromBool(byte == self.expected_clipboard[0]);
+        };
         self.stream.nextSlice(bytes);
         self.generation +%= 1;
         self.cond.broadcast(self.io);
@@ -187,6 +199,33 @@ pub const PtyTerm = struct {
     pub fn sendRaw(self: *PtyTerm, bytes: []const u8) !void {
         const pty = self.pty orelse return error.ProcessExited;
         try pty.write(bytes);
+    }
+
+    /// Match the exact OSC 52 payload, even when split across PTY reads.
+    /// No access to the machine's clipboard is involved.
+    pub fn expectClipboard(self: *PtyTerm, command: []const u8, value: []const u8) !void {
+        const encoder = std.base64.standard.Encoder;
+        var buf: [240]u8 = undefined;
+        if (encoder.calcSize(value.len) > buf.len) return error.TooLong;
+        {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            self.expected_len = (try std.fmt.bufPrint(&self.expected_clipboard, "\x1b]52;c;{s}\x1b\\", .{encoder.encode(&buf, value)})).len;
+            self.matched_len = 0;
+        }
+        try self.sendText(command);
+        const deadline = Io.Timestamp.now(self.io, .awake).nanoseconds + @as(i96, default_timeout_ms) * std.time.ns_per_ms;
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        while (self.expected_len != 0) {
+            if (self.exited) return error.ProcessExited;
+            const remaining = deadline - Io.Timestamp.now(self.io, .awake).nanoseconds;
+            if (remaining <= 0) {
+                self.dumpScreenLocked("clipboard output mismatch");
+                return error.WaitTimedOut;
+            }
+            self.cond.waitTimeout(self.io, &self.mutex, .{ .duration = .{ .raw = .fromNanoseconds(remaining), .clock = .awake } }) catch {};
+        }
     }
 
     pub fn sendText(self: *PtyTerm, text: []const u8) !void {

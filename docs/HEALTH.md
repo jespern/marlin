@@ -8,12 +8,28 @@ work, keep the old numbers and add the new ones from the same workload.
 
 | Rank | Open work | How to tell it is done |
 |---|---|---|
-| 1 | [Make the checks repeatable](#verification) | Run the wire examples, Swift core and web tests in CI. Isolate the recovery runner from inherited credentials. Add a repeatable timing run using the existing terminal harness and report distributions before setting thresholds. |
-| 2 | Extend the [working-day soak](#working-day-soak) | Repeat the native workload against fixture guests and over SSH. Profile [Linux memory use](#linux-history-buffer-comparison) over longer runs and across allocators. |
+| 1 | Longer guest and SSH runs | Measure repeated guest turns on one store and real network interruptions. Current fixtures use isolated stores and an SSH stand-in. |
+| 2 | Linux memory and terminal latency | Compare allocators on longer runs and track terminal frame times alongside catalog timing. |
 
 ## Completed on 2026-12-12
 
-### iOS session and approval flows
+### Catalog and recovery
+
+The 1,000-root listing benchmark on macOS (50 samples) measured
+62.63 ms median and 68.17 ms p95 before this round. Computing handle
+prefixes in bulk and fetching pause state in SQL took that to 11.71 ms
+and 19.35 ms. Asking for only the fields printed by the CLI reached
+8.24 ms and 11.93 ms. See [the benchmark](TESTING.md#additional-daily-driver-checks).
+Explicit attach can now request a single matching row. Global uniqueness
+still includes archived IDs. These timings are for listing only.
+
+CI runs the web and Swift suites, plus guest handovers and live approval
+fuzzing. The [convergence check](TESTING.md#reboot-and-crash-recovery)
+now isolates inherited credentials and compares durable session state too.
+Delayed HTTP fixtures reproduce an iOS history response crossing sessions
+and a failed send replacing a new draft. Both are guarded by revisions.
+
+### iOS session### iOS session and approval flows
 
 The [Swift client](../ios/MarlinCore/Sources/MarlinCore/SessionStore.swift)
 now reads the session catalog, selects newly created sessions, and follows

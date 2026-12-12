@@ -101,7 +101,9 @@ is unavailable.
 | Type in the TUI | Where it runs | Where output goes |
 |---|---|---|
 | `!` | New login shell on the TUI machine | A persistent tab labelled `local` |
-| `!pwd` or `! pwd` | One command on the TUI machine | Your terminal, then Enter returns to Marlin |
+| `!pwd` or `! pwd` | One command on the TUI machine | A local tab, then Enter returns to Marlin |
+| `!c pwd` | One command on the TUI machine | System clipboard only |
+| `!!c pwd` | One command on the session host | Clipboard and session transcript |
 | `!!` | Login shell in the current agent session | The session transcript when the shell exits |
 | `!! pwd` | One command on the session host | The session transcript |
 
@@ -123,5 +125,14 @@ Marlin starts the local daemon on demand. All TUIs using that local daemon
 see the same local tabs, even when attached to different remote hosts.
 You can detach and reattach while the local daemon runs. Stopping it ends
 its shells. Local tabs use the daemon's login shell and environment with
-daemon credentials filtered out. One-shot commands inherit the TUI's
-environment with Marlin's remote routing removed.
+daemon credentials filtered out. One-shot commands now use that same
+environment. The TUI stays connected while they run. Press `y` on a
+finished command to copy its output. Use `!c command` to skip this step.
+Both copy shortcuts use the terminal clipboard (OSC 52) and the last
+1 MiB of plain terminal output, including diagnostics. Empty output leaves
+the clipboard alone. Bare `!c` still copies the last reply or shell transcript.
+Use `!! c …` to invoke a program literally named `c` on the session host.
+
+On an empty remote daemon, Marlin starts the first session in the remote
+home directory. Fresh remote `run` sessions use that directory too. Update
+older daemons to supply it. Existing sessions keep their own directories.

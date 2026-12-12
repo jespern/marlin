@@ -209,90 +209,29 @@ fn runTui(
     session_file_path: ?[:0]const u8,
     allow_create: bool,
 ) !u8 {
-    var reattach_sid_buf: [25]u8 = undefined;
-    var next_sid = sid_arg;
-    while (true) {
-        var plan = tui.RebootPlan{};
-        const code = try tui.run(gpa, io, environ, self_exe, next_sid, session_file_path, allow_create, &plan);
-        if (plan.shell) |request| {
-            const shell_result = runShellRequest(io, environ, request, true);
-            request.deinit(gpa);
-            _ = shell_result catch |err| {
-                try stderrPrint(io, "marlin: shell escape failed: {t}\n", .{err});
-            };
-            next_sid = try std.mem.printSentinel(&reattach_sid_buf, "@{d}", .{plan.sid}, 0);
-            continue;
-        }
-        if (!plan.request.requested) return code;
+    var plan = tui.RebootPlan{};
+    const code = try tui.run(gpa, io, environ, self_exe, sid_arg, session_file_path, allow_create, &plan);
+    if (!plan.request.requested) return code;
 
-        var sid_buf: [25]u8 = undefined;
-        const sid_str = try std.mem.printSentinel(&sid_buf, "@{d}", .{plan.sid}, 0);
-        var argv: std.ArrayList([:0]const u8) = .empty;
-        defer argv.deinit(gpa);
-        switch (plan.request.rebuild) {
-            .none => {},
-            .attached => try argv.append(gpa, "--build"),
-            .client => try argv.append(gpa, "--build-client"),
-            .both => try argv.append(gpa, "--build-both"),
-        }
-        if (plan.request.force) try argv.append(gpa, "--force");
-        try argv.append(gpa, "--then");
-        try argv.append(gpa, "attach");
-        try argv.append(gpa, sid_str);
-        if (session_file_path) |path| {
-            try argv.append(gpa, "--session-file");
-            try argv.append(gpa, path);
-        }
-        return headless.reboot(gpa, io, environ, self_exe, argv.items);
+    var sid_buf: [25]u8 = undefined;
+    const sid_str = try std.mem.printSentinel(&sid_buf, "@{d}", .{plan.sid}, 0);
+    var argv: std.ArrayList([:0]const u8) = .empty;
+    defer argv.deinit(gpa);
+    switch (plan.request.rebuild) {
+        .none => {},
+        .attached => try argv.append(gpa, "--build"),
+        .client => try argv.append(gpa, "--build-client"),
+        .both => try argv.append(gpa, "--build-both"),
     }
-}
-
-pub fn runShellRequest(
-    io: Io,
-    environ: *const std.process.Environ.Map,
-    request: tui.ShellRequest,
-    pause_after_command: bool,
-) !u8 {
-    const shell = environ.get("SHELL") orelse "/bin/sh";
-    const interactive = request.command.len == 0;
-    // A nested marlin in a local command must not inherit --remote.
-    var local = try environ.clone(environ.allocator);
-    defer local.deinit();
-    _ = local.swapRemove(attach.remote_env);
-    var child = try std.process.spawn(io, .{
-        .argv = if (interactive)
-            &.{shell}
-        else
-            &.{ shell, "-c", request.command },
-        .cwd = .{ .path = request.cwd },
-        .environ_map = &local,
-        .stdin = .inherit,
-        .stdout = .inherit,
-        .stderr = .inherit,
-    });
-    const term = try child.wait(io);
-    const code: u8 = switch (term) {
-        .exited => |exit_code| exit_code,
-        .signal, .stopped, .unknown => 1,
-    };
-    if (!interactive and pause_after_command) try waitForShellReturn(io);
-    return code;
-}
-
-fn waitForShellReturn(io: Io) !void {
-    var out_buf: [256]u8 = undefined;
-    var writer = Io.File.stderr().writer(io, &out_buf);
-    try writer.interface.writeAll("\n[press Enter to return to Marlin]");
-    try writer.interface.flush();
-
-    var byte: [1]u8 = undefined;
-    while (true) {
-        const n = Io.File.stdin().readStreaming(io, &.{&byte}) catch |err| switch (err) {
-            error.EndOfStream => return,
-            else => return err,
-        };
-        if (n == 0 or byte[0] == '\n' or byte[0] == '\r') return;
+    if (plan.request.force) try argv.append(gpa, "--force");
+    try argv.append(gpa, "--then");
+    try argv.append(gpa, "attach");
+    try argv.append(gpa, sid_str);
+    if (session_file_path) |path| {
+        try argv.append(gpa, "--session-file");
+        try argv.append(gpa, path);
     }
+    return headless.reboot(gpa, io, environ, self_exe, argv.items);
 }
 
 fn stderrPrint(io: Io, comptime fmt: []const u8, fmt_args: anytype) !void {

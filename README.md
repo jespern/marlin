@@ -75,7 +75,8 @@ permissions. What Marlin adds is everything around them:
 - **Local shell tabs.** Type `!` to open a shell on the computer running the
   TUI, even with `--remote`. Switch tabs or detach and the local daemon keeps
   it running. `!pwd` runs one local command. Both keep output out of the
-  agent transcript. See [shell shortcuts](docs/USING.md#shells).
+  agent transcript. `!c pwd` copies local output and `!!c pwd` copies output
+  from the session host. See [shell shortcuts](docs/USING.md#shells).
 - **A real shell in every session.** `!!` turns a session into a login shell
   on the daemon's host. It survives detaching and restarts, works interactively
   on paired phones too, and `Ctrl+D` hands the session back with the shell's

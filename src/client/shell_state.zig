@@ -16,6 +16,9 @@ pub const ShellState = struct {
     emulator: ?*shell_term.Emulator = null,
     /// False while the connection is down, until reattached.
     attached: bool = true,
+    capture: bool = false,
+    finished: bool = false,
+    exit_code: ?i32 = null,
     /// Input typed before the shell was confirmed.
     pending: std.ArrayList(u8) = .empty,
     /// Grid size last told to the daemon.

@@ -74,7 +74,8 @@ pub const composer_commands = [_]ComposerCommand{
     .{ .name = "!", .usage = " [command]", .description = "open a local shell tab, or run one local command", .accepts_args = true },
     .{ .name = "!!", .description = "open a shell on the session host or run one command there" },
     .{ .name = "/screenshot", .usage = " [slim]", .description = "copy the window to the clipboard as an image (Alt+S); slim: transcript only", .accepts_args = true },
-    .{ .name = "!c", .description = "copy the last reply's text (no tool calls or output), or the last shell's output" },
+    .{ .name = "!c", .usage = " [command]", .description = "copy the last reply or shell output, or run a local command and copy its output", .accepts_args = true },
+    .{ .name = "!!c", .usage = " <command>", .description = "run a command on the session host and copy its output", .accepts_args = true },
     .{ .name = "!co", .description = "copy the last full tool output" },
     .{ .name = "!ss", .usage = " [slim]", .description = "copy the window to the clipboard as an image (alias for /screenshot)", .accepts_args = true },
     .{ .name = "!s", .usage = " [" ++ effects.usage_list ++ "]", .description = "start the screensaver (alias for /screensaver)", .accepts_args = true },
@@ -453,7 +454,7 @@ pub fn isLocalShellInput(text: []const u8) bool {
     var words = std.mem.tokenizeAny(u8, text, " \t\r\n");
     const head = words.next() orelse return false;
     if (head[0] != '!' or std.mem.startsWith(u8, head, "!!")) return false;
-    if (head.len == 1) return true;
+    if (head.len == 1 or std.mem.eql(u8, head, "!c")) return true;
     for (composer_commands) |command| if (std.mem.eql(u8, head, command.name)) return false;
     return true;
 }
@@ -921,7 +922,12 @@ pub fn runCommand(self: *App, cmd: []const u8) void {
     } else if (std.mem.eql(u8, head, "!")) {
         self.shellEscape(it.rest());
     } else if (std.mem.eql(u8, head, "!c")) {
-        self.copyLastReply();
+        const command = std.mem.trim(u8, it.rest(), " \t");
+        if (command.len == 0) self.copyLastReply() else self.local.run(self, command, true);
+    } else if (std.mem.eql(u8, head, "!!c")) {
+        const command = std.mem.trim(u8, it.rest(), " \t");
+        if (command.len == 0) return self.setNotice("usage: !!c <command>", .{});
+        shell_tab.openCommand(self, command, true);
     } else if (std.mem.eql(u8, head, "!co")) {
         self.copyLastToolOutput();
     } else if (std.mem.eql(u8, head, "/pause") or std.mem.eql(u8, head, "/resume")) {

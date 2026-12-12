@@ -136,6 +136,11 @@ pub fn nextRequestId(app: *App) u64 {
 /// (`!! make test`), the shell runs just that and hands the session back
 /// when it ends.
 pub fn open(app: *App, command: []const u8) void {
+    openCommand(app, command, false);
+}
+
+pub fn openCommand(app: *App, command: []const u8, capture: bool) void {
+    if (capture and !app.conn.shell_capture) return app.setNotice("update the session daemon to copy command output", .{});
     if (!app.conn.remote_shell) {
         app.setNotice("the daemon has no shell sessions yet — rebuild it with !rb", .{});
         return;
@@ -150,11 +155,13 @@ pub fn open(app: *App, command: []const u8) void {
     }
     const state = ShellState.create(app.gpa) catch return;
     state.setCommand(command);
+    state.capture = capture;
     state.request_id = nextRequestId(app);
     const grid = gridSize(app, gutterCols(state));
     app.conn.send(.{ .shell_open = .{
         .request_id = state.request_id,
         .sid = app.view.sid,
+        .capture = capture,
         .cols = grid.cols,
         .rows = grid.rows,
         .cell_width = grid.cell_width,
@@ -675,6 +682,7 @@ pub fn feedOutput(app: *App, conn: *@import("attach.zig").Conn, target: ?*ShellS
 pub fn exited(app: *App, msg: anytype) void {
     const state = findShell(app, msg.shell_id) orelse return;
     const focused = app.view.shell == state;
+    if (state.capture) app.copyCommand(msg.output);
     dropShell(app, state);
     if (focused) enterLive(app);
 }

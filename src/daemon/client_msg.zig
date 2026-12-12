@@ -233,10 +233,14 @@ fn handleShell(self: *Daemon, client: *Client, msg: proto.ClientMsg) !void {
                     self.sendTo(client, .{ .err = .{ .code = "bad_shell", .msg = "a local shell needs a local directory", .request_id = so.request_id } });
                     return;
                 }
-                try self.startShell(client, so.request_id, 0, so.cwd.?, geometry, null, false, so.theme);
+                try self.startShell(client, so.request_id, 0, so.cwd.?, geometry, so.command, false, so.theme, so.capture);
                 return;
             }
-            try self.openShell(client, so.request_id, so.sid, geometry, so.command, so.follow_size);
+            if (so.command != null and self.sessionShell(so.sid) != null) {
+                self.sendTo(client, .{ .err = .{ .code = "busy", .msg = "the session already has a shell", .request_id = so.request_id } });
+                return;
+            }
+            try self.openShell(client, so.request_id, so.sid, geometry, so.command, so.follow_size, so.capture);
             if (so.theme) |theme| if (self.sessionShell(so.sid)) |host| host.setTheme(theme);
         },
         .shell_attach => |sa| {
@@ -438,7 +442,11 @@ fn handleSessionCatalogAndConfig(self: *Daemon, client: *Client, msg: proto.Clie
             self.sendTo(client, .{ .session_created = .{ .sid = sid, .request_id = sc.request_id } });
             self.broadcastSessionUpsert(sid);
         },
-        .session_list => |sl| try self.sendSessionList(client, sl.include_archived),
+        .session_list => |sl| {
+            if (sl.include_archived and sl.brief) return self.sendBriefSessions(client);
+            if (sl.include_archived) if (sl.lookup) |query| return self.sendSessionLookup(client, query);
+            try self.sendSessionList(client, sl.include_archived);
+        },
         .input_history => |request| {
             var arena_state = std.heap.ArenaAllocator.init(self.gpa);
             defer arena_state.deinit();
@@ -2152,6 +2160,7 @@ fn handleLifecycle(self: *Daemon, client: *Client, msg: proto.ClientMsg) !void {
                 .daemon_started_at_ms = self.started_at_ms,
                 .remote_shell = true,
                 .standalone_shells = true,
+                .shell_capture = true,
                 .voice = true,
                 .handover = self.marlin_exe != null,
             } });

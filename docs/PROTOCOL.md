@@ -405,3 +405,16 @@ Suppressed events are not queued for later. See [MOBILE.md](MOBILE.md).
 that session independently of the replay window, capped at 200 prompts and
 2 MiB of text. Replies include `sid` (default 0 for older daemons); clients
 route delayed replies to that session rather than whichever tab is active.
+
+### Session lookup and shell output
+
+- With `include_archived`, `session_list.lookup` requests one matching row
+  plus `known_ids` for global handle uniqueness. Ambiguity returns the full
+  catalog. `brief` requests just the fields printed by `ls`. Both hints
+  default off and clients also accept full results from older daemons.
+- `setup_status_result.home` is the daemon's home. A remote client needs an
+  absolute value before creating its first session.
+- `hello_ok.shell_capture` advertises standalone commands and optional
+  `shell_open.capture`. Only the opening viewer receives the plain text in
+  `shell_exited.output`. Clipboard intent stays client-side. A remote shell
+  still writes the normal transcript. Standalone shells have no session.

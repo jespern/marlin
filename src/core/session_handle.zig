@@ -39,6 +39,31 @@ pub fn display(buf: *Full, sid: u64, known: []const u64) []const u8 {
     return buf[0..len];
 }
 
+/// Shortest unique prefixes in catalog order. Only sorted neighbors can
+/// extend a prefix. Both the index and returned strings use the caller's arena.
+pub fn displayAll(arena: std.mem.Allocator, ids: []const u64) ![]const []const u8 {
+    const Entry = struct {
+        index: usize,
+        hash: Full,
+
+        fn before(_: void, a: @This(), b: @This()) bool {
+            return std.mem.lessThan(u8, &a.hash, &b.hash);
+        }
+    };
+    const entries = try arena.alloc(Entry, ids.len);
+    const result = try arena.alloc([]const u8, ids.len);
+    for (entries, ids, 0..) |*entry, sid, i| entry.* = .{ .index = i, .hash = full(sid) };
+    std.mem.sortUnstable(Entry, entries, {}, Entry.before);
+    var previous: usize = 0;
+    for (entries, 0..) |*entry, i| {
+        const next = if (i + 1 < entries.len) commonPrefix(&entry.hash, &entries[i + 1].hash) else 0;
+        const len = @min(full_len, @max(default_len, previous + 1, next + 1));
+        result[entry.index] = entry.hash[0..len];
+        previous = next;
+    }
+    return result;
+}
+
 pub const ResolveError = error{
     PrefixTooShort,
     InvalidHandle,

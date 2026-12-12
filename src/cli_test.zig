@@ -20,62 +20,9 @@ const web = @import("client/web.zig");
 const cli = @import("cli.zig");
 const Command = cli.Command;
 const parseAttachArgs = cli.parseAttachArgs;
-const runShellRequest = cli.runShellRequest;
 
 test {
     std.testing.refAllDecls(cli);
-}
-
-test "shell request runs through configured shell in requested cwd" {
-    const gpa = std.testing.allocator;
-    var threaded: std.Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io = threaded.io();
-    var temp = try @import("testing/temp_dir.zig").Dir.initFromProcess(gpa, io, "marlin-cli-shell");
-    defer temp.deinit();
-    const cwd = try Io.Dir.cwd().realPathFileAlloc(io, temp.path, gpa);
-    defer gpa.free(cwd);
-
-    var environ = std.process.Environ.Map.init(gpa);
-    defer environ.deinit();
-    try environ.put("SHELL", "/bin/sh");
-    try environ.put("MARLIN_REMOTE", "work");
-    const command = "printf '%s' \"$PWD$MARLIN_REMOTE\" > cwd.txt";
-    const request = tui.ShellRequest{
-        .command = try gpa.dupe(u8, command),
-        .cwd = try gpa.dupe(u8, cwd),
-    };
-    defer request.deinit(gpa);
-
-    try std.testing.expectEqual(@as(u8, 0), try runShellRequest(io, &environ, request, false));
-    const cwd_txt = try std.fs.path.join(gpa, &.{ cwd, "cwd.txt" });
-    defer gpa.free(cwd_txt);
-    const actual = try Io.Dir.cwd().readFileAlloc(io, cwd_txt, gpa, .limited(4096));
-    defer gpa.free(actual);
-    try std.testing.expectEqualStrings(cwd, actual);
-    try std.testing.expectEqualStrings("work", environ.get("MARLIN_REMOTE").?);
-}
-
-test "shell request returns command exit status" {
-    const gpa = std.testing.allocator;
-    var threaded: std.Io.Threaded = .init(gpa, .{});
-    defer threaded.deinit();
-    const io = threaded.io();
-    var temp = try @import("testing/temp_dir.zig").Dir.initFromProcess(gpa, io, "marlin-cli-shell");
-    defer temp.deinit();
-    const cwd = try Io.Dir.cwd().realPathFileAlloc(io, temp.path, gpa);
-    defer gpa.free(cwd);
-
-    var environ = std.process.Environ.Map.init(gpa);
-    defer environ.deinit();
-    try environ.put("SHELL", "/bin/sh");
-    const request = tui.ShellRequest{
-        .command = try gpa.dupe(u8, "exit 7"),
-        .cwd = try gpa.dupe(u8, cwd),
-    };
-    defer request.deinit(gpa);
-
-    try std.testing.expectEqual(@as(u8, 7), try runShellRequest(io, &environ, request, false));
 }
 
 test "attach option parsing accepts a handle and session file in either order" {

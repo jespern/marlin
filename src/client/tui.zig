@@ -941,8 +941,6 @@ pub const App = struct {
     reboot_request: RebootRequest = .{},
     /// Client-side shell escapes leave the alternate screen completely before
     /// cli.zig runs the user's shell, then reattach to this durable session.
-    shell_command: std.ArrayList(u8) = .empty,
-    shell_requested: bool = false,
     local: local_shell.Tabs = .{},
     remote_transport: bool = false,
     reconnecting: bool = false,
@@ -1018,7 +1016,6 @@ pub const App = struct {
         self.notification_title.deinit(self.gpa);
         self.notification_body.deinit(self.gpa);
         self.pending_new_cwd.deinit(self.gpa);
-        self.shell_command.deinit(self.gpa);
         self.local.deinit();
         self.clipboard_pending.deinit(self.gpa);
         self.clipboard_desc.deinit(self.gpa);
@@ -3594,14 +3591,14 @@ pub const App = struct {
     }
 
     pub fn shellEscape(self: *App, command: []const u8) void {
-        if (std.mem.trim(u8, command, " \t").len == 0) return self.local.open(self);
-        self.shell_command.clearRetainingCapacity();
-        self.shell_command.appendSlice(self.gpa, std.mem.trim(u8, command, " \t")) catch {
-            self.setNotice("could not prepare shell command", .{});
-            return;
-        };
-        self.shell_requested = true;
-        self.should_quit = true;
+        self.local.run(self, std.mem.trim(u8, command, " \t"), false);
+    }
+
+    pub fn copyCommand(self: *App, output: ?[]const u8) void {
+        const text = output orelse return self.setNotice("shell output unavailable", .{});
+        if (text.len == 0) return self.setNotice("the shell printed nothing to copy", .{});
+        self.setClipboardDesc(.{ .name = "shell", .arg = null });
+        self.stageClipboard(text);
     }
 
     /// Sticky prompt rows and their separator are decorative duplicates of
@@ -4300,8 +4297,7 @@ pub const App = struct {
         var cwd_buf: [4096]u8 = undefined;
         const cwd: []const u8 = if (self.view.cwd.items.len > 0)
             self.view.cwd.items
-        else
-            cwd_buf[0..try std.process.currentPath(self.io, &cwd_buf)];
+        else if (self.remote_transport) return error.NoRemoteDirectory else cwd_buf[0..try std.process.currentPath(self.io, &cwd_buf)];
         const request_id = self.next_input_request_id;
         self.next_input_request_id +%= 1;
         if (self.next_input_request_id == 0) self.next_input_request_id = 1;
@@ -5791,19 +5787,8 @@ fn animationThread(app: *App, loop: *vaxis.Loop(Event)) void {
     }
 }
 
-pub const ShellRequest = struct {
-    command: []u8,
-    cwd: []u8,
-
-    pub fn deinit(self: ShellRequest, gpa: std.mem.Allocator) void {
-        gpa.free(self.command);
-        gpa.free(self.cwd);
-    }
-};
-
 pub const RebootPlan = struct {
     request: RebootRequest = .{},
-    shell: ?ShellRequest = null,
     sid: u64 = 0,
 };
 
@@ -5847,14 +5832,14 @@ pub fn run(
 
         // Fetch metadata even for an explicit attach: the session may have
         // been created from another directory (or another client process).
-        try conn.send(.{ .session_list = .{ .include_archived = true } });
+        try conn.send(.{ .session_list = .{ .include_archived = true, .lookup = sid_arg } });
         const list = try conn.recvUntil(arena, .session_list_result);
-        for (list.sessions) |session| try initial_known_ids.append(gpa, session.sid);
+        if (list.known_ids) |ids| {
+            try initial_known_ids.appendSlice(gpa, ids);
+        } else for (list.sessions) |session| try initial_known_ids.append(gpa, session.sid);
         var selected: ?usize = null;
         if (sid_arg) |query| {
-            const ids = try arena.alloc(u64, list.sessions.len);
-            for (list.sessions, 0..) |session, i| ids[i] = session.sid;
-            const requested = session_handle.resolve(query, ids) catch |err| {
+            const requested = session_handle.resolve(query, initial_known_ids.items) catch |err| {
                 switch (err) {
                     error.PrefixTooShort => std.log.err("session handle '{s}' is too short (use at least {d} characters)", .{ query, session_handle.min_prefix_len }),
                     error.InvalidHandle => std.log.err("invalid session handle '{s}'", .{query}),
@@ -5919,8 +5904,14 @@ pub fn run(
             const configured_model_len = @min(resolved.model.len, model_buf.len);
             @memcpy(model_buf[0..configured_model_len], resolved.model[0..configured_model_len]);
             model_at_start = model_buf[0..configured_model_len];
-            const cwd_len = try std.process.currentPath(io, &cwd_buf);
-            cwd_at_start = cwd_buf[0..cwd_len];
+            if (conn.transport == .child) {
+                if (!std.fs.path.isAbsolute(setup.home) or setup.home.len > cwd_buf.len) {
+                    try eprint(io, "marlin: remote home unavailable, update the remote daemon or attach to a session\n", .{});
+                    return 1;
+                }
+                @memcpy(cwd_buf[0..setup.home.len], setup.home);
+                cwd_at_start = cwd_buf[0..setup.home.len];
+            } else cwd_at_start = cwd_buf[0..try std.process.currentPath(io, &cwd_buf)];
             try conn.send(.{ .session_create = .{
                 .cwd = cwd_at_start,
                 .model = model_at_start,
@@ -6328,16 +6319,7 @@ pub fn run(
         };
     }
     if (reboot_out) |ro| {
-        var shell: ?ShellRequest = null;
-        if (app.shell_requested) {
-            const command = try gpa.dupe(u8, app.shell_command.items);
-            errdefer gpa.free(command);
-            shell = .{
-                .command = command,
-                .cwd = try gpa.dupe(u8, app.localShellCwd()),
-            };
-        }
-        ro.* = .{ .request = app.reboot_request, .shell = shell, .sid = app.view.sid };
+        ro.* = .{ .request = app.reboot_request, .sid = app.view.sid };
     }
     if (daemon_disconnect_reason) |reason| {
         try eprint(

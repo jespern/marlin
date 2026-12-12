@@ -121,11 +121,26 @@ pub const Tabs = struct {
 
     pub fn select(self: *Tabs, app: *App, id: ?u64) void {
         if (self.state) |state| if (state.shell_id == id) return;
+        self.begin(app, id, "", false);
+    }
+
+    pub fn run(self: *Tabs, app: *App, command: []const u8, capture: bool) void {
+        self.begin(app, null, command, capture);
+    }
+
+    fn begin(self: *Tabs, app: *App, id: ?u64, command: []const u8, capture: bool) void {
         if (self.lines == null and self.conn == null) {
             app.setNotice("local shell connection unavailable", .{});
             return;
         }
         const state = ShellState.create(app.gpa) catch return;
+        if (command.len != 0) {
+            state.command = app.gpa.dupe(u8, command) catch {
+                state.destroy();
+                return app.setNotice("could not prepare local command", .{});
+            };
+            state.capture = capture;
+        }
         self.leave(app);
         app.web_view = false;
         app.shell_prefix_pending = false;
@@ -139,6 +154,8 @@ pub const Tabs = struct {
     }
 
     fn request(self: *Tabs, app: *App, state: *ShellState) void {
+        if (state.command.len != 0 and !self.conn.?.shell_capture)
+            return self.fail(app, "update the local daemon to run local commands");
         const grid = shell.gridSize(app, 0);
         state.sent_cols = grid.cols;
         state.sent_rows = grid.rows;
@@ -153,6 +170,8 @@ pub const Tabs = struct {
         } } else .{ .shell_open = .{
             .request_id = state.request_id,
             .cwd = app.localShellCwd(),
+            .command = if (state.command.len != 0) state.command else null,
+            .capture = state.capture,
             .theme = shell.theme(app),
             .cols = grid.cols,
             .rows = grid.rows,
@@ -164,7 +183,7 @@ pub const Tabs = struct {
 
     pub fn leave(self: *Tabs, app: *App) void {
         const state = self.state orelse return;
-        if (self.conn) |c| if (state.shell_id) |id| c.send(.{ .shell_detach = .{ .shell_id = id } }) catch {};
+        if (!state.finished) if (self.conn) |c| if (state.shell_id) |id| c.send(.{ .shell_detach = .{ .shell_id = id } }) catch {};
         state.destroy();
         self.state = null;
         if (app.terminal_focused) _ = app.unread_completions.remove(app.rootSessionId(app.view.sid));
@@ -192,7 +211,7 @@ pub const Tabs = struct {
                 self.catalog_arena = arena;
                 arena = .init(app.gpa);
                 self.catalog = list.shells;
-                if (state) |s| if (s.attached and self.indexOf(s.shell_id.?) == null) self.leave(app);
+                if (state) |s| if (s.attached and !s.finished and self.indexOf(s.shell_id.?) == null) self.leave(app);
             },
             .shell_opened => |opened| {
                 if (state == null or state.?.request_id != opened.request_id) {
@@ -215,7 +234,11 @@ pub const Tabs = struct {
             },
             .shell_output => |out| shell.feedOutput(app, c, if (state != null and state.?.shell_id == out.shell_id) state else null, out),
             .shell_exited => |exit| if (state) |s| {
-                if (s.shell_id == exit.shell_id) self.leave(app);
+                if (s.shell_id != exit.shell_id) return;
+                if (s.capture) app.copyCommand(exit.output);
+                if (s.command.len == 0 or s.capture) return self.leave(app);
+                s.finished = true;
+                s.exit_code = exit.code;
             },
             .err => |err| if (state) |s| {
                 if (err.request_id == s.request_id) self.fail(app, err.msg);
@@ -265,6 +288,24 @@ pub const Tabs = struct {
     pub fn key(self: *Tabs, app: *App, k: vaxis.Key) void {
         const state = self.state orelse return;
         const emulator = state.live();
+        if (state.finished) {
+            if (k.codepoint == vaxis.Key.enter or k.codepoint == vaxis.Key.escape or k.codepoint == 'q') return self.leave(app);
+            if (k.codepoint == 'y') {
+                const em = emulator orelse return;
+                const text = em.terminal.screens.active.dumpStringAllocUnwrapped(app.gpa, .{ .screen = .{} }) catch return;
+                defer app.gpa.free(text);
+                app.copyCommand(std.mem.trimEnd(u8, text, " \n"));
+                return self.leave(app);
+            }
+            if (emulator) |em| switch (k.codepoint) {
+                'k', vaxis.Key.up => em.scroll(-1),
+                'j', vaxis.Key.down => em.scroll(1),
+                vaxis.Key.page_up => em.scroll(-@as(isize, em.rows())),
+                vaxis.Key.page_down => em.scroll(em.rows()),
+                else => {},
+            };
+            return;
+        }
         if (app.shell_prefix_pending) {
             app.shell_prefix_pending = false;
             if (app.shell_prefix.matches(k)) return self.send(app, &.{app.shell_prefix.literal()});
@@ -327,7 +368,7 @@ pub const Tabs = struct {
     }
 
     pub fn paste(self: *Tabs, app: *App, text: []u8) void {
-        if (self.scroll_mode) return;
+        if (self.scroll_mode or self.state.?.finished) return;
         const em = self.state.?.live() orelse {
             app.bell_pending = true;
             return;
@@ -343,7 +384,7 @@ pub const Tabs = struct {
         const em = self.state.?.live() orelse return;
         const row = @as(i32, m.row) - @as(i32, @intCast(app.tabBarRows()));
         if (row < 0 or row >= em.rows() or m.col < 0 or m.col >= em.cols()) return;
-        if (em.tracksMouse() and !self.scroll_mode) {
+        if (em.tracksMouse() and !self.scroll_mode and !self.state.?.finished) {
             const grid = shell.gridSize(app, 0);
             var out: std.Io.Writer.Allocating = .init(app.gpa);
             defer out.deinit();
@@ -359,7 +400,7 @@ pub const Tabs = struct {
         const grid = shell.gridSize(app, 0);
         const bar = win.child(.{ .y_off = win.height - 1, .height = 1 });
         bar.fill(.{ .style = Palette.status_bar });
-        const status = if (app.shell_prefix_pending) " local shell · 1-9 tab · n/p next/prev · l local shell · c session · d return" else if (self.scroll_mode) " local shell · scroll · i resume" else if (state.live() == null) " opening local shell…" else " local shell";
+        const status = if (state.finished) (if (state.exit_code) |code| try std.fmt.allocPrint(arena, " local · exit {d} · press Enter to return · y copy", .{code}) else " local · stopped · press Enter to return · y copy") else if (app.shell_prefix_pending) " local shell · 1-9 tab · n/p next/prev · l local shell · c session · d return" else if (self.scroll_mode) " local shell · scroll · i resume" else if (state.live() == null) " opening local shell…" else " local shell";
         const cwd = if (state.shell_id) |id| if (self.indexOf(id)) |i| self.catalog[i].cwd else "" else "";
         _ = bar.print(&.{
             .{ .text = status, .style = Palette.status_approval },
@@ -367,13 +408,13 @@ pub const Tabs = struct {
             .{ .text = cwd, .style = Palette.status_bar },
         }, .{ .wrap = .none });
         const em = state.live() orelse return win.hideCursor();
-        if (grid.cols != state.sent_cols or grid.rows != state.sent_rows) {
+        if (!state.finished and (grid.cols != state.sent_cols or grid.rows != state.sent_rows)) {
             try em.resize(grid.cols, grid.rows);
             self.conn.?.send(.{ .shell_resize = .{ .shell_id = state.shell_id.?, .cols = grid.cols, .rows = grid.rows, .cell_width = grid.cell_width, .cell_height = grid.cell_height } }) catch return;
             state.sent_cols = grid.cols;
             state.sent_rows = grid.rows;
         }
         try em.draw(arena, win.child(.{ .y_off = @intCast(app.tabBarRows()), .height = grid.rows }));
-        if (self.scroll_mode) win.hideCursor();
+        if (self.scroll_mode or state.finished) win.hideCursor();
     }
 };

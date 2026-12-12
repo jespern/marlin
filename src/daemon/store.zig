@@ -1847,6 +1847,7 @@ pub const Store = struct {
         archived: bool,
         plan_mode: bool,
         approval_mode: ApprovalMode = .default,
+        paused: bool = false,
         /// Place in the tab strip; 0 = never moved (see moveRootTab).
         tab_order: i64 = 0,
 
@@ -1883,6 +1884,18 @@ pub const Store = struct {
             .plan_mode = c.sqlite3_column_int64(stmt, 12) != 0,
             .approval_mode = ApprovalMode.parse(columnText(stmt, 13)),
             .tab_order = c.sqlite3_column_int64(stmt, 14),
+            .paused = c.sqlite3_column_int64(stmt, 15) != 0,
+        };
+    }
+
+    pub fn sessionIds(self: Store, arena: std.mem.Allocator) Error![]const u64 {
+        const stmt = try self.prepare("SELECT id FROM sessions");
+        defer finalize(stmt);
+        var ids: std.ArrayList(u64) = .empty;
+        while (true) switch (c.sqlite3_step(stmt)) {
+            c.SQLITE_DONE => return ids.items,
+            c.SQLITE_ROW => try ids.append(arena, @bitCast(c.sqlite3_column_int64(stmt, 0))),
+            else => return error.SqliteStep,
         };
     }
 
@@ -1892,7 +1905,8 @@ pub const Store = struct {
         const stmt = try self.prepare(
             \\SELECT s.id, s.parent_sid, s.kind, s.parent_block_id, COALESCE(s.max_rounds, 0),
             \\       s.title, s.cwd, s.model, s.effort, s.status, s.created_at,
-            \\       s.archived_at IS NOT NULL, s.plan_mode, s.approval_mode, s.tab_order
+            \\       s.archived_at IS NOT NULL, s.plan_mode, s.approval_mode, s.tab_order,
+            \\       EXISTS(SELECT 1 FROM session_pauses p WHERE p.session_id=s.id)
             \\FROM sessions s
             \\WHERE (? OR s.archived_at IS NULL)
             \\ORDER BY COALESCE((SELECT p.created_at FROM sessions p WHERE p.id=s.parent_sid), s.created_at) DESC,
@@ -2021,7 +2035,8 @@ pub const Store = struct {
         const stmt = try self.prepare(
             \\SELECT s.id, s.parent_sid, s.kind, s.parent_block_id, COALESCE(s.max_rounds, 0),
             \\       s.title, s.cwd, s.model, s.effort, s.status, s.created_at,
-            \\       s.archived_at IS NOT NULL, s.plan_mode, s.approval_mode, s.tab_order
+            \\       s.archived_at IS NOT NULL, s.plan_mode, s.approval_mode, s.tab_order,
+            \\       EXISTS(SELECT 1 FROM session_pauses p WHERE p.session_id=s.id)
             \\FROM sessions s WHERE s.id=?
         );
         defer finalize(stmt);
@@ -2043,7 +2058,8 @@ pub const Store = struct {
             \\)
             \\SELECT s.id, s.parent_sid, s.kind, s.parent_block_id, COALESCE(s.max_rounds, 0),
             \\       s.title, s.cwd, s.model, s.effort, s.status, s.created_at,
-            \\       s.archived_at IS NOT NULL, s.plan_mode, s.approval_mode, s.tab_order
+            \\       s.archived_at IS NOT NULL, s.plan_mode, s.approval_mode, s.tab_order,
+            \\       EXISTS(SELECT 1 FROM session_pauses p WHERE p.session_id=s.id)
             \\FROM sessions s JOIN session_tree t ON t.id=s.id
             \\ORDER BY CASE WHEN s.parent_sid IS NULL THEN 0 ELSE 1 END,
             \\         s.created_at ASC, s.id ASC

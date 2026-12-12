@@ -308,16 +308,14 @@ client compatibility checks and gaps in coverage.
 
 `zig build converge` runs the [same two-turn fixture](../src/testing/reboot_convergence.sh)
 twice, restarting between turns by coordinated reboot in one run and by
-SIGKILL in the other. It compares SQLite block sequence numbers, kinds
-and bodies. The e2e suite separately exercises pause, resume and handover.
-When running convergence inside a Marlin guest, use
-`env -u MARLIN_BRIDGE_TOKEN zig build converge` so clients use the isolated
-daemon's own credentials.
+SIGKILL in the other. It runs with a clean environment and checks the
+block log, session metadata and a second paused session's draft, tab order
+and ordered inputs. Both legs must retain the seeded values.
 
 ### Proposed wider recovery coverage
 
 The following matrix and canonical state dump are design goals. The current
-convergence test only compares the block logs described above.
+convergence test compares the fields described above.
 
 1. **Oracle: canonical state dump.** `marlin dump-state` (hidden subcommand
    or runner-side) serializes everything the daemon considers durable truth
@@ -448,3 +446,16 @@ API key: external guide read and declared cache write succeeded; an undeclared
 write and a synthetic protected-root read hidden inside the script failed.
 These probes made no external inference request and used no real account or
 vendor credential.
+
+### Additional daily-driver checks
+
+`zig build soak-guests -- 10` cycles the Claude Code, Codex and Antigravity
+handover fixtures and the SSH reboot fixture. Each repetition uses isolated
+state and a simulated SSH executable. The native soak exercises repeated
+handovers in one store. `zig build fuzz-live -- 365 10` exercises simultaneous
+approval viewers, conflicting decisions, reconnects and shell handovers.
+
+Run `python3 scripts/bench-catalog.py zig-out/bin/marlin` after building.
+The harness starts a private daemon, creates 1,000 sessions, restarts,
+warms the catalog and compares stdout on 50 timed invocations. Adjust
+`--roots` and `--samples` to change the workload.
