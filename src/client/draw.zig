@@ -76,15 +76,16 @@ fn tabLabel(app: *const App, summary: ?*const SessionSummary) []const u8 {
 pub fn layoutTabBar(arena: std.mem.Allocator, app: *const App, width: usize) !TabLayout {
     if (width == 0) return .{ .items = &.{} };
 
-    const active_root = app.rootSessionId(app.view.sid);
+    const states = try app.tabStates(arena);
     var candidates: std.ArrayList(TabCandidate) = .empty;
-    for (app.sessions.items) |*session| {
+    try candidates.ensureTotalCapacityPrecise(arena, app.sessions.items.len);
+    for (app.sessions.items, states) |*session, state| {
         if (session.parent_sid != null or session.kind != .root) continue;
         try candidates.append(arena, .{
             .sid = session.sid,
             .label = tabLabel(app, session),
-            .activity = app.tabActivity(session.sid),
-            .active = session.sid == active_root,
+            .activity = state.activity,
+            .active = state.active,
             .shell = session.shell_id != 0,
             .created_at = session.created_at,
             .tab_order = session.tab_order,
@@ -100,7 +101,7 @@ pub fn layoutTabBar(arena: std.mem.Allocator, app: *const App, width: usize) !Ta
             .created_at = 0,
         });
     }
-    std.sort.insertion(TabCandidate, candidates.items, {}, struct {
+    std.mem.sortUnstable(TabCandidate, candidates.items, {}, struct {
         fn lessThan(_: void, a: TabCandidate, b: TabCandidate) bool {
             return tui.tabPrecedes(a, b);
         }

@@ -9,11 +9,37 @@ work, keep the old numbers and add the new ones from the same workload.
 | Rank | Open work | How to tell it is done |
 |---|---|---|
 | 1 | [Restore iOS session and approval flows](#client-compatibility) | A fresh client lists sessions, creates and selects one, displays a question and an approval, answers each once and clears them after a reply from another client. Test both directions against Zig messages. |
-| 2 | [Make tab activity cheap to draw](#session-count-and-drawing) | Measure the same workloads before and after. Preserve ordering, child activity, unread completions, paused state and selection. Check that paging and switching no longer slow down sharply as the catalog grows. |
-| 3 | [Make the checks repeatable](#verification) | Run the wire examples, Swift core and web tests in CI. Isolate the recovery runner from inherited credentials. Add a repeatable timing run using the existing terminal harness and report distributions before setting thresholds. |
-| 4 | Extend the [working-day soak](#working-day-soak) | Repeat the native workload against fixture guests and over SSH. Profile [Linux memory use](#linux-history-buffer-comparison) over longer runs and across allocators. |
+| 2 | [Make the checks repeatable](#verification) | Run the wire examples, Swift core and web tests in CI. Isolate the recovery runner from inherited credentials. Add a repeatable timing run using the existing terminal harness and report distributions before setting thresholds. |
+| 3 | Extend the [working-day soak](#working-day-soak) | Repeat the native workload against fixture guests and over SSH. Profile [Linux memory use](#linux-history-buffer-comparison) over longer runs and across allocators. |
 
 ## Completed on 2026-12-12
+
+### Tab rendering
+
+[Tab layout](../src/client/draw.zig) now computes focus and activity once
+per frame. Flat catalogs need no parent index. With children, the
+[client](../src/client/tui.zig) indexes session IDs and propagates only
+stronger activity and newly gained focus up the tree. Each row can change
+a bounded number of times, even for cyclic input. Tab order includes a
+unique ID tie-break, so it can use an unstable sort. Alt+number stops
+counting predecessors once a candidate cannot match.
+
+The [terminal workload](#session-count-and-drawing) was repeated against
+`ff05659` and the change on macOS, with 10,000 blocks in each populated
+root. Wait for both the transcript marker and the second tab before sending
+keys. Values are median / p95 milliseconds over 100 keys per operation.
+RSS is the attached client's resident memory after paging in MiB.
+
+| Roots | Switch before | Switch after | Page before | Page after | Client RSS before / after |
+|---:|---:|---:|---:|---:|---:|
+| 2 | 0.45 / 0.77 | 0.28 / 0.49 | 0.15 / 0.25 | 0.13 / 0.16 | 11.88 / 11.88 |
+| 250 | 5.26 / 5.71 | 0.40 / 0.42 | 2.86 / 3.05 | 0.17 / 0.17 | 12.62 / 12.72 |
+| 1,000 | 263.24 / 394.48 | 0.91 / 0.93 | 129.72 / 269.17 | 0.26 / 0.27 | 13.73 / 14.06 |
+
+The stripped safe binary grew by 16,416 bytes to 9,541,320 bytes.
+[Tests](../src/client/tui_test.zig) cover nested focus, priority, unread
+completions, paused tabs, missing parents, cycles, ordering and clipping.
+The separate listing slowdown remains open.
 
 **[History buffer reuse](#bounded-history-buffer-experiment)** saves 7.0–8.6
 MiB of median idle memory for long native conversations on macOS. The
@@ -349,9 +375,8 @@ roots, 168 of 226 samples inside `drawTabBar` were in `sessionSummary`
 under `tabActivity`. [layoutTabBar](../src/client/draw.zig) computes activity
 for every root before clipping the strip. Each root scans every session,
 and `sessionBelongsToTree` searches the list again for each nonmatch.
-Even without children, that is cubic work per redraw. Try computing activity
-once per root using indexed parent lookups. Measure the cost in memory
-and check the [existing tab behavior tests](../src/client/tui_test.zig).
+Even without children, that was cubic work per redraw. See the
+[follow-up measurements](#tab-rendering).
 The cause of the separate `ls` slowdown remains unprofiled.
 
 ### Verification

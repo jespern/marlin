@@ -4116,6 +4116,37 @@ test "inactive session view cache evicts least recently used transcripts" {
     try std.testing.expect(app.saved_views.get(App.max_saved_views + 3) != null);
 }
 
+test "tab layout rolls up out-of-order descendants without losing unread or paused state" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var app = App{ .gpa = gpa, .io = threaded.io(), .conn = undefined, .view = .{ .sid = 33, .editor = Editor.init(gpa) } };
+    defer app.deinit();
+    app.replaceSessionSummaries(&.{
+        .{ .sid = 32, .parent_sid = 30, .kind = .task_child, .title = "", .model = "m", .status = "err", .state = .err, .created_at = 2, .running = false },
+        .{ .sid = 33, .parent_sid = 32, .kind = .task_child, .title = "", .model = "m", .status = "running", .state = .running, .created_at = 3, .running = true },
+        .{ .sid = 34, .parent_sid = 33, .kind = .task_child, .title = "", .model = "m", .status = "awaiting_approval", .state = .awaiting_approval, .created_at = 4, .running = false },
+        .{ .sid = 30, .title = "active", .model = "m", .status = "idle", .created_at = 1, .running = false },
+        .{ .sid = 40, .title = "paused", .model = "m", .status = "idle", .pause = .paused, .created_at = 5, .running = false },
+        .{ .sid = 60, .parent_sid = 61, .kind = .task_child, .title = "", .model = "m", .status = "err", .state = .err, .created_at = 7, .running = false },
+        .{ .sid = 61, .parent_sid = 60, .kind = .task_child, .title = "", .model = "m", .status = "idle", .created_at = 8, .running = false },
+        .{ .sid = 50, .parent_sid = 99, .kind = .task_child, .title = "", .model = "m", .status = "err", .state = .err, .created_at = 6, .running = false },
+    });
+    try app.unread_completions.put(gpa, 40, {});
+    var frame = std.heap.ArenaAllocator.init(gpa);
+    defer frame.deinit();
+    const first = try layoutTabBar(frame.allocator(), &app, 120);
+    try std.testing.expectEqual(@as(usize, 2), first.items.len);
+    try std.testing.expect(first.items[0].active);
+    try std.testing.expectEqual(TabActivity.approval, first.items[0].activity);
+    try std.testing.expectEqual(TabActivity.done, first.items[1].activity);
+    app.updateSessionSummaryState(34, .done);
+    _ = app.unread_completions.remove(40);
+    const second = try layoutTabBar(frame.allocator(), &app, 120);
+    try std.testing.expectEqual(TabActivity.err, second.items[0].activity);
+    try std.testing.expectEqual(TabActivity.paused, second.items[1].activity);
+}
+
 test "tab bar is permanent, root-only, chronological, and rolls up child activity" {
     const gpa = std.testing.allocator;
     var threaded: std.Io.Threaded = .init(gpa, .{});
@@ -4192,11 +4223,15 @@ test "background completion is unread until its root tab is focused" {
     });
 
     app.handleDaemonLine(try proto.encode(gpa, proto.DaemonMsg{ .status = .{ .sid = 21, .state = .done } }));
-    try std.testing.expectEqual(TabActivity.done, app.tabActivity(20));
-    try std.testing.expectEqual(TabActivity.idle, app.tabActivity(10));
+    var frame = std.heap.ArenaAllocator.init(gpa);
+    defer frame.deinit();
+    const before = try layoutTabBar(frame.allocator(), &app, 120);
+    try std.testing.expectEqual(TabActivity.done, before.items[1].activity);
+    try std.testing.expectEqual(TabActivity.idle, before.items[0].activity);
 
     try app.focusSession(20, true);
-    try std.testing.expectEqual(TabActivity.idle, app.tabActivity(20));
+    const after = try layoutTabBar(frame.allocator(), &app, 120);
+    try std.testing.expectEqual(TabActivity.idle, after.items[1].activity);
 }
 
 test "tab navigation follows chronological roots and wraps" {

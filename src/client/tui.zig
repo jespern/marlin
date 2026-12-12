@@ -1437,14 +1437,44 @@ pub const App = struct {
         return sid; // malformed cycle: retain a safe, deterministic focus
     }
 
-    pub fn tabActivity(self: *const App, root_sid: u64) TabActivity {
-        var activity: TabActivity = if (self.unread_completions.contains(root_sid)) .done else .idle;
-        for (self.sessions.items) |session| {
-            if (!self.sessionBelongsToTree(session.sid, root_sid)) continue;
-            const candidate: TabActivity = if (session.pause == .paused) .paused else tabActivityForState(session.state);
-            if (tabActivityRank(candidate) > tabActivityRank(activity)) activity = candidate;
+    pub const TabState = struct { activity: TabActivity, active: bool };
+
+    /// One entry per catalog row, valid for this frame only.
+    pub fn tabStates(self: *const App, arena: std.mem.Allocator) ![]TabState {
+        const sessions = self.sessions.items;
+        const states = try arena.alloc(TabState, sessions.len);
+        var has_children = false;
+        for (sessions, states) |*session, *state| {
+            const own = if (session.pause == .paused) TabActivity.paused else tabActivityForState(session.state);
+            const unread = session.parent_sid == null and self.unread_completions.contains(session.sid);
+            state.* = .{
+                .activity = if (unread and tabActivityRank(own) <= tabActivityRank(.done)) .done else own,
+                .active = session.sid == self.view.sid,
+            };
+            has_children = has_children or session.parent_sid != null;
         }
-        return activity;
+        if (!has_children) return states;
+
+        var index: std.AutoHashMapUnmanaged(u64, usize) = .empty;
+        defer index.deinit(arena);
+        try index.ensureTotalCapacity(arena, @intCast(sessions.len));
+        for (sessions, 0..) |*session, i| index.putAssumeCapacity(session.sid, i);
+
+        // Only propagate improvements. Each row gains focus at most once
+        // and can rise only a few ranks, even for unordered or cyclic input.
+        for (sessions, states) |*session, state| {
+            var parent = session.parent_sid;
+            while (parent) |sid| {
+                const i = index.get(sid) orelse break;
+                const target = &states[i];
+                const higher = tabActivityRank(state.activity) > tabActivityRank(target.activity);
+                if (!higher and (!state.active or target.active)) break;
+                if (higher) target.activity = state.activity;
+                if (state.active) target.active = true;
+                parent = sessions[i].parent_sid;
+            }
+        }
+        return states;
     }
 
     pub fn updateCompletionUnread(self: *App, sid: u64, prior: ?proto.SessionState, next: proto.SessionState) void {
@@ -5080,7 +5110,10 @@ pub fn rootTabSidAtIndex(sessions: []const SessionSummary, index: usize) ?u64 {
         var preceding: usize = 0;
         for (sessions) |*other| {
             if (other.parent_sid != null or other.kind != .root or other == candidate) continue;
-            if (rootTabPrecedes(other, candidate)) preceding += 1;
+            if (rootTabPrecedes(other, candidate)) {
+                preceding += 1;
+                if (preceding >= index) break;
+            }
         }
         if (preceding == index - 1) return candidate.sid;
     }
