@@ -686,6 +686,7 @@ pub const Daemon = struct {
     /// Shared std.http connection pool. Requests are turn-thread-owned while
     /// idle HTTP/TLS connections remain warm across turns.
     http_pool: http.Pool,
+    history_pool: loop.HistoryPool = .{},
     /// Optional OTLP worker. It drains durable telemetry with a separate
     /// persistent HTTP pool and is stopped before the store closes.
     otel_exporter: ?*otel.Exporter = null,
@@ -3622,6 +3623,9 @@ pub const Daemon = struct {
         }
 
         const result = loop.runTurn(self.gpa, self.io, &self.store, .{
+            // The paired 1,000-turn soaks in docs/HEALTH.md showed lower
+            // idle RSS on macOS but higher RSS on Linux with musl.
+            .history_pool = if (builtin.os.tag == .macos) &self.history_pool else null,
             .session_id = job.sid,
             .turn_id = job.turn_id,
             .cwd = job.cwd,
@@ -5777,6 +5781,7 @@ pub const Daemon = struct {
                 slice.* = &.{};
             }
         }
+        self.history_pool.slot.deinit(self.gpa);
         self.http_pool.deinit();
 
         // A reboot client waits for ACK plus EOF. Open the replacement gate

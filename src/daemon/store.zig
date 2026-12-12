@@ -2479,6 +2479,18 @@ pub const Store = struct {
         session_id: u64,
         limit: u32,
     ) Error!ContextLoadStats {
+        return self.loadContextBlocksWithListAllocator(io, arena, arena, out, session_id, limit);
+    }
+
+    pub fn loadContextBlocksWithListAllocator(
+        self: Store,
+        io: ?std.Io,
+        arena: std.mem.Allocator,
+        list_allocator: std.mem.Allocator,
+        out: *std.ArrayList(block.Block),
+        session_id: u64,
+        limit: u32,
+    ) Error!ContextLoadStats {
         const begin_ns = if (io) |clock_io| std.Io.Timestamp.now(clock_io, .awake).nanoseconds else 0;
         const db_mutex = c.sqlite3_db_mutex(self.db);
         c.sqlite3_mutex_enter(db_mutex);
@@ -2516,7 +2528,7 @@ pub const Store = struct {
                 .ignore_unknown_fields = true,
             }) catch return error.SqliteStep;
             last_seq = @bitCast(c.sqlite3_column_int64(stmt, 2));
-            try out.append(arena, .{
+            try out.append(list_allocator, .{
                 .id = @bitCast(c.sqlite3_column_int64(stmt, 0)),
                 .session_id = session_id,
                 .turn_id = @bitCast(c.sqlite3_column_int64(stmt, 1)),

@@ -1337,3 +1337,169 @@ test "guest attachments materialize as content-addressed files the prompt points
 
     Io.Dir.cwd().deleteFile(io, path) catch {};
 }
+
+test "history buffer survives forced growth, compaction, pruning and overlapping sessions" {
+    const gpa = std.testing.allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var temp = try @import("../testing/temp_dir.zig").Dir.initFromProcess(gpa, io, "marlin-buffer-test");
+    defer temp.deinit();
+    var store = try Store.open(gpa, null);
+    defer store.close();
+    for (1..3) |id| try store.createSession(id, 0, temp.path, "test/model", .auto);
+    for (1..17) |seq| try store.appendBlock(.{
+        .id = seq,
+        .session_id = 1,
+        .turn_id = seq,
+        .seq = seq,
+        .ts = 0,
+        .body = .{ .user_msg = .{ .text = "prior session one" } },
+    });
+    const args = try std.json.Stringify.valueAlloc(gpa, .{}, .{});
+    defer gpa.free(args);
+    for (1..5) |seq| {
+        const call_id = if (seq <= 2) "c1" else "c2";
+        try store.appendBlock(.{
+            .id = seq + 200,
+            .session_id = 2,
+            .turn_id = seq,
+            .seq = seq,
+            .ts = 0,
+            .body = if (seq % 2 == 1) .{ .tool_call = .{ .call_id = call_id, .name = "bash", .args_json = args } } else .{ .tool_result = .{ .call_id = call_id, .status = .ok, .inline_body = "this is a prior tool output", .full_body_ref = null } },
+        });
+    }
+    const address = Io.net.IpAddress.parse("127.0.0.1", 0) catch unreachable;
+    var server = try address.listen(io, .{ .reuse_address = true });
+    defer server.deinit(io);
+    const url = try std.fmt.allocPrintSentinel(gpa, "http://127.0.0.1:{d}/v1/chat/completions", .{server.socket.address.getPort()}, 0);
+    defer gpa.free(url);
+    var checks = SteeringWireChecks{};
+    var serving = try io.concurrent(serveSteeringCompletions, .{ io, &server, &checks });
+    defer serving.cancel(io);
+
+    var pool = loop.HistoryPool{};
+    defer pool.slot.deinit(gpa);
+    // Fill the spare with four prior rows and the new user message so
+    // appending the prune note must move the array.
+    try pool.slot.ensureTotalCapacityPrecise(gpa, 5);
+    var cfg = config.defaults();
+    cfg.compaction_headroom_tokens = std.math.maxInt(u32);
+    cfg.prune_protect_tokens = 2;
+    cfg.prune_min_reclaim_tokens = 1;
+    const opts = RunOpts{ .history_pool = &pool, .session_id = 1, .cwd = temp.path, .endpoint = .{ .url = url, .bearer = null, .model = "test/model", .backend = .{ .native = .openai_compatible } }, .cfg = cfg, .approval_mode = .auto };
+    const Job = struct {
+        io: Io,
+        ready: Io.Event = .unset,
+        release: Io.Event = .unset,
+        frontier: u64 = 0,
+        ok: bool = false,
+        fn phase(ctx: ?*anyopaque, p: proto.TurnPhase) void {
+            if (p != .context) return;
+            const job: *@This() = @ptrCast(@alignCast(ctx.?));
+            job.ready.set(job.io);
+            job.release.waitUncancelable(job.io);
+        }
+        fn run(job: *@This(), s: *Store, base: RunOpts) void {
+            defer job.ready.set(job.io);
+            var o = base;
+            o.session_id = 2;
+            o.on_phase = phase;
+            o.on_delta_ctx = job;
+            o.prune_frontier = &job.frontier;
+            const res = runTurn(std.testing.allocator, job.io, s, o, "other session", &.{}) catch return;
+            defer std.testing.allocator.free(res.text);
+            job.ok = std.mem.eql(u8, res.text, "THIRD");
+        }
+    };
+    var job = Job{ .io = io };
+    // Park the pruning turn after checkout. The other session must
+    // borrow a different array and return it before pruning resumes.
+    const result = compact: {
+        const worker = try std.Thread.spawn(.{}, Job.run, .{ &job, &store, opts });
+        defer {
+            job.release.set(io);
+            worker.join();
+        }
+        try job.ready.waitTimeout(io, .{ .duration = .{ .raw = .fromSeconds(10), .clock = .awake } });
+        break :compact try runTurn(gpa, io, &store, opts, "compact this", &.{});
+    };
+    defer gpa.free(result.text);
+    serving.cancel(io);
+    try std.testing.expect(job.ok);
+    try std.testing.expectEqual(@as(u64, 4), job.frontier);
+    try std.testing.expectEqualStrings("SECOND", result.text);
+    try std.testing.expectEqual(@as(usize, 3), checks.requests);
+    var mem = std.heap.ArenaAllocator.init(gpa);
+    defer mem.deinit();
+    var list = pool.take(io);
+    defer pool.put(io, gpa, &list);
+    try std.testing.expectEqual(@as(usize, 0), list.items.len);
+    try std.testing.expect(list.capacity >= 20);
+    const ptr = list.items.ptr;
+    const stats = try store.loadContextBlocksWithListAllocator(io, mem.allocator(), gpa, &list, 1, 1_000_000);
+    try std.testing.expectEqual(@as(usize, 11), stats.rows);
+    try std.testing.expectEqual(@as(u64, 10), list.items[0].seq);
+    for (list.items) |item| try std.testing.expectEqual(@as(u64, 1), item.session_id);
+    try std.testing.expectEqualStrings("FIRST", list.items[8].body.compaction.summary);
+    try std.testing.expectEqualStrings("SECOND", list.items[10].body.assistant_msg.text);
+    try std.testing.expect(ptr == list.items.ptr);
+}
+
+test "history buffer keeps a bounded spare after compaction and drops oversized arrays" {
+    const gpa = std.testing.allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var store = try Store.open(gpa, null);
+    defer store.close();
+    try store.createSession(1, 0, "/", "test/model", .auto);
+    var pool = loop.HistoryPool{};
+    defer pool.slot.deinit(gpa);
+
+    // Keep this independent of the standard library's growth factor.
+    const limit = loop.HistoryPool.limit;
+    try pool.slot.ensureTotalCapacityPrecise(gpa, limit);
+    try store.appendBlock(.{
+        .id = 1,
+        .seq = 1,
+        .session_id = 1,
+        .ts = 0,
+        .turn_id = 1,
+        .body = .{ .user_msg = .{ .text = "covered" } },
+    });
+    try store.appendBlock(.{
+        .id = 2,
+        .seq = 2,
+        .session_id = 1,
+        .ts = 0,
+        .turn_id = 2,
+        .body = .{ .compaction = .{ .summary = "summary", .covers_from_seq = 1, .covers_to_seq = 1 } },
+    });
+    try store.appendBlock(.{
+        .id = 3,
+        .seq = 3,
+        .session_id = 1,
+        .ts = 0,
+        .turn_id = 3,
+        .body = .{ .user_msg = .{ .text = "tail" } },
+    });
+    {
+        var arena = std.heap.ArenaAllocator.init(gpa);
+        defer arena.deinit();
+        var items = pool.take(io);
+        defer pool.put(io, gpa, &items);
+        const stats = try store.loadContextBlocksWithListAllocator(io, arena.allocator(), gpa, &items, 1, 1_000_000);
+        try std.testing.expectEqual(@as(u64, 2), stats.rows);
+        try std.testing.expectEqualStrings("summary", items.items[0].body.compaction.summary);
+        try std.testing.expectEqualStrings("tail", items.items[1].body.user_msg.text);
+    }
+    try std.testing.expectEqual(limit, pool.slot.capacity);
+    {
+        var items = pool.take(io);
+        defer pool.put(io, gpa, &items);
+        try std.testing.expectEqual(@as(usize, 0), items.items.len);
+        try items.ensureTotalCapacityPrecise(gpa, limit + 1);
+    }
+    try std.testing.expectEqual(@as(usize, 0), pool.slot.capacity);
+}

@@ -79,7 +79,35 @@ pub const OtelGuest = struct {
     capture_content: bool = false,
 };
 
+/// One spare block array per daemon. Turn-owned bodies always stay in the
+/// turn arena. A concurrent turn can start with an empty list immediately.
+pub const HistoryPool = struct {
+    const List = std.ArrayList(block.Block);
+    pub const limit = 16 * 1024;
+    mutex: Io.Mutex = .init,
+    slot: List = .empty,
+
+    pub fn take(self: *HistoryPool, io: Io) List {
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        const list = self.slot;
+        self.slot = .empty;
+        return list;
+    }
+
+    pub fn put(self: *HistoryPool, io: Io, gpa: std.mem.Allocator, list: *List) void {
+        list.clearRetainingCapacity();
+        if (list.capacity <= limit) {
+            self.mutex.lockUncancelable(io);
+            if (list.capacity > self.slot.capacity) std.mem.swap(List, list, &self.slot);
+            self.mutex.unlock(io);
+        }
+        list.deinit(gpa);
+    }
+};
+
 pub const RunOpts = struct {
+    history_pool: ?*HistoryPool = null,
     session_id: u64,
     /// Durable turn id allocated by the dispatcher. Zero keeps standalone
     /// tests/backward callers on the loop's local id generator.
@@ -261,6 +289,7 @@ pub const Appender = struct {
     turn_id: u64,
     history: ?*std.ArrayList(block.Block) = null,
     history_arena: ?std.mem.Allocator = null,
+    list_allocator: ?std.mem.Allocator = null,
     /// Replaying a kept guest's journal: these blocks were persisted by the
     /// daemon that read it first, so nothing is written or announced.
     replaying: bool = false,
@@ -294,7 +323,7 @@ pub const Appender = struct {
         if (self.history) |history| {
             var cached = b;
             cached.body = cached_body.?;
-            try history.append(self.history_arena.?, cached);
+            try history.append(self.list_allocator.?, cached);
         }
         if (self.opts.on_block) |cb| cb(self.opts.on_delta_ctx, b);
         return b.id;
@@ -715,8 +744,11 @@ pub fn runTurn(
     var history_arena_state = std.heap.ArenaAllocator.init(gpa);
     defer history_arena_state.deinit();
     const history_arena = history_arena_state.allocator();
-    var history: std.ArrayList(block.Block) = .empty;
-    const context_load = try store.loadContextBlocksIntoMeasured(io, history_arena, &history, opts.session_id, 1_000_000);
+    const history_pool = opts.history_pool;
+    const list_allocator = if (history_pool != null) gpa else history_arena;
+    var history: std.ArrayList(block.Block) = if (history_pool) |p| p.take(io) else .empty;
+    defer if (history_pool) |p| p.put(io, gpa, &history);
+    const context_load = try store.loadContextBlocksWithListAllocator(io, history_arena, list_allocator, &history, opts.session_id, 1_000_000);
     const after_context_load_ms = nowAwakeMs(io);
 
     var ap = Appender{
@@ -727,6 +759,7 @@ pub fn runTurn(
         .turn_id = resolvedTurnId(opts, io),
         .history = &history,
         .history_arena = history_arena,
+        .list_allocator = list_allocator,
     };
 
     var http_client = if (opts.http_pool) |pool| try pool.acquire() else try http.Client.init(gpa, io);
@@ -786,7 +819,7 @@ pub fn runTurn(
         defer arena_state.deinit();
         const arena = arena_state.allocator();
 
-        var blocks = history.items;
+        const blocks = history.items;
 
         const frontier: u64 = if (opts.prune_frontier) |pf| pf.* else 0;
         const extension_prompt_suffix = if (opts.skill_index) |index| index.prompt else "";
@@ -815,16 +848,15 @@ pub fn runTurn(
             if (try maybeCompact(gpa, io, arena, &ap, &http_client, opts, blocks, .auto)) {
                 // Appender placed the new compaction block directly into the
                 // cache; refresh the slice in case ArrayList reallocated.
-                blocks = history.items;
-                msgs = try context.assemble(arena, blocks, asm_opts);
+                msgs = try context.assemble(arena, history.items, asm_opts);
             } else if (opts.prune_frontier) |pf| {
                 // Compaction not possible (session too small / no progress):
                 // fall back to L1 pruning if it can reclaim enough.
-                if (context.planPrune(blocks, pf.*, opts.cfg.prune_protect_tokens, opts.cfg.prune_min_reclaim_tokens)) |new_frontier| {
+                if (context.planPrune(history.items[0..blocks.len], pf.*, opts.cfg.prune_protect_tokens, opts.cfg.prune_min_reclaim_tokens)) |new_frontier| {
                     pf.* = new_frontier;
                     _ = try ap.append(.{ .system_note = .{ .text = "context pruned (L1): old tool outputs elided" } });
                     asm_opts.prune_before_seq = new_frontier;
-                    msgs = try context.assemble(arena, blocks, asm_opts);
+                    msgs = try context.assemble(arena, history.items[0..blocks.len], asm_opts);
                 }
             }
         } else if (opts.prune_frontier) |pf| {
@@ -833,11 +865,11 @@ pub fn runTurn(
             const limit = context.contextLimit(opts.endpoint.model);
             const soft = limit / 2;
             if (est_used > soft) {
-                if (context.planPrune(blocks, pf.*, opts.cfg.prune_protect_tokens, opts.cfg.prune_min_reclaim_tokens)) |new_frontier| {
+                if (context.planPrune(history.items[0..blocks.len], pf.*, opts.cfg.prune_protect_tokens, opts.cfg.prune_min_reclaim_tokens)) |new_frontier| {
                     pf.* = new_frontier;
                     _ = try ap.append(.{ .system_note = .{ .text = "context pruned (L1): old tool outputs elided" } });
                     asm_opts.prune_before_seq = new_frontier;
-                    msgs = try context.assemble(arena, blocks, asm_opts);
+                    msgs = try context.assemble(arena, history.items[0..blocks.len], asm_opts);
                 }
             }
         }
@@ -1520,7 +1552,8 @@ fn maybeCompact(
 
     // -- rehydrate: head+tail of recently written files + continuation note.
     // (Claude Code's insight: summary-only compaction is amnesia.)
-    const paths = try context.recentWrittenFiles(arena, blocks, 3);
+    const prior = if (ap.history) |list| list.items[0..blocks.len] else blocks;
+    const paths = try context.recentWrittenFiles(arena, prior, 3);
     for (paths) |p| {
         const abs = try files_tool.resolvePath(arena, p, opts.cwd);
         if (files_tool.protectedPathHit(arena, io, abs)) continue;

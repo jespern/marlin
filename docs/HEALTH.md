@@ -11,9 +11,14 @@ work, keep the old numbers and add the new ones from the same workload.
 | 1 | [Restore iOS session and approval flows](#client-compatibility) | A fresh client lists sessions, creates and selects one, displays a question and an approval, answers each once and clears them after a reply from another client. Test both directions against Zig messages. |
 | 2 | [Make tab activity cheap to draw](#session-count-and-drawing) | Measure the same workloads before and after. Preserve ordering, child activity, unread completions, paused state and selection. Check that paging and switching no longer slow down sharply as the catalog grows. |
 | 3 | [Make the checks repeatable](#verification) | Run the wire examples, Swift core and web tests in CI. Isolate the recovery runner from inherited credentials. Add a repeatable timing run using the existing terminal harness and report distributions before setting thresholds. |
-| 4 | Extend the [working-day soak](#working-day-soak) | Repeat the native workload against fixture guests and over SSH. Check the [history buffer results](#bounded-history-buffer-experiment) on Linux before choosing a storage strategy. |
+| 4 | Extend the [working-day soak](#working-day-soak) | Repeat the native workload against fixture guests and over SSH. Profile [Linux memory use](#linux-history-buffer-comparison) over longer runs and across allocators. |
 
 ## Completed on 2026-12-12
+
+**[History buffer reuse](#bounded-history-buffer-experiment)** saves 7.0–8.6
+MiB of median idle memory for long native conversations on macOS. The
+daemon keeps at most one spare array, capped at 16,384 slots. Linux
+keeps its existing allocation strategy following the comparison below.
 
 **[Daemon shutdown](#daemon-shutdown)** now drains waiting requests before
 joining workers and defers freeing the list until all sessions have been
@@ -209,10 +214,37 @@ With the probes removed, 1,203 tests passed and one was skipped. All 63
 end-to-end scenarios passed, as did a ten-cycle soak with two handovers.
 The stripped safe binary remained 9,524,904 bytes.
 
-The prototype stayed outside the shipped build. For a production
-change, start by separating the array and keep the slice lifetime tests. Consider
-the single spare if the additional idle savings justify shared state and
-the retained space after compaction. Check Linux separately.
+[The native loop](../src/daemon/loop.zig) now uses the single spare
+on macOS. Message bodies still expire with the turn. The
+[regression tests](../src/daemon/loop_test.zig) cover overlapping
+sessions, array growth during compaction and pruning, and the cap on
+retained slots. Guest sessions keep their own context handling.
+
+### Linux history buffer comparison
+
+On 2026-12-12 the same change increased idle RSS in both Linux runs.
+Use the growing-history commands above with seeds 1 and 1001. These
+runs compared the original arena and the reuse prototype side by side
+in isolated arm64 Linux containers using static musl builds and embedded
+SQLite. Values cover the last 100 of 1,000 cycles per daemon.
+
+| First seed | Median idle MiB, arena | Median idle MiB, reuse | Cycle median / p95 ms, arena | Cycle median / p95 ms, reuse |
+|---|---:|---:|---:|---:|
+| 1 | 56.2 | 64.1 | 83.5 / 102 | 84 / 102 |
+| 1001 | 82.3 | 85.9 | 85 / 98 | 84 / 99 |
+
+All 4,000 checkpoints had 16 descriptors and zero remaining children.
+Context row and byte counts matched at every paired checkpoint. The two
+seeds produced quite different absolute memory levels, so compare
+within each pair. The results do not establish behavior on glibc.
+
+Linux initially failed the first shell check. Reading the task's
+`children` file with the allocating reader returned an empty slice while
+a direct read returned the shell PID. The [soak runner](../src/testing/soak.zig)
+now reads both child lists and process status into bounded buffers.
+The final Linux build passed both six-cycle handover checks used in CI.
+The stripped safe Linux binary grew by 2,432 bytes to 9,273,392 bytes.
+The final macOS build stayed at 9,524,904 bytes.
 
 ## Baseline on 2026-12-12
 
