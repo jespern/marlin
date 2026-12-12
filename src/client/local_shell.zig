@@ -14,6 +14,10 @@ const ShellState = @import("shell_state.zig").ShellState;
 const Palette = @import("render.zig").Palette;
 
 pub const Tabs = struct {
+    // Detached !c viewers still receive their own completion. Match the
+    // request first, then the daemon-assigned shell id.
+    const Capture = struct { request: u64, id: ?u64 };
+    captures: std.ArrayList(Capture) = .empty,
     catalog: []const proto.ShellInfo = &.{},
     catalog_arena: ?std.heap.ArenaAllocator = null,
     state: ?*ShellState = null,
@@ -105,12 +109,15 @@ pub const Tabs = struct {
     pub fn disconnected(self: *Tabs, app: *App) void {
         self.stop();
         self.cancel = .{};
+        if (self.captures.items.len != 0) app.setNotice("local command copy interrupted", .{});
+        self.captures.clearRetainingCapacity();
         self.catalog = &.{};
         if (self.state != null) self.fail(app, "local shell connection lost");
         self.connect(app, false);
     }
 
-    pub fn deinit(self: *Tabs) void {
+    pub fn deinit(self: *Tabs, gpa: std.mem.Allocator) void {
+        self.captures.deinit(gpa);
         if (self.state) |state| state.destroy();
         if (self.catalog_arena) |a| a.deinit();
     }
@@ -183,7 +190,18 @@ pub const Tabs = struct {
 
     pub fn leave(self: *Tabs, app: *App) void {
         const state = self.state orelse return;
-        if (!state.finished) if (self.conn) |c| if (state.shell_id) |id| c.send(.{ .shell_detach = .{ .shell_id = id } }) catch {};
+        if (state.capture and !state.finished and self.conn != null) {
+            self.captures.append(app.gpa, .{ .request = state.request_id, .id = state.shell_id }) catch {
+                app.setNotice("could not keep pending copy", .{});
+                if (state.shell_id) |id| self.conn.?.send(.{ .shell_detach = .{ .shell_id = id } }) catch {};
+            };
+        } else if (!state.finished) {
+            if (self.conn) |c| if (state.shell_id) |id| {
+                for (self.captures.items) |capture| {
+                    if (capture.id == id) break;
+                } else c.send(.{ .shell_detach = .{ .shell_id = id } }) catch {};
+            };
+        }
         state.destroy();
         self.state = null;
         if (app.terminal_focused) _ = app.unread_completions.remove(app.rootSessionId(app.view.sid));
@@ -193,6 +211,7 @@ pub const Tabs = struct {
     }
 
     fn fail(self: *Tabs, app: *App, reason: []const u8) void {
+        if (self.state) |s| s.capture = false;
         self.leave(app);
         app.setNotice("{s}", .{reason});
     }
@@ -204,6 +223,23 @@ pub const Tabs = struct {
         defer arena.deinit();
         const msg = proto.decode(proto.DaemonMsg, arena.allocator(), line) catch return;
         const state = self.state;
+        for (self.captures.items, 0..) |*capture, i| switch (msg) {
+            .shell_opened => |opened| if (opened.request_id == capture.request) {
+                capture.id = opened.shell_id;
+                return;
+            },
+            .shell_exited => |exit| if (capture.id == exit.shell_id) {
+                _ = self.captures.swapRemove(i);
+                app.copyCommand(exit.output);
+                break;
+            },
+            .err => |err| if (err.request_id == capture.request) {
+                _ = self.captures.swapRemove(i);
+                app.setNotice("{s}", .{err.msg});
+                return;
+            },
+            else => break,
+        };
         switch (msg) {
             .shell_list_result => |list| {
                 // proto.decode owns all strings in this arena.
@@ -212,6 +248,8 @@ pub const Tabs = struct {
                 arena = .init(app.gpa);
                 self.catalog = list.shells;
                 if (state) |s| if (s.attached and !s.finished and self.indexOf(s.shell_id.?) == null) self.leave(app);
+                app.restoreShell();
+                app.saved_shell = null;
             },
             .shell_opened => |opened| {
                 if (state == null or state.?.request_id != opened.request_id) {
@@ -235,9 +273,9 @@ pub const Tabs = struct {
             .shell_output => |out| shell.feedOutput(app, c, if (state != null and state.?.shell_id == out.shell_id) state else null, out),
             .shell_exited => |exit| if (state) |s| {
                 if (s.shell_id != exit.shell_id) return;
+                s.finished = true;
                 if (s.capture) app.copyCommand(exit.output);
                 if (s.command.len == 0 or s.capture) return self.leave(app);
-                s.finished = true;
                 s.exit_code = exit.code;
             },
             .err => |err| if (state) |s| {
@@ -320,6 +358,10 @@ pub const Tabs = struct {
                     return;
                 },
                 'd' => return self.leave(app),
+                'q' => {
+                    app.should_quit = true;
+                    return;
+                },
                 '[', vaxis.Key.escape => {
                     self.scroll_mode = true;
                     return;
@@ -400,7 +442,7 @@ pub const Tabs = struct {
         const grid = shell.gridSize(app, 0);
         const bar = win.child(.{ .y_off = win.height - 1, .height = 1 });
         bar.fill(.{ .style = Palette.status_bar });
-        const status = if (state.finished) (if (state.exit_code) |code| try std.fmt.allocPrint(arena, " local · exit {d} · press Enter to return · y copy", .{code}) else " local · stopped · press Enter to return · y copy") else if (app.shell_prefix_pending) " local shell · 1-9 tab · n/p next/prev · l local shell · c session · d return" else if (self.scroll_mode) " local shell · scroll · i resume" else if (state.live() == null) " opening local shell…" else " local shell";
+        const status = if (state.finished) (if (state.exit_code) |code| try std.fmt.allocPrint(arena, " local · exit {d} · press Enter to return · y copy", .{code}) else " local · stopped · press Enter to return · y copy") else if (app.shell_prefix_pending) " local shell · 1-9 tab · n/p next/prev · l local shell · c session · d return · q detach" else if (self.scroll_mode) " local shell · scroll · i resume" else if (state.live() == null) " opening local shell…" else " local shell";
         const cwd = if (state.shell_id) |id| if (self.indexOf(id)) |i| self.catalog[i].cwd else "" else "";
         _ = bar.print(&.{
             .{ .text = status, .style = Palette.status_approval },

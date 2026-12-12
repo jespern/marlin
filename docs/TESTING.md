@@ -449,6 +449,12 @@ vendor credential.
 
 ### Additional daily-driver checks
 
+`zig build tty-test -- --filter 12_remote` runs the TUI with separate
+local and remote stores. A test SSH executable starts the real Marlin
+pipe transport. The test checks command routing, clipboard bytes,
+shell switching, cross-host transcript search and reopening a named
+workspace in a fresh process.
+
 `zig build soak-guests -- 10` cycles the Claude Code, Codex and Antigravity
 handover fixtures and the SSH reboot fixture. Each repetition uses isolated
 state and a simulated SSH executable. The native soak exercises repeated

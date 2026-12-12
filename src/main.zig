@@ -152,6 +152,7 @@ test {
     _ = @import("core/visual_effect_test.zig");
     _ = @import("client/attach_test.zig");
     _ = @import("client/session_file_test.zig");
+    _ = @import("client/workspace_test.zig");
     _ = @import("client/cc_approve_test.zig");
     _ = @import("client/remote_rebuild_test.zig");
     _ = @import("client/self_build_test.zig");

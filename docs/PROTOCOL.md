@@ -54,9 +54,9 @@ policy that failed open. Both default false when decoding an older daemon.
 | web_unpair | id | web_status_result; forgets paired device `id` and notifies web_devices_changed so open streams close |
 | presence | kind: terminal/phone, active, sid?, page_id? | ok or err |
 | session_create | cwd, model, effort?, title?, approvals?, request_id?, cwd_from_sid? | session_created{sid, request_id}; request_failed echoes request_id |
-| session_list | include_archived? | session_list_result{sessions}; archived omitted by default |
+| session_list | include_archived?, lookup?, brief? | session_list_result{sessions}; archived omitted by default |
 | input_history | sid?, limit? | input_history_result{sid,entries}; newest authored user/steer text within sid (up to 200); sid=0 explicitly requests global history (up to 1024) |
-| search | query, sid?, limit? | search_result{query,sid,hits}; sid=0 searches all sessions, capped at 200 results |
+| search | query, sid?, limit?, request_id? | search_result{query,sid,hits,request_id}. sid=0 searches all sessions on this daemon, capped at 200 results |
 | diagnostics | sid, turn_limit? | diagnostics_result; bounded provider/TTFT and local-preparation summary plus the latest turn waterfall |
 | cost_report | since_days? (default 7) | cost_report_result; compares Marlin guest spend against standalone vendor CLI logs on the daemon host |
 | session_recap | sid, seq | session_recap{sid,seq,text,generated,retry}; idle turn recap for scrollback |
@@ -128,7 +128,7 @@ policy that failed open. Both default false when decoding an older daemon.
 | handover_arrived | token | no reply; sent to the successor after resubscribing. The predecessor exits once every token it handed out has arrived (or `[reboot] handover_wait` passes) |
 | shutdown | — | optional daemon_stopping notice, ok, then clean teardown and connection close |
 | gc | expire_before_ms? | gc_result (orphan blobs, expired blobs, bytes reclaimed, pruned_telemetry_turns); holds the store's connection mutex across its transaction |
-| shell_open | request_id?, sid?, cwd?, cols, rows, cell_width?, cell_height?, theme?, command?, follow_size? | shell_opened then shell_snapshot; starts or attaches to the session shell (`hello_ok.remote_shell`). Standalone connections open a fresh shell with `sid` zero and an absolute `cwd` |
+| shell_open | request_id?, sid?, cwd?, cols, rows, cell_width?, cell_height?, theme?, command?, follow_size?, capture? | shell_opened then shell_snapshot; starts or attaches to the session shell (`hello_ok.remote_shell`). Standalone connections open a fresh shell with `sid` zero and an absolute `cwd` |
 | shell_attach | request_id?, shell_id, cols, rows, cell_width?, cell_height?, theme?, follow_size? | shell_opened then shell_snapshot; attaches to a running shell; `follow_size` tracks the shell's current size until this viewer types |
 | shell_theme | shell_id, theme | no reply; updates the shell's default terminal palette (OSC 4/10/11 replies) |
 | shell_detach | shell_id | ok; stops viewing while leaving the shell running |
@@ -241,7 +241,7 @@ flag is read at export time, so it covers everything still in the outbox.
 | draft {sid,text} | after `sub`'s status, only when the session has a kept draft (see session_draft); the TUI puts it in an empty composer, never over typed text |
 | queued {sid,items} | the session's whole input queue, oldest first, each `{id, input}`: steers waiting for the running turn, then input a pause holds until /resume. Sent after `sub`'s status when non-empty, and to every subscriber after each change (an empty list clears it). When a turn takes an entry, its durable steer block comes first, then the shorter queue. Clients show the queue from this, not from their own sends, so every device agrees |
 | voice_status_result {enabled,engine,mode,host,ffmpeg,engines} / voice_setup_progress {done,total} / voice_setup_result {ok,msg} / voice_transcript {request_id,text,err} | replies to the voice_* requests above; progress arrives as the model downloads, one message per percent |
-| search_result {query,sid,hits} | reply to search; each hit carries session/block identity, kind, location, timestamp, and an FTS-highlighted snippet |
+| search_result {query,sid,hits,request_id?} | echoes the request ID for matching delayed replies. Each hit carries session/block identity, kind, location, timestamp, and an FTS-highlighted snippet |
 | diagnostics_result | reply to diagnostics; aggregate provider/TTFT, measured local-preparation, and legacy pre-provider percentiles/outliers; latest provider/tool waterfall includes setup, context-load/SQLite-wait rows/bytes/VM steps, assembly, and body serialization; contains no prompt or tool content |
 | cost_report_result | reply to cost_report; per-model guest usage/cache/cost breakdown plus costliest Marlin Claude Code sessions |
 | session_recap {sid,seq,text,generated,retry} | reply to session_recap |
@@ -275,7 +275,7 @@ flag is read at export time, so it covers everything still in the outbox.
 | shell_output {shell_id, data_base64} | live PTY output chunk; acknowledge with `shell_ack` |
 | shell_signal {sid, shell_id, kind, title, body, progress, percent?} | BEL, OSC 9/777 notification, or OSC 9;4 progress from any running shell (sent to session watchers) |
 | shell_resized {shell_id, cols, rows} | geometry update sent to `follow_size` viewers when another viewer resizes the shell |
-| shell_exited {shell_id, code?, signal?} | shell process terminated (code and signal are null when inherited across a handover) |
+| shell_exited {shell_id, code?, signal?, output?} | shell process terminated (code and signal are null when inherited across a handover) |
 | shell_list_result {shells} | reply to `shell_list` and push updates when running shells or their titles change |
 
 Each entry in `session_list_result.sessions` includes `sid`, `title`, `cwd`,
@@ -408,6 +408,9 @@ route delayed replies to that session rather than whichever tab is active.
 
 ### Session lookup and shell output
 
+- For `/search --all`, the TUI fans out one `search` per connected host.
+  Each daemon echoes the supplied `request_id`. When talking to older
+  daemons that omit it, the TUI also checks the query and session scope.
 - With `include_archived`, `session_list.lookup` requests one matching row
   plus `known_ids` for global handle uniqueness. Ambiguity returns the full
   catalog. `brief` requests just the fields printed by `ls`. Both hints

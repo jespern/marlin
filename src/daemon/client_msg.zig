@@ -470,6 +470,7 @@ fn handleSessionCatalogAndConfig(self: *Daemon, client: *Client, msg: proto.Clie
                 @min(request.limit, 200),
             );
             self.sendTo(client, .{ .search_result = .{
+                .request_id = request.request_id,
                 .query = request.query,
                 .sid = request.sid,
                 .hits = hits,

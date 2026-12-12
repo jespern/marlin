@@ -66,6 +66,7 @@ const media = @import("media.zig");
 const render = @import("render.zig");
 const top_view = @import("top.zig");
 const shell_tab = @import("shell_tab.zig");
+const workspace_file = @import("workspace.zig");
 const local_shell = @import("local_shell.zig");
 const daemon_lines = @import("daemon_lines.zig");
 const DaemonLines = daemon_lines.DaemonLines;
@@ -154,7 +155,7 @@ pub const Event = union(enum) {
     daemon_ready,
     /// Reconnect worker verdict: a fresh handshaked Conn to adopt, or null
     /// when every attempt failed and the TUI should quit like before.
-    reconnected: ?*attach.Conn,
+    reconnected: struct { app: *App, conn: ?*attach.Conn },
     /// Kitty-protocol key release (report_events); only the voice
     /// push-to-talk key acts on releases, everything else ignores them.
     key_release: vaxis.Key,
@@ -221,7 +222,7 @@ const composer_commands = commands.composer_commands;
 
 const CommandSuggestion = commands.CommandSuggestion;
 
-pub const PickerKind = enum { model, effort, session, search_prompt, search, council, council_list, voice_engine, voice_mode, setup_provider };
+pub const PickerKind = enum { navigator, model, effort, session, search_prompt, search, council, council_list, voice_engine, voice_mode, setup_provider };
 
 const SetupProvider = setup_mod.SetupProvider;
 pub const SetupPrompt = setup_mod.SetupPrompt;
@@ -546,6 +547,7 @@ pub const TabActivity = enum {
 };
 
 const TabHit = struct {
+    host: ?*Host = null,
     local_id: ?u64 = null,
     start_col: usize,
     end_col: usize,
@@ -573,6 +575,7 @@ pub const CtxHit = struct {
 };
 
 pub const TabLayoutItem = struct {
+    host: ?*Host = null,
     local_id: ?u64 = null,
     sid: u64,
     index: usize,
@@ -655,6 +658,8 @@ pub const SearchState = struct {
     labels: std.ArrayList([]const u8) = .empty,
     scope_sid: u64 = 0,
     pending: bool = false,
+    all_hosts: bool = false,
+    waiting: usize = 0,
     cursor: usize = 0,
     /// Non-zero while a centered search replay still needs viewport
     /// positioning after its durable pages arrive.
@@ -701,6 +706,7 @@ pub const App = struct {
     /// Selector overlay: null = closed; value = highlighted index into the
     /// filtered model or effort list (see pickerItems).
     picker: ?usize = null,
+    navigator: @import("navigator.zig").Navigator = .{},
     picker_kind: PickerKind = .model,
     /// Full-screen live session overview and switcher.
     top_view: ?TopView = null,
@@ -904,7 +910,6 @@ pub const App = struct {
     animation_active: std.atomic.Value(bool) = .init(false),
     /// Streamed rows are waiting to be revealed: frames at 60 fps.
     stream_pacing_active: std.atomic.Value(bool) = .init(false),
-    animation_stop: std.atomic.Value(bool) = .init(false),
     cfg: config.Config = .{},
     /// Copy-mode (vim-style keyboard selection over the transcript):
     /// non-null = active. Coordinates are absolute layout lines, like the
@@ -939,8 +944,10 @@ pub const App = struct {
     /// Set by /reboot or !rb: after clean TUI teardown, run() returns this
     /// to cli.zig, which coordinates scoped builds and reattachment.
     reboot_request: RebootRequest = .{},
-    /// Client-side shell escapes leave the alternate screen completely before
-    /// cli.zig runs the user's shell, then reattach to this durable session.
+    saved_shell: ?workspace_file.Shell = null,
+    restore_positions: std.AutoHashMapUnmanaged(u64, workspace_file.Position) = .empty,
+    /// Host owns this App and all of its connections for the TUI lifetime.
+    host: ?*Host = null,
     local: local_shell.Tabs = .{},
     remote_transport: bool = false,
     reconnecting: bool = false,
@@ -953,7 +960,26 @@ pub const App = struct {
     /// `restore_to_editor` is true its `.ok` fills the composer for editing.
     unqueue_pending: struct { request_id: u64 = 0, sid: u64 = 0, queue_id: u64 = 0, restore_to_editor: bool = true } = .{},
 
+    pub fn restorePosition(self: *App) void {
+        if (self.view.history_loading) return;
+        const saved = self.restore_positions.fetchRemove(self.view.sid) orelse return;
+        self.view.scroll_up = saved.value.rows;
+        self.view.last_total_lines = 0;
+    }
+
+    pub fn restoreShell(self: *App) void {
+        const want = self.saved_shell orelse return;
+        for (self.local.catalog) |info| {
+            if (info.shell_id == want.id and info.created_at_ms == want.created_at_ms) {
+                self.saved_shell = null;
+                self.local.select(self, info.shell_id);
+                return;
+            }
+        }
+    }
+
     pub fn deinit(self: *App) void {
+        self.restore_positions.deinit(self.gpa);
         self.shell_images.deinit(self.gpa);
         self.image_display.deinit(self.gpa);
         self.images.deinit(self.gpa);
@@ -963,6 +989,7 @@ pub const App = struct {
         self.copy_cursor_line_text.deinit(self.gpa);
         self.yank_register.deinit(self.gpa);
         self.picker_filter.deinit(self.gpa);
+        self.navigator.clear();
         self.clearSetupDraft();
         self.setup.provider_name.deinit(self.gpa);
         self.setup.base_url.deinit(self.gpa);
@@ -1016,7 +1043,7 @@ pub const App = struct {
         self.notification_title.deinit(self.gpa);
         self.notification_body.deinit(self.gpa);
         self.pending_new_cwd.deinit(self.gpa);
-        self.local.deinit();
+        self.local.deinit(self.gpa);
         self.clipboard_pending.deinit(self.gpa);
         self.clipboard_desc.deinit(self.gpa);
         self.home.deinit(self.gpa);
@@ -1733,6 +1760,7 @@ pub const App = struct {
         if (sid == self.view.sid) return;
         self.disarmCompact();
         try self.focusSession(sid, touch_recent);
+        defer self.restorePosition();
         if (self.view.last_seq == 0) {
             self.view.history_complete = false;
             self.view.history_loading = true;
@@ -1794,7 +1822,42 @@ pub const App = struct {
     /// Move in the same root-session order shown by the tab
     /// strip. This is deliberately separate from gt/gT, whose useful Vim-like
     /// contract is MRU navigation across every session (including children).
+    pub fn chooseTab(self: *App, h: ?*Host, sid: u64, local_id: ?u64) void {
+        if (local_id) |id| return self.local.select(self, id);
+        const target = if (h) |host| &host.app else self;
+        target.local.leave(target);
+        target.web_view = false;
+        target.switchSession(sid, true) catch return self.setNotice("could not switch tab", .{});
+        if (self.host) |owner| owner.workspace.requested = null;
+        if (h) |host| host.workspace.focus = host;
+    }
+
+    fn workspaceTab(self: *App, index: ?usize, direction: i8) bool {
+        const h = self.host orelse return false;
+        if (h.workspace.hosts.items.len < 2) return false;
+        var arena = std.heap.ArenaAllocator.init(self.gpa);
+        defer arena.deinit();
+        const tabs = drawing.tabCandidates(arena.allocator(), self) catch return true;
+        if (tabs.len == 0) return true;
+        const selected = if (index) |number| blk: {
+            if (number == 0 or number > tabs.len) {
+                self.setNotice("no tab {d}", .{number});
+                return true;
+            }
+            break :blk number - 1;
+        } else blk: {
+            const current = for (tabs, 0..) |tab, n| {
+                if (tab.active) break n;
+            } else 0;
+            break :blk if (direction > 0) (current + 1) % tabs.len else (current + tabs.len - 1) % tabs.len;
+        };
+        const tab = tabs[selected];
+        self.chooseTab(tab.host, tab.sid, tab.local_id);
+        return true;
+    }
+
     pub fn cycleTab(self: *App, direction: i8) void {
+        if (self.workspaceTab(null, direction)) return;
         if (self.local.cycle(self, direction)) return;
         const active_root = self.rootSessionId(self.view.sid);
         const sid = nextRootTabSid(self.sessions.items, active_root, direction) orelse return;
@@ -1805,6 +1868,7 @@ pub const App = struct {
     /// order (1-based), from any mode. From a focused child
     /// this also jumps to its own root (the highlighted tab).
     pub fn jumpToTab(self: *App, index: usize) void {
+        if (self.workspaceTab(index, 0)) return;
         if (self.local.catalog.len != 0) {
             var roots: usize = 0;
             for (self.sessions.items) |*session| {
@@ -2930,6 +2994,10 @@ pub const App = struct {
         if (!self.reconnecting) return false;
         const trimmed = std.mem.trim(u8, text, " \t\r\n");
         if (commands.isQuitCommand(trimmed) or commands.isLocalShellInput(text)) return false;
+        if (isCommandInput(text)) {
+            const head = trimmed[0 .. std.mem.indexOfAny(u8, trimmed, " \t\r\n") orelse trimmed.len];
+            if (std.mem.eql(u8, head, "/host") or std.mem.eql(u8, head, "/go")) return false;
+        }
         self.setNotice("offline — reconnecting; draft kept, submit when connected", .{});
         return true;
     }
@@ -3005,6 +3073,8 @@ pub const App = struct {
         // Commands that need no provider work before setup is done.
         const head = trimmed[0 .. std.mem.indexOfAny(u8, trimmed, " \t") orelse trimmed.len];
         const allowed_during_setup = commands.isQuitCommand(trimmed) or
+            std.mem.eql(u8, head, "/host") or std.mem.eql(u8, head, "/go") or
+            std.mem.eql(u8, head, "/workspace") or std.mem.eql(u8, head, "/search") or
             std.mem.eql(u8, head, "/shutdown") or
             std.mem.eql(u8, head, "/screenshot") or
             (is_command and trimmed[0] == '!');
@@ -3542,6 +3612,8 @@ pub const App = struct {
                 self.setNotice("the shell printed nothing to copy", .{});
                 return;
             }
+            self.yank_register.clearRetainingCapacity();
+            self.yank_register.appendSlice(self.gpa, text) catch {};
             self.setClipboardDesc(.{ .name = "shell", .arg = null });
             self.stageClipboard(text);
             return;
@@ -3739,6 +3811,7 @@ pub const App = struct {
 
     pub fn closePicker(self: *App) void {
         self.picker = null;
+        self.navigator.clear();
         self.picker_filter.clearRetainingCapacity();
         self.syncAnimationTicker();
     }
@@ -3953,6 +4026,7 @@ pub const App = struct {
         return switch (self.picker_kind) {
             .model, .council => if (self.catalog.items.len > 0) @ptrCast(self.catalog.items) else self.cfg.model_favorites,
             .effort => &proto.ReasoningEffort.choices,
+            .navigator => self.navigator.labels,
             .session => self.session_labels.items,
             .search => self.search.labels.items,
             .search_prompt => &.{},
@@ -4233,13 +4307,14 @@ pub const App = struct {
 
     pub fn applyPickerItem(self: *App, item: []const u8) void {
         switch (self.picker_kind) {
+            .navigator => self.navigator.apply(self, item),
             .model => self.applyModel(item),
             .effort => self.applyEffort(proto.ReasoningEffort.parse(item) orelse return),
             .session => self.switchSession(self.sessionIdForLabel(item) orelse return, true) catch
                 self.setNotice("could not switch session", .{}),
             .search => {
                 const hit = self.selectSearchHit(item) orelse return;
-                self.jumpToSearchHit(hit.sid, hit.seq) catch self.setNotice("could not open search match", .{});
+                search_mod.visit(self, hit);
             },
             .search_prompt => {},
             .council => self.toggleCouncilModel(item),
@@ -4277,7 +4352,7 @@ pub const App = struct {
         return switch (self.picker_kind) {
             .model => self.view.model.items,
             .effort => @tagName(self.view.effort),
-            .session, .search_prompt, .search, .council, .council_list, .voice_engine, .voice_mode, .setup_provider => "",
+            .navigator, .session, .search_prompt, .search, .council, .council_list, .voice_engine, .voice_mode, .setup_provider => "",
         };
     }
 
@@ -5010,6 +5085,7 @@ pub fn tabActivityText(activity: TabActivity) []const u8 {
 }
 
 pub const TabCandidate = struct {
+    host: ?*Host = null,
     local_id: ?u64 = null,
     sid: u64,
     index: usize = 0,
@@ -5324,10 +5400,10 @@ const ReconnectJob = struct {
                 conn.deinit();
                 return;
             }
-            job.loop.postEvent(.{ .reconnected = conn }) catch conn.deinit();
+            job.loop.postEvent(.{ .reconnected = .{ .app = job.app, .conn = conn } }) catch conn.deinit();
             return;
         }
-        if (!job.cancel.isCancelled()) job.loop.postEvent(.{ .reconnected = null }) catch {};
+        if (!job.cancel.isCancelled()) job.loop.postEvent(.{ .reconnected = .{ .app = job.app, .conn = null } }) catch {};
     }
 };
 
@@ -5564,10 +5640,12 @@ pub fn dispatchEvent(
     tty: *vaxis.Tty,
     gpa: std.mem.Allocator,
     event: Event,
-    verdicts: *TransportVerdicts,
+    _: *TransportVerdicts,
 ) !void {
     switch (event) {
         .key_press => |key| {
+            if (app.host) |h| h.workspace.requested = null;
+            app.saved_shell = null;
             if (app.paste_collect != null) return collectPastedKey(app, gpa, key);
             // A lone modifier press is not intent: cmd-tab away from the
             // terminal reports the cmd press itself (kitty protocol), and
@@ -5664,17 +5742,18 @@ pub fn dispatchEvent(
         // The main loop pumps DaemonLines itself (pumpDaemonLines).
         .daemon_ready => {},
         .reconnected => |maybe| {
-            shell_tab.connectionLost(app);
+            const owner = maybe.app;
+            shell_tab.connectionLost(owner);
             // A clip or setup on the old connection will never be answered.
-            if (app.remote_transport) {
-                if (app.voice_rt.phase == .transcribing) app.voice_rt.phase = .idle;
-                app.voice_rt.remote_setup_running = false;
+            if (owner.remote_transport) {
+                if (owner.voice_rt.phase == .transcribing) owner.voice_rt.phase = .idle;
+                owner.voice_rt.remote_setup_running = false;
             }
-            app.cwd_completion_key = null;
-            app.cwd_completion_waiting_key = null;
-            app.catalog_loading = false;
-            app.syncAnimationTicker();
-            verdicts.reconnect = maybe;
+            owner.cwd_completion_key = null;
+            owner.cwd_completion_waiting_key = null;
+            owner.catalog_loading = false;
+            owner.syncAnimationTicker();
+            owner.host.?.verdicts.reconnect = maybe.conn;
         },
     }
 }
@@ -5701,6 +5780,7 @@ const daemon_pump_budget_ns: i96 = 100 * std.time.ns_per_ms;
 /// Handle what the daemon sent, and before each line every other event
 /// waiting (keys first): Ctrl+C must not queue behind a flood of output.
 fn pumpDaemonLines(
+    owner: *App,
     app: *App,
     vx: *vaxis.Vaxis,
     tty: *vaxis.Tty,
@@ -5710,6 +5790,7 @@ fn pumpDaemonLines(
     verdicts: *TransportVerdicts,
 ) !void {
     const Ctx = struct {
+        owner: *App,
         app: *App,
         vx: *vaxis.Vaxis,
         tty: *vaxis.Tty,
@@ -5717,30 +5798,36 @@ fn pumpDaemonLines(
         loop: *vaxis.Loop(Event),
         verdicts: *TransportVerdicts,
 
+        wake_again: bool = false,
+
         pub fn others(ctx: *@This()) !void {
             while (try ctx.loop.tryEvent()) |queued| {
-                if (queued == .daemon_ready) continue;
+                if (queued == .daemon_ready) {
+                    ctx.wake_again = true;
+                    continue;
+                }
                 try dispatchEvent(ctx.app, ctx.vx, ctx.tty, ctx.gpa, queued, ctx.verdicts);
+                if (ctx.app.host.?.workspace.focus != null) break;
             }
         }
 
         pub fn stop(ctx: *@This()) bool {
-            return ctx.app.should_quit;
+            return ctx.app.should_quit or ctx.app.host.?.workspace.focus != null;
         }
 
         pub fn item(ctx: *@This(), it: daemon_lines.Item) !void {
-            handleDaemonItem(ctx.app, it, ctx.verdicts);
+            handleDaemonItem(ctx.owner, it, ctx.verdicts);
         }
     };
-    var ctx: Ctx = .{ .app = app, .vx = vx, .tty = tty, .gpa = gpa, .loop = loop, .verdicts = verdicts };
+    var ctx: Ctx = .{ .owner = owner, .app = app, .vx = vx, .tty = tty, .gpa = gpa, .loop = loop, .verdicts = verdicts };
     const deadline: Io.Timestamp = .{ .nanoseconds = Io.Timestamp.now(app.io, .awake).nanoseconds + daemon_pump_budget_ns };
-    if (try daemon_lines.pump(lines, app.io, &ctx, deadline)) try loop.postEvent(.daemon_ready);
+    if (try daemon_lines.pump(lines, app.io, &ctx, deadline) or ctx.wake_again) try loop.postEvent(.daemon_ready);
 }
 
-fn animationThread(app: *App, loop: *vaxis.Loop(Event)) void {
+fn animationThread(ws: *Workspace, loop: *vaxis.Loop(Event)) void {
     var next_presence_tick: i64 = 0;
     var last_tick_ms: i64 = 0;
-    while (!app.animation_stop.load(.acquire)) {
+    while (ws.ticker.load(.acquire)) |app| {
         // Streamed text waiting to be revealed gets 60 fps frames of its
         // own; the regular tick keeps its cadence meanwhile.
         if (app.stream_pacing_active.load(.acquire)) {
@@ -5792,6 +5879,484 @@ pub const RebootPlan = struct {
     sid: u64 = 0,
 };
 
+/// One independent session client per host. Only the foreground client
+/// draws or receives keys. Socket readers never share a queue across hosts.
+pub const Host = struct {
+    workspace: *Workspace,
+    preferred_sid: ?u64 = null,
+    search_target: ?*App = null,
+    search_id: u64 = 0,
+    setup_lock: Io.Mutex = .init,
+    setup_conn: ?*attach.Conn = null,
+    env: std.process.Environ.Map,
+    app: App = undefined,
+    initialized: bool = false,
+    lines: DaemonLines = .{},
+    rt: ?std.Thread = null,
+    reconnect_job: ReconnectJob = undefined,
+    reconnect_thread: ?std.Thread = null,
+    verdicts: TransportVerdicts = .{},
+    loading: ?std.Thread = null,
+    loaded: std.atomic.Value(bool) = .init(false),
+    cancel: attach.ConnectCancel = .{},
+    failure: ?anyerror = null,
+
+    pub fn name(h: *const Host) []const u8 {
+        const remote = h.env.get(attach.remote_env) orelse return "local";
+        return if (std.mem.eql(u8, remote, "local")) "ssh:local" else remote;
+    }
+
+    fn create(ws: *Workspace, destination: []const u8) !*Host {
+        const h = try ws.gpa.create(Host);
+        errdefer ws.gpa.destroy(h);
+        h.* = .{ .workspace = ws, .env = try ws.env.clone(ws.gpa) };
+        errdefer h.env.deinit();
+        if (std.mem.eql(u8, destination, "local")) {
+            _ = h.env.swapRemove(attach.remote_env);
+        } else try h.env.put(attach.remote_env, if (std.mem.eql(u8, destination, "ssh:local")) "local" else destination);
+        return h;
+    }
+
+    fn load(h: *Host) void {
+        const ws = h.workspace;
+        const loop = ws.loop.?;
+        h.prepare(null, null, true) catch |err| {
+            h.failure = err;
+        };
+        h.loaded.store(true, .release);
+        loop.postEvent(.daemon_ready) catch {};
+    }
+
+    fn begin(h: *Host, loop: *vaxis.Loop(Event)) !void {
+        const app = &h.app;
+        app.loop = loop;
+        if (app.voiceOnDaemon()) app.requestRemoteVoice(.silent) else app.initVoiceFromConfig();
+        const conn = app.conn;
+        try conn.send(.{ .session_watch = .{ .incremental = true } });
+        if (conn.handover) conn.send(.{ .handover_watch = .{} }) catch {};
+        conn.send(.{ .council_list = .{} }) catch {};
+        h.rt = try std.Thread.spawn(.{}, readerThread, .{ app.gpa, conn, loop, &h.lines, false });
+        app.local.start(app, &h.lines, h.workspace.exe);
+        app.sendPresence(true);
+        shell_tab.connected(app);
+        conn.send(.{ .web_status = .{} }) catch {};
+    }
+
+    fn destroy(h: *Host) void {
+        const ws = h.workspace;
+        h.cancel.cancel();
+        if (h.loading) |t| {
+            h.setup_lock.lockUncancelable(ws.io);
+            if (h.setup_conn) |c| c.shutdown();
+            h.setup_lock.unlock(ws.io);
+            t.join();
+        }
+        if (h.initialized) {
+            const app = &h.app;
+            if (h.reconnect_thread) |t| {
+                h.reconnect_job.stop();
+                t.join();
+            }
+            if (h.verdicts.reconnect) |maybe| if (maybe) |c| c.deinit();
+            h.lines.close(ws.io);
+            app.conn.shutdown();
+            app.local.stop();
+            if (h.rt) |t| t.join();
+            while (h.lines.pop(ws.io)) |item| switch (item) {
+                .line, .local_line => |line| ws.gpa.free(line),
+                .local_connected => |result| if (result) |c| c.deinit() else |_| {},
+                else => {},
+            };
+            app.conn.deinit();
+            app.deinit();
+        }
+        h.env.deinit();
+        ws.gpa.destroy(h);
+    }
+
+    fn reconnect(h: *Host) !void {
+        h.reconnect_job = .{ .app = &h.app, .loop = h.workspace.loop.?, .self_exe = h.workspace.exe };
+        h.reconnect_thread = try std.Thread.spawn(.{}, ReconnectJob.run, .{&h.reconnect_job});
+    }
+
+    fn processTransport(h: *Host) !void {
+        const app = &h.app;
+        const verdicts = h.verdicts;
+        h.verdicts = .{};
+        if (verdicts.conn_lost != null and !app.should_quit and h.reconnect_thread == null) {
+            app.reconnecting = true;
+            search_mod.lost(h);
+            if (app.handover_token_len == 0) app.setNotice("connection lost — reconnecting…", .{});
+            try h.reconnect();
+        }
+        if (verdicts.reconnect) |maybe| {
+            if (h.reconnect_thread) |t| t.join();
+            h.reconnect_thread = null;
+            if (maybe) |c| {
+                if (!adoptReconnectedConn(app, h.workspace.loop.?, &h.lines, &h.rt.?, c)) {
+                    if (app.remote_transport and !app.should_quit) return h.reconnect();
+                    return error.RestoreFailed;
+                }
+            } else return error.ReconnectFailed;
+        }
+        if (!app.reconnecting and !app.should_quit) {
+            app.sendPresence(verdicts.reconnect != null);
+            const now = nowWallMs(app.io);
+            if ((app.web_view and now - app.web_poll_ms >= 1000) or verdicts.reconnect != null) {
+                app.conn.send(.{ .web_status = .{} }) catch {};
+                app.web_poll_ms = now;
+            }
+        }
+    }
+
+    fn prepare(h: *Host, sid_arg: ?[]const u8, session_file_path: ?[]const u8, allow_create: bool) !void {
+        const ws = h.workspace;
+        const gpa = ws.gpa;
+        const io = ws.io;
+        const cfg = ws.cfg;
+        const environ = &h.env;
+        // SSH must not read an authentication prompt from the live TUI.
+        const conn = if (ws.loop != null)
+            try attach.reconnectCancelable(gpa, io, environ, ws.exe, &h.cancel)
+        else
+            try attach.connectCancelable(gpa, io, environ, ws.exe, &h.cancel);
+        errdefer conn.deinit();
+        // Cancel reads between the handshake and reader thread startup.
+        // Unpublish before any error path can free the connection.
+        h.setup_lock.lockUncancelable(io);
+        h.setup_conn = conn;
+        h.setup_lock.unlock(io);
+        defer {
+            h.setup_lock.lockUncancelable(io);
+            h.setup_conn = null;
+            h.setup_lock.unlock(io);
+        }
+        if (h.cancel.isCancelled()) return error.Canceled;
+        var model_at_start: []const u8 = cfg.model_default;
+        var effort_at_start: proto.ReasoningEffort = cfg.effort_default;
+        var model_buf: [256]u8 = undefined;
+        var cwd_at_start: []const u8 = "";
+        var cwd_buf: [4096]u8 = undefined;
+        var initial_known_ids: std.ArrayList(u64) = .empty;
+        var setup_at_start: ?SetupReadiness = null;
+        var auto_selected_at_start = false;
+        var initial_ids_transferred = false;
+        defer if (!initial_ids_transferred) initial_known_ids.deinit(gpa);
+
+        var sid: u64 = 0;
+        {
+            var arena_state = std.heap.ArenaAllocator.init(gpa);
+            defer arena_state.deinit();
+            const arena = arena_state.allocator();
+
+            // Fetch metadata even for an explicit attach: the session may have
+            // been created from another directory (or another client process).
+            try conn.send(.{ .session_list = .{ .include_archived = true, .lookup = sid_arg } });
+            const list = try conn.recvUntil(arena, .session_list_result);
+            if (list.known_ids) |ids| {
+                try initial_known_ids.appendSlice(gpa, ids);
+            } else for (list.sessions) |session| try initial_known_ids.append(gpa, session.sid);
+            var selected: ?usize = null;
+            if (sid_arg) |query| {
+                const requested = session_handle.resolve(query, initial_known_ids.items) catch |err| {
+                    switch (err) {
+                        error.PrefixTooShort => std.log.err("session handle '{s}' is too short (use at least {d} characters)", .{ query, session_handle.min_prefix_len }),
+                        error.InvalidHandle => std.log.err("invalid session handle '{s}'", .{query}),
+                        error.NotFound => std.log.err("no session matches '{s}'", .{query}),
+                        error.Ambiguous => std.log.err("session handle '{s}' is ambiguous; use more characters from `marlin ls --all`", .{query}),
+                    }
+                    return error.InvalidSession;
+                };
+                sid = requested;
+                for (list.sessions, 0..) |session, i| {
+                    if (session.sid == requested) {
+                        selected = i;
+                        break;
+                    }
+                }
+            } else {
+                if (allow_create) {
+                    // Bare `marlin`: the shell's directory is the intent. Land in the
+                    // newest live root session rooted here, or fall through and
+                    // create one here. Remote clients keep the newest live session.
+                    var here_buf: [4096]u8 = undefined;
+                    const here = here_buf[0..try std.process.currentPath(io, &here_buf)];
+                    if (h.preferred_sid) |preferred| {
+                        for (list.sessions, 0..) |session, i| {
+                            if (session.sid == preferred and !session.archived) {
+                                selected = i;
+                                break;
+                            }
+                        }
+                    }
+                    if (selected == null) selected = initial_session.pick(list.sessions, here, environ.get(attach.remote_env) != null);
+                } else {
+                    // Explicit `marlin attach`: attach to an existing live session
+                    // without creating a new one.
+                    selected = initial_session.pickAttach(list.sessions);
+                }
+                if (selected) |i| sid = list.sessions[i].sid;
+            }
+
+            if (selected) |i| {
+                const m = list.sessions[i].model;
+                const model_len = @min(m.len, model_buf.len);
+                @memcpy(model_buf[0..model_len], m[0..model_len]);
+                model_at_start = model_buf[0..model_len];
+                effort_at_start = list.sessions[i].effort;
+
+                const session_cwd = list.sessions[i].cwd;
+                const cwd_len = @min(session_cwd.len, cwd_buf.len);
+                @memcpy(cwd_buf[0..cwd_len], session_cwd[0..cwd_len]);
+                cwd_at_start = cwd_buf[0..cwd_len];
+            } else if (sid_arg == null) {
+                if (!allow_create) {
+                    var err_buf: [256]u8 = undefined;
+                    var err_w: Io.File.Writer = .initStreaming(.stderr(), io, &err_buf);
+                    err_w.interface.print("marlin attach: no active sessions (run `marlin` to start one)\n", .{}) catch {};
+                    err_w.interface.flush() catch {};
+                    return error.InvalidSession;
+                }
+                // Backend facts come from the daemon host. This matters over SSH:
+                // the client machine's config, keys, and installed guest binaries
+                // say nothing about what will execute the turn.
+                try conn.send(.{ .setup_status = .{ .probe_guests = false } });
+                const setup = try conn.recvUntil(arena, .setup_status_result);
+                setup_at_start = .fromWire(setup);
+                // In-session bootstrap: pick a ready detected guest or API key
+                // automatically instead of blocking first run with a setup modal.
+                const resolved = setup_at_start.?.resolveInitialModel(setup.default_model);
+                auto_selected_at_start = resolved.auto_selected;
+                effort_at_start = setup.default_effort;
+                const configured_model_len = @min(resolved.model.len, model_buf.len);
+                @memcpy(model_buf[0..configured_model_len], resolved.model[0..configured_model_len]);
+                model_at_start = model_buf[0..configured_model_len];
+                if (conn.transport == .child) {
+                    if (!std.fs.path.isAbsolute(setup.home) or setup.home.len > cwd_buf.len) {
+                        try eprint(io, "marlin: remote home unavailable, update the remote daemon or attach to a session\n", .{});
+                        return error.StartupFailed;
+                    }
+                    @memcpy(cwd_buf[0..setup.home.len], setup.home);
+                    cwd_at_start = cwd_buf[0..setup.home.len];
+                } else cwd_at_start = cwd_buf[0..try std.process.currentPath(io, &cwd_buf)];
+                try conn.send(.{ .session_create = .{
+                    .cwd = cwd_at_start,
+                    .model = model_at_start,
+                    .effort = effort_at_start,
+                } });
+                const created = try conn.recvUntil(arena, .session_created);
+                sid = created.sid;
+                try initial_known_ids.append(gpa, sid);
+            }
+            if (session_file_path) |path| {
+                session_file.write(io, path, sid) catch |err| {
+                    std.log.err("cannot write session file '{s}': {t}", .{ path, err });
+                    return error.StartupFailed;
+                };
+            }
+            // Fast initial attach: the newest bounded window. The TUI backfills
+            // the durable log if the user actually reaches this window's top.
+            try conn.send(.{ .sub = .{
+                .skill_catalog = true,
+                .prompt_history_limit = Editor.max_history_entries,
+                .sid = sid,
+                .from_seq = 1,
+                .tail_limit = initial_replay_blocks,
+            } });
+        }
+
+        const app = &h.app;
+        app.* = .{
+            .host = h,
+            .gpa = gpa,
+            .io = io,
+            .conn = conn,
+            .git_supported = conn.git_status,
+            .pause_supported = conn.pause_resume,
+            .daemon_hostname = conn.hostname(),
+            .recaps_supported = conn.session_recaps,
+            .view = .{
+                .sid = sid,
+                .editor = Editor.init(gpa),
+                .history_complete = false,
+                .history_loading = true,
+            },
+            .environ = environ,
+            .remote_transport = conn.transport == .child,
+            .known_session_ids = initial_known_ids,
+            .cfg = cfg,
+        };
+        initial_ids_transferred = true;
+        errdefer app.deinit();
+        var terminal_restore_buf: [4096]u8 = undefined;
+        if (std.process.currentPath(io, &terminal_restore_buf)) |len| {
+            try app.terminal_restore_cwd.appendSlice(gpa, terminal_restore_buf[0..len]);
+        } else |_| {}
+        app.setModelStr(model_at_start);
+        if (setup_at_start) |readiness| {
+            app.setup.readiness = readiness;
+            app.setup.readiness_known = true;
+            app.setup.auto_selected = auto_selected_at_start;
+        }
+        app.show_tab_bar = cfg.ui_tab_bar;
+        app.bell_enabled = cfg.ui_bell;
+        app.stream_pacing = cfg.ui_stream_pacing;
+        app.brief_replies = cfg.ui_brief_agent_replies;
+        app.screensaver_timeout_ms = cfg.ui_screensaver_after_ms;
+        app.screensaver_kind = effects.Kind.parse(cfg.ui_screensaver_effect) orelse .matrix;
+        app.shell_prefix = shell_tab.Prefix.parse(cfg.ui_shell_prefix) orelse prefix: {
+            app.setNotice("[ui] shell_prefix \"{s}\" is not a ctrl+key; using ctrl+b", .{cfg.ui_shell_prefix});
+            break :prefix .default;
+        };
+        app.recordUserActivity();
+        app.view.recap.last_activity_ms = 0;
+        app.syncAnimationTicker();
+        app.view.effort = effort_at_start;
+        app.setCwdStr(cwd_at_start);
+        if (environ.get("HOME")) |home| app.setHomeStr(home);
+        app.touchRecentSession(sid);
+        // Healthy filtering is visible in the status-bar segment already; only
+        // a misconfiguration (configured but failed to load) warrants a notice.
+        if (!conn.network_filtering and conn.network_configured) {
+            app.setNotice("dnsblock configured but unavailable — feed load failed; networking is fail-open", .{});
+        }
+        // Stale-daemon warning, ordered after the network notice so it wins the
+        // single notice slot.
+        app.cacheWelcomeFacts();
+        app.checkDaemonBuild(if (conn.transport == .socket) selfExeMtimeMs(gpa, io) else null);
+
+        h.initialized = true;
+    }
+};
+
+pub const Workspace = struct {
+    gpa: std.mem.Allocator,
+    io: Io,
+    env: *std.process.Environ.Map,
+    cfg: config.Config,
+    exe: []const u8,
+    loop: ?*vaxis.Loop(Event) = null,
+    hosts: std.ArrayList(*Host) = .empty,
+    saved: workspace_file.Saved = .{},
+    connecting: std.ArrayList(*Host) = .empty,
+    focus: ?*Host = null,
+    requested: ?*Host = null,
+    ticker: std.atomic.Value(?*App) = .init(null),
+
+    fn deinit(ws: *Workspace) void {
+        for (ws.connecting.items) |h| h.destroy();
+        for (ws.hosts.items) |h| h.destroy();
+        ws.hosts.deinit(ws.gpa);
+        ws.connecting.deinit(ws.gpa);
+        ws.saved.deinit(ws.gpa);
+    }
+
+    pub fn find(ws: *Workspace, destination: []const u8) ?*Host {
+        for (ws.hosts.items) |h| if (std.mem.eql(u8, h.name(), destination)) return h;
+        return null;
+    }
+
+    pub fn add(ws: *Workspace, app: *App, destination: []const u8, focus: bool) !void {
+        if (destination.len == 0 or destination[0] == '-' or std.mem.indexOfAny(u8, destination, " \t\r\n") != null) return error.InvalidHost;
+        for (destination) |c| if (std.ascii.isControl(c)) return error.InvalidHost;
+        if (ws.find(destination)) |h| {
+            if (focus) {
+                if (h.app.reconnecting and h.reconnect_thread == null) try h.reconnect();
+                ws.focus = h;
+            }
+            return;
+        }
+        for (ws.connecting.items) |h| if (std.mem.eql(u8, h.name(), destination)) {
+            if (focus) ws.requested = h;
+            return;
+        };
+        try ws.connecting.ensureUnusedCapacity(ws.gpa, 1);
+        try ws.hosts.ensureUnusedCapacity(ws.gpa, ws.connecting.items.len + 1);
+        const h = try Host.create(ws, destination);
+        errdefer h.destroy();
+        if (ws.saved.selection(destination)) |entry| h.preferred_sid = entry.sid;
+        h.loading = try std.Thread.spawn(.{}, Host.load, .{h});
+        ws.connecting.appendAssumeCapacity(h);
+        if (focus) ws.requested = h;
+        app.setNotice("connecting to {s}…", .{destination});
+    }
+
+    fn ready(ws: *Workspace, app: *App) void {
+        var i: usize = 0;
+        while (i < ws.connecting.items.len) {
+            const h = ws.connecting.items[i];
+            if (!h.loaded.load(.acquire)) {
+                i += 1;
+                continue;
+            }
+            _ = ws.connecting.orderedRemove(i);
+            h.loading.?.join();
+            h.loading = null;
+            const requested = ws.requested == h;
+            if (requested) ws.requested = null;
+            if (h.failure == null) {
+                h.app.terminal_focused = false;
+                h.app.kitty_graphics = app.kitty_graphics;
+                h.app.terminal_theme = app.terminal_theme;
+                h.app.voice_rt.kitty_release = app.voice_rt.kitty_release;
+                h.app.term_rows = app.term_rows;
+                h.app.term_cols = app.term_cols;
+                h.app.cell_px_w = app.cell_px_w;
+                h.app.cell_px_h = app.cell_px_h;
+                h.begin(ws.loop.?) catch |err| {
+                    h.failure = err;
+                };
+            }
+            if (h.failure) |err| {
+                if (h.preferred_sid != null) ws.saved.incomplete = true;
+                app.setNotice("could not open {s} ({t})", .{ h.name(), err });
+                h.destroy();
+                continue;
+            }
+            ws.hosts.appendAssumeCapacity(h);
+            ws.saved.sort(ws);
+            ws.saved.restore(h, requested);
+            if (requested) ws.focus = h;
+        }
+    }
+
+    fn activate(ws: *Workspace, previous: *App) *App {
+        const h = ws.focus orelse return previous;
+        ws.focus = null;
+        const next = &h.app;
+        if (next == previous) return previous;
+        if (previous.voice_rt.phase != .idle or previous.voice_rt.remote_setup_running or previous.paste_collect != null) {
+            previous.setNotice("finish input before switching hosts", .{});
+            return previous;
+        }
+        // The terminal retains the previous host's title, directory and
+        // progress until the next render explicitly changes them.
+        std.mem.swap(std.ArrayList(u8), &previous.terminal_title, &next.terminal_title);
+        std.mem.swap(std.ArrayList(u8), &previous.terminal_cwd, &next.terminal_cwd);
+        next.terminal_progress = null;
+        // Kitty image IDs and placements belong to the physical terminal.
+        // Transfer its cache so the next render retires old placements
+        // and keeps image IDs unique across hosts.
+        std.mem.swap(shell_images.Display, &previous.shell_images, &next.shell_images);
+        std.mem.swap(shell_images.Display, &previous.image_display, &next.image_display);
+        next.terminal_theme = previous.terminal_theme;
+        next.terminal_focused = previous.terminal_focused;
+        previous.terminal_focused = false;
+        previous.sendPresence(true);
+        previous.local.leave(previous);
+        next.term_rows = previous.term_rows;
+        next.term_cols = previous.term_cols;
+        next.cell_px_w = previous.cell_px_w;
+        next.cell_px_h = previous.cell_px_h;
+        next.refresh_requested = true;
+        next.recordUserActivity();
+        next.sendPresence(true);
+        if (next.terminal_focused) _ = next.unread_completions.remove(next.rootSessionId(next.view.sid));
+        ws.ticker.store(next, .release);
+        return next;
+    }
+};
+
 pub fn run(
     gpa: std.mem.Allocator,
     io: Io,
@@ -5802,200 +6367,25 @@ pub fn run(
     allow_create: bool,
     reboot_out: ?*RebootPlan,
 ) !u8 {
-    // -- connect + pick session BEFORE entering the TUI --
-    const conn = attach.connect(gpa, io, environ, self_exe) catch |e| {
-        std.log.err("cannot reach daemon: {t}", .{e});
-        return 1;
-    };
-    var conn_owned = true;
-    defer if (conn_owned) conn.deinit();
-
     var loaded_config = try config.load(gpa, io, environ);
     defer loaded_config.deinit();
-    const cfg = loaded_config.value;
-    var model_at_start: []const u8 = cfg.model_default;
-    var effort_at_start: proto.ReasoningEffort = cfg.effort_default;
-    var model_buf: [256]u8 = undefined;
-    var cwd_at_start: []const u8 = "";
-    var cwd_buf: [4096]u8 = undefined;
-    var initial_known_ids: std.ArrayList(u64) = .empty;
-    var setup_at_start: ?SetupReadiness = null;
-    var auto_selected_at_start = false;
-    var initial_ids_transferred = false;
-    defer if (!initial_ids_transferred) initial_known_ids.deinit(gpa);
-
-    var sid: u64 = 0;
-    {
-        var arena_state = std.heap.ArenaAllocator.init(gpa);
-        defer arena_state.deinit();
-        const arena = arena_state.allocator();
-
-        // Fetch metadata even for an explicit attach: the session may have
-        // been created from another directory (or another client process).
-        try conn.send(.{ .session_list = .{ .include_archived = true, .lookup = sid_arg } });
-        const list = try conn.recvUntil(arena, .session_list_result);
-        if (list.known_ids) |ids| {
-            try initial_known_ids.appendSlice(gpa, ids);
-        } else for (list.sessions) |session| try initial_known_ids.append(gpa, session.sid);
-        var selected: ?usize = null;
-        if (sid_arg) |query| {
-            const requested = session_handle.resolve(query, initial_known_ids.items) catch |err| {
-                switch (err) {
-                    error.PrefixTooShort => std.log.err("session handle '{s}' is too short (use at least {d} characters)", .{ query, session_handle.min_prefix_len }),
-                    error.InvalidHandle => std.log.err("invalid session handle '{s}'", .{query}),
-                    error.NotFound => std.log.err("no session matches '{s}'", .{query}),
-                    error.Ambiguous => std.log.err("session handle '{s}' is ambiguous; use more characters from `marlin ls --all`", .{query}),
-                }
-                return 2;
-            };
-            sid = requested;
-            for (list.sessions, 0..) |session, i| {
-                if (session.sid == requested) {
-                    selected = i;
-                    break;
-                }
-            }
-        } else {
-            if (allow_create) {
-                // Bare `marlin`: the shell's directory is the intent. Land in the
-                // newest live root session rooted here, or fall through and
-                // create one here. Remote clients keep the newest live session.
-                var here_buf: [4096]u8 = undefined;
-                const here = here_buf[0..try std.process.currentPath(io, &here_buf)];
-                selected = initial_session.pick(list.sessions, here, environ.get(attach.remote_env) != null);
-            } else {
-                // Explicit `marlin attach`: attach to an existing live session
-                // without creating a new one.
-                selected = initial_session.pickAttach(list.sessions);
-            }
-            if (selected) |i| sid = list.sessions[i].sid;
-        }
-
-        if (selected) |i| {
-            const m = list.sessions[i].model;
-            const model_len = @min(m.len, model_buf.len);
-            @memcpy(model_buf[0..model_len], m[0..model_len]);
-            model_at_start = model_buf[0..model_len];
-            effort_at_start = list.sessions[i].effort;
-
-            const session_cwd = list.sessions[i].cwd;
-            const cwd_len = @min(session_cwd.len, cwd_buf.len);
-            @memcpy(cwd_buf[0..cwd_len], session_cwd[0..cwd_len]);
-            cwd_at_start = cwd_buf[0..cwd_len];
-        } else if (sid_arg == null) {
-            if (!allow_create) {
-                var err_buf: [256]u8 = undefined;
-                var err_w: Io.File.Writer = .initStreaming(.stderr(), io, &err_buf);
-                err_w.interface.print("marlin attach: no active sessions (run `marlin` to start one)\n", .{}) catch {};
-                err_w.interface.flush() catch {};
-                return 2;
-            }
-            // Backend facts come from the daemon host. This matters over SSH:
-            // the client machine's config, keys, and installed guest binaries
-            // say nothing about what will execute the turn.
-            try conn.send(.{ .setup_status = .{ .probe_guests = false } });
-            const setup = try conn.recvUntil(arena, .setup_status_result);
-            setup_at_start = .fromWire(setup);
-            // In-session bootstrap: pick a ready detected guest or API key
-            // automatically instead of blocking first run with a setup modal.
-            const resolved = setup_at_start.?.resolveInitialModel(setup.default_model);
-            auto_selected_at_start = resolved.auto_selected;
-            effort_at_start = setup.default_effort;
-            const configured_model_len = @min(resolved.model.len, model_buf.len);
-            @memcpy(model_buf[0..configured_model_len], resolved.model[0..configured_model_len]);
-            model_at_start = model_buf[0..configured_model_len];
-            if (conn.transport == .child) {
-                if (!std.fs.path.isAbsolute(setup.home) or setup.home.len > cwd_buf.len) {
-                    try eprint(io, "marlin: remote home unavailable, update the remote daemon or attach to a session\n", .{});
-                    return 1;
-                }
-                @memcpy(cwd_buf[0..setup.home.len], setup.home);
-                cwd_at_start = cwd_buf[0..setup.home.len];
-            } else cwd_at_start = cwd_buf[0..try std.process.currentPath(io, &cwd_buf)];
-            try conn.send(.{ .session_create = .{
-                .cwd = cwd_at_start,
-                .model = model_at_start,
-                .effort = effort_at_start,
-            } });
-            const created = try conn.recvUntil(arena, .session_created);
-            sid = created.sid;
-            try initial_known_ids.append(gpa, sid);
-        }
-        if (session_file_path) |path| {
-            session_file.write(io, path, sid) catch |err| {
-                std.log.err("cannot write session file '{s}': {t}", .{ path, err });
-                return 1;
-            };
-        }
-        // Fast initial attach: the newest bounded window. The TUI backfills
-        // the durable log if the user actually reaches this window's top.
-        try conn.send(.{ .sub = .{
-            .skill_catalog = true,
-            .prompt_history_limit = Editor.max_history_entries,
-            .sid = sid,
-            .from_seq = 1,
-            .tail_limit = initial_replay_blocks,
-        } });
-    }
-
-    var app = App{
-        .gpa = gpa,
-        .io = io,
-        .conn = conn,
-        .git_supported = conn.git_status,
-        .pause_supported = conn.pause_resume,
-        .daemon_hostname = conn.hostname(),
-        .recaps_supported = conn.session_recaps,
-        .view = .{
-            .sid = sid,
-            .editor = Editor.init(gpa),
-            .history_complete = false,
-            .history_loading = true,
+    var loop: vaxis.Loop(Event) = undefined;
+    var ws = Workspace{ .gpa = gpa, .io = io, .env = environ, .cfg = loaded_config.value, .exe = self_exe };
+    defer ws.deinit();
+    try ws.hosts.ensureUnusedCapacity(gpa, 1);
+    const initial_host = environ.get(attach.remote_env);
+    const first = try Host.create(&ws, if (initial_host) |remote| (if (std.mem.eql(u8, remote, "local")) "ssh:local" else remote) else "local");
+    ws.hosts.appendAssumeCapacity(first);
+    first.prepare(sid_arg, session_file_path, allow_create) catch |err| switch (err) {
+        error.InvalidSession => return 2,
+        error.StartupFailed => return 1,
+        else => {
+            std.log.err("cannot reach daemon: {t}", .{err});
+            return 1;
         },
-        .environ = environ,
-        .remote_transport = conn.transport == .child,
-        .known_session_ids = initial_known_ids,
-        .cfg = cfg,
     };
-    initial_ids_transferred = true;
-    defer app.deinit();
-    var terminal_restore_buf: [4096]u8 = undefined;
-    if (std.process.currentPath(io, &terminal_restore_buf)) |len| {
-        try app.terminal_restore_cwd.appendSlice(gpa, terminal_restore_buf[0..len]);
-    } else |_| {}
-    app.setModelStr(model_at_start);
-    if (setup_at_start) |readiness| {
-        app.setup.readiness = readiness;
-        app.setup.readiness_known = true;
-        app.setup.auto_selected = auto_selected_at_start;
-    }
-    app.show_tab_bar = cfg.ui_tab_bar;
-    app.bell_enabled = cfg.ui_bell;
-    app.stream_pacing = cfg.ui_stream_pacing;
-    app.brief_replies = cfg.ui_brief_agent_replies;
-    app.screensaver_timeout_ms = cfg.ui_screensaver_after_ms;
-    app.screensaver_kind = effects.Kind.parse(cfg.ui_screensaver_effect) orelse .matrix;
-    app.shell_prefix = shell_tab.Prefix.parse(cfg.ui_shell_prefix) orelse prefix: {
-        app.setNotice("[ui] shell_prefix \"{s}\" is not a ctrl+key; using ctrl+b", .{cfg.ui_shell_prefix});
-        break :prefix .default;
-    };
-    app.recordUserActivity();
-    app.view.recap.last_activity_ms = 0;
-    app.syncAnimationTicker();
-    app.view.effort = effort_at_start;
-    app.setCwdStr(cwd_at_start);
-    if (environ.get("HOME")) |home| app.setHomeStr(home);
-    app.touchRecentSession(sid);
-    // Healthy filtering is visible in the status-bar segment already; only
-    // a misconfiguration (configured but failed to load) warrants a notice.
-    if (!conn.network_filtering and conn.network_configured) {
-        app.setNotice("dnsblock configured but unavailable — feed load failed; networking is fail-open", .{});
-    }
-    // Stale-daemon warning, ordered after the network notice so it wins the
-    // single notice slot.
-    app.cacheWelcomeFacts();
-    app.checkDaemonBuild(if (conn.transport == .socket) selfExeMtimeMs(gpa, io) else null);
-
+    var app = &first.app;
+    ws.ticker.store(app, .release);
     var daemon_disconnect_reason: ?[]const u8 = null;
     {
         // -- vaxis init --
@@ -6013,11 +6403,26 @@ pub fn run(
         });
         defer vx.deinit(gpa, tty.writer());
 
-        var loop: vaxis.Loop(Event) = .init(io, &tty, &vx);
+        loop = .init(io, &tty, &vx);
         app.loop = &loop;
         try loop.installResizeHandler();
         try loop.start();
-        defer loop.stop();
+        defer {
+            loop.stop();
+            for (ws.hosts.items) |h| {
+                if (h.reconnect_thread) |t| {
+                    h.reconnect_job.stop();
+                    t.join();
+                    h.reconnect_thread = null;
+                }
+            }
+            while (loop.tryEvent() catch null) |ev| switch (ev) {
+                .reconnected => |result| if (result.conn) |c| c.deinit(),
+                .paste => |t| gpa.free(@constCast(t)),
+                else => {},
+            };
+        }
+        ws.loop = &loop;
 
         try vx.enterAltScreen(writer);
         log_gate.tui_active.store(true, .release);
@@ -6051,9 +6456,6 @@ pub fn run(
                 if (std.fmt.parseUnsigned(usize, value, 10)) |budget| effects.setWireBudget(budget) else |_| {}
             }
         }
-        // Over --remote, dictation is the daemon's machine's (silently ask
-        // whether it is set up); locally, this machine's [voice].
-        if (app.voiceOnDaemon()) app.requestRemoteVoice(.silent) else app.initVoiceFromConfig();
         try vx.setBracketedPaste(writer, true);
         // Mouse: wheel scrolls the session view; native cell-precise selection
         // copies through OSC52. Shift+drag remains the terminal's escape hatch.
@@ -6063,66 +6465,32 @@ pub fn run(
         // Initial size: not all paths deliver a winsize event up-front (and a
         // PTY may report late); fetch it directly so the first frame renders.
         {
-            var ws = tty.getWinsize() catch vaxis.Winsize{ .rows = 24, .cols = 80, .x_pixel = 0, .y_pixel = 0 };
-            if (ws.rows == 0 or ws.cols == 0) ws = .{ .rows = 24, .cols = 80, .x_pixel = 0, .y_pixel = 0 };
-            app.term_cols = ws.cols;
-            app.term_rows = ws.rows;
-            app.recordCellPixels(ws);
-            try vx.resize(gpa, tty.writer(), ws);
+            var win_size = tty.getWinsize() catch vaxis.Winsize{ .rows = 24, .cols = 80, .x_pixel = 0, .y_pixel = 0 };
+            if (win_size.rows == 0 or win_size.cols == 0) win_size = .{ .rows = 24, .cols = 80, .x_pixel = 0, .y_pixel = 0 };
+            app.term_cols = win_size.cols;
+            app.term_rows = win_size.rows;
+            app.recordCellPixels(win_size);
+            try vx.resize(gpa, tty.writer(), win_size);
         }
 
-        // -- daemon reader thread --
-        var lines: DaemonLines = .{};
-        var rt = try std.Thread.spawn(.{}, readerThread, .{ app.gpa, app.conn, &loop, &lines, false });
-        // Joined at exit: we shutdown() the socket which EOFs the reader —
-        // closing the fd under a live read is a BADF panic on the Threaded Io.
-        // Both defers read their CURRENT values: reconnection replaces the
-        // conn and respawns the reader mid-session.
-        defer app.conn.deinit();
-        defer while (lines.pop(io)) |item| switch (item) {
-            .line, .local_line => |line| gpa.free(line),
-            .local_connected => |result| if (result) |c| c.deinit() else |_| {},
-            else => {},
-        };
-        defer rt.join();
-        defer app.local.stop();
-        // A reader blocked on a full queue would never see the shutdown.
-        defer lines.close(io);
-        defer app.conn.shutdown();
-        conn_owned = false;
-        app.local.start(&app, &lines, self_exe);
-        var reconnect_job: ReconnectJob = undefined;
-        var reconnect_thread: ?std.Thread = null;
-        defer if (reconnect_thread) |t| {
-            reconnect_job.stop();
-            t.join();
-        };
-        // Lightweight catalog/status updates for every session; block streams
-        // remain subscribed only for the focused session.
-        try conn.send(.{ .session_watch = .{ .incremental = true } });
-        // Follow the daemon across a graceful restart.
-        if (conn.handover) conn.send(.{ .handover_watch = .{} }) catch {};
-        // Council cache for /review expansion; silent (no notice pending).
-        conn.send(.{ .council_list = .{} }) catch {};
-
-        const animation_thread = try std.Thread.spawn(.{}, animationThread, .{ &app, &loop });
-        defer animation_thread.join();
-        defer app.animation_stop.store(true, .release);
-
-        app.sendPresence(true);
-        shell_tab.connected(&app);
-        app.conn.send(.{ .web_status = .{} }) catch {};
+        try first.begin(&loop);
+        const animation_thread = try std.Thread.spawn(.{}, animationThread, .{ &ws, &loop });
+        defer {
+            ws.ticker.store(null, .release);
+            loop.stop();
+            animation_thread.join();
+        }
 
         // First frame before any event arrives.
         {
             var frame_arena = std.heap.ArenaAllocator.init(gpa);
             defer frame_arena.deinit();
             app.pumpPixelEffect(&vx, writer);
-            try updateTerminalTitle(&app, &vx, writer);
-            try updateTerminalWorkingDirectory(&app, writer);
-            try updateTerminalProgress(&app, writer);
-            try flushTerminalNotification(&app, writer, frame_arena.allocator());
-            try draw(&app, &vx, frame_arena.allocator());
+            try updateTerminalTitle(app, &vx, writer);
+            try updateTerminalWorkingDirectory(app, writer);
+            try updateTerminalProgress(app, writer);
+            try flushTerminalNotification(app, writer, frame_arena.allocator());
+            try draw(app, &vx, frame_arena.allocator());
             try vx.render(writer);
             if (app.bell_pending) {
                 app.bell_pending = false;
@@ -6134,75 +6502,28 @@ pub fn run(
         // -- main event loop --
         while (!app.should_quit) {
             const event = try loop.nextEvent();
-            // Transport verdicts are collected here and handled once below
-            // the switch: the reader's end can surface in the drain loop too, and
-            // starting/adopting a reconnect must happen exactly once a frame.
-            var verdicts = TransportVerdicts{};
-            switch (event) {
-                .daemon_ready => try pumpDaemonLines(&app, &vx, &tty, gpa, &loop, &lines, &verdicts),
-                else => {
-                    try dispatchEvent(&app, &vx, &tty, gpa, event, &verdicts);
-                    // A bracketed paste arrives as one key event per
-                    // character: take what is queued of it before redrawing.
-                    while (app.paste_collect != null) {
-                        const queued = (try loop.tryEvent()) orelse break;
-                        try dispatchEvent(&app, &vx, &tty, gpa, queued, &verdicts);
-                    }
-                },
+            const current = app.host.?;
+            try dispatchEvent(app, &vx, &tty, gpa, event, &current.verdicts);
+            while (app.paste_collect != null) {
+                const queued = (try loop.tryEvent()) orelse break;
+                try dispatchEvent(app, &vx, &tty, gpa, queued, &current.verdicts);
             }
-            const conn_lost = verdicts.conn_lost;
-            const reconnect_verdict = verdicts.reconnect;
-
-            if (conn_lost) |reason| {
-                // A deliberate quit/reboot expects its transport to die; only
-                // an unexpected loss gets the reconnect treatment. The dead
-                // conn stays allocated until adoption so in-flight sends fail
-                // harmlessly instead of using freed memory.
-                if (app.should_quit or reconnect_thread != null) {
-                    daemon_disconnect_reason = reason;
-                    app.should_quit = true;
-                } else {
-                    app.reconnecting = true;
-                    if (app.handover_token_len == 0) app.setNotice("connection lost — reconnecting…", .{});
-                    reconnect_job = .{ .app = &app, .loop = &loop, .self_exe = self_exe };
-                    reconnect_thread = std.Thread.spawn(.{}, ReconnectJob.run, .{&reconnect_job}) catch blk: {
-                        daemon_disconnect_reason = reason;
+            ws.ready(app);
+            // A wakeup is shared. Each host drains only its own queue and
+            // applies transport changes to its own pinned App.
+            for (ws.hosts.items) |h| {
+                if (h.lines.woken.load(.acquire) and ws.focus == null)
+                    try pumpDaemonLines(&h.app, app, &vx, &tty, gpa, &loop, &h.lines, &h.verdicts);
+                h.processTransport() catch |err| {
+                    if (ws.hosts.items.len == 1) {
+                        daemon_disconnect_reason = @errorName(err);
                         app.should_quit = true;
-                        break :blk null;
-                    };
-                }
+                    } else app.setNotice("{s} offline · /host {s} to retry", .{ h.name(), h.name() });
+                };
             }
-            if (reconnect_verdict) |maybe_conn| {
-                if (reconnect_thread) |t| {
-                    t.join();
-                    reconnect_thread = null;
-                }
-                const restored = if (maybe_conn) |new_conn|
-                    adoptReconnectedConn(&app, &loop, &lines, &rt, new_conn)
-                else
-                    false;
-                if (!restored and maybe_conn != null and app.remote_transport and !app.should_quit) {
-                    // The network can disappear again between hello and the
-                    // subscription writes. Keep the old view and try again.
-                    reconnect_job = .{ .app = &app, .loop = &loop, .self_exe = self_exe };
-                    reconnect_thread = std.Thread.spawn(.{}, ReconnectJob.run, .{&reconnect_job}) catch blk: {
-                        daemon_disconnect_reason = "could not restart reconnect worker";
-                        app.should_quit = true;
-                        break :blk null;
-                    };
-                } else if (!restored) {
-                    daemon_disconnect_reason = "reconnect failed";
-                    app.should_quit = true;
-                }
-            }
-
-            if (reconnect_thread == null and !app.should_quit) {
-                app.sendPresence(reconnect_verdict != null);
-                const now = nowWallMs(app.io);
-                if ((app.web_view and now - app.web_poll_ms >= 1000) or reconnect_verdict != null) {
-                    app.conn.send(.{ .web_status = .{} }) catch {};
-                    app.web_poll_ms = now;
-                }
+            if (ws.focus != null) {
+                app = ws.activate(app);
+                try loop.postEvent(.daemon_ready);
             }
 
             if (app.refresh_requested) {
@@ -6219,7 +6540,7 @@ pub fn run(
                 app.view.copy_pending = false;
                 if (app.selection()) |selection| {
                     const farena = frame_arena.allocator();
-                    const sel_lines = try layoutView(farena, &app, @intCast(app.term_cols));
+                    const sel_lines = try layoutView(farena, app, @intCast(app.term_cols));
                     const text = blk: {
                         if (selection.lo.line >= sel_lines.len()) break :blk "";
                         const last = @min(selection.hi.line, sel_lines.len() - 1);
@@ -6263,36 +6584,40 @@ pub fn run(
                 }
             }
 
-            if (app.clipboard_pending.items.len > 0) {
+            // The clipboard belongs to this terminal, even when the command
+            // that requested it has finished on a background host.
+            for (ws.hosts.items) |h| {
+                const owner = &h.app;
+                if (owner.clipboard_pending.items.len == 0) continue;
                 var copied = true;
                 vx.copyToSystemClipboard(
                     writer,
-                    app.clipboard_pending.items,
+                    owner.clipboard_pending.items,
                     frame_arena.allocator(),
                 ) catch {
                     copied = false;
                 };
-                const staged_bytes: u64 = app.clipboard_pending.items.len;
-                app.clipboard_pending.clearRetainingCapacity();
+                const staged_bytes: u64 = owner.clipboard_pending.items.len;
+                owner.clipboard_pending.clearRetainingCapacity();
                 if (!copied) {
                     app.setNotice("clipboard copy failed", .{});
-                } else if (app.clipboard_desc.items.len > 0) {
-                    app.setNotice("copied {s} output · {Bi:.1}", .{ app.clipboard_desc.items, staged_bytes });
+                } else if (owner.clipboard_desc.items.len > 0) {
+                    app.setNotice("copied {s} output · {Bi:.1}", .{ owner.clipboard_desc.items, staged_bytes });
                 } else {
                     app.setNotice("copied last tool output", .{});
                 }
-                app.clipboard_desc.clearRetainingCapacity();
+                owner.clipboard_desc.clearRetainingCapacity();
             }
 
             app.pumpPixelEffect(&vx, writer);
-            try updateTerminalTitle(&app, &vx, writer);
-            try updateTerminalWorkingDirectory(&app, writer);
-            try updateTerminalProgress(&app, writer);
-            try flushTerminalNotification(&app, writer, frame_arena.allocator());
-            try draw(&app, &vx, frame_arena.allocator());
+            try updateTerminalTitle(app, &vx, writer);
+            try updateTerminalWorkingDirectory(app, writer);
+            try updateTerminalProgress(app, writer);
+            try flushTerminalNotification(app, writer, frame_arena.allocator());
+            try draw(app, &vx, frame_arena.allocator());
             try vx.render(writer);
-            screenshot.takePending(&app, &vx.screen);
-            if (app.kitty_graphics) shell_tab.showImages(&app, writer, frame_arena.allocator()) catch {};
+            screenshot.takePending(app, &vx.screen);
+            if (app.kitty_graphics) shell_tab.showImages(app, writer, frame_arena.allocator()) catch {};
             if (app.kitty_graphics) app.showTranscriptImages(writer, frame_arena.allocator()) catch {};
             if (app.bell_pending) {
                 app.bell_pending = false;
@@ -6301,23 +6626,12 @@ pub fn run(
             try writer.flush();
         }
 
-        // Detach, quit, reboot, `!`: the daemon keeps what was typed.
-        if (daemon_disconnect_reason == null) app.syncAllDrafts();
-
-        // A quit that raced an in-flight reconnect can leave the worker's
-        // fresh Conn (and its ssh child) queued and unowned: join the worker
-        // first, then reap anything it posted.
-        if (reconnect_thread) |t| {
-            reconnect_job.stop();
-            t.join();
-            reconnect_thread = null;
+        for (ws.hosts.items) |h| if (!h.app.reconnecting) h.app.syncAllDrafts();
+        if (app.reboot_request.requested) {
+            if (app.host.?.env.get(attach.remote_env)) |host| try environ.put(attach.remote_env, host) else _ = environ.swapRemove(attach.remote_env);
         }
-        while (loop.tryEvent() catch null) |ev| switch (ev) {
-            .reconnected => |maybe| if (maybe) |c| c.deinit(),
-            .paste => |t| gpa.free(@constCast(t)),
-            else => {},
-        };
     }
+    ws.saved.save(app) catch |err| try eprint(io, "marlin: workspace not saved ({t})\n", .{err});
     if (reboot_out) |ro| {
         ro.* = .{ .request = app.reboot_request, .sid = app.view.sid };
     }
@@ -6330,9 +6644,8 @@ pub fn run(
         return 1;
     }
     if (app.stop_daemon) {
-        const stop_conn = (attach.tryConnect(gpa, io, environ) catch null) orelse return 0;
+        const stop_conn = attach.connect(gpa, io, &app.host.?.env, self_exe) catch return 1;
         defer stop_conn.deinit();
-        attach.handshake(stop_conn, 2_000, null) catch {};
         attach.requestStop(stop_conn, .{ .shutdown = .{} }, 30_000) catch |err| {
             try eprint(io, "marlin: daemon shutdown not confirmed ({t}); it may still be stopping\n", .{err});
             return 1;

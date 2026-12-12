@@ -223,10 +223,15 @@ test "after a lost connection the shell reattaches; exit and refusal end it" {
     const attach_msg = (try h.sent())[0].shell_attach;
     try std.testing.expectEqual(@as(u64, 5), attach_msg.shell_id);
     try h.daemonOpens(attach_msg.request_id, 5, "restored");
+    try h.sessionUpsert(5);
 
     try h.daemonSays("{{\"shell_exited\":{{\"shell_id\":5,\"code\":0}}}}", .{});
     try std.testing.expect(!shell_tab.active(&h.app));
     try std.testing.expectEqual(tui.Mode.insert, h.app.mode);
+    // Rendering between exit and the session upsert must not reattach
+    // the just-exited shell and consume the next command as PTY input.
+    shell_tab.sync(&h.app);
+    try std.testing.expect(!shell_tab.active(&h.app));
 
     h.app.runCommand("!!");
     const request_id = (try h.sent())[0].shell_open.request_id;

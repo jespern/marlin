@@ -1686,7 +1686,17 @@ test "bang stays local over SSH, double bang goes to the session daemon" {
         try std.testing.expect(app.local.state != null and !app.should_quit);
         try std.testing.expectEqualStrings("pwd", app.local.state.?.command);
         try std.testing.expectEqual(line[1] == 'c', app.local.state.?.capture);
+        const req = app.local.state.?.request_id;
         app.local.leave(&app);
+        if (line[1] == 'c') {
+            // Switching hosts before the daemon answers must keep this
+            // viewer until exit. Ignore output from unrelated tabs.
+            app.local.handle(&app, try proto.encode(gpa, proto.DaemonMsg{ .shell_opened = .{ .request_id = req, .shell_id = 71 } }));
+            app.local.handle(&app, try proto.encode(gpa, proto.DaemonMsg{ .shell_exited = .{ .shell_id = 72, .code = 0, .output = "other" } }));
+            try std.testing.expect(app.clipboard_pending.items.len == 0);
+            app.local.handle(&app, try proto.encode(gpa, proto.DaemonMsg{ .shell_exited = .{ .shell_id = 71, .code = 0, .output = "/client" } }));
+            try std.testing.expectEqualStrings("/client", app.clipboard_pending.items);
+        }
         local.clearRetainingCapacity();
     }
     app.view.editor.insertSlice("!c private argument");
@@ -1712,6 +1722,10 @@ test "bang stays local over SSH, double bang goes to the session daemon" {
     app.restoreDraft(1, "!pwd");
     try std.testing.expect(app.view.editor.isEmpty());
     try std.testing.expect(!app.inputBlockedDuringReconnect("!ls"));
+    try std.testing.expect(!app.inputBlockedDuringReconnect("/host local"));
+    try std.testing.expect(!app.inputBlockedDuringReconnect("/go work"));
+    try std.testing.expect(app.inputBlockedDuringReconnect(" /host local"));
+    try std.testing.expect(app.inputBlockedDuringReconnect("/hostile"));
     try std.testing.expect(app.inputBlockedDuringReconnect("!! ls"));
     try std.testing.expect(app.inputBlockedDuringReconnect("!rb"));
     app.reconnecting = false;
@@ -1721,6 +1735,27 @@ test "bang stays local over SSH, double bang goes to the session daemon" {
     try std.testing.expectEqual(@as(u64, 1), remote_open.sid);
     try std.testing.expectEqualStrings("pwd", remote_open.command.?);
     try std.testing.expect(remote_open.cwd == null and remote_open.capture);
+}
+
+test "a delayed search response cannot finish a newer search on another host" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var host: tui.Host = undefined;
+    var origin = App{ .gpa = gpa, .io = threaded.io(), .conn = undefined, .view = .{ .sid = 1, .editor = Editor.init(gpa) } };
+    defer origin.deinit();
+    host.app = .{ .host = &host, .gpa = gpa, .io = threaded.io(), .conn = undefined, .view = .{ .sid = 1, .editor = Editor.init(gpa) } };
+    defer host.app.deinit();
+    origin.openSearchPrompt(0);
+    origin.search.all_hosts = true;
+    origin.search.pending = true;
+    origin.search.waiting = 1;
+    host.search_id = 2;
+    host.search_target = &origin;
+    host.app.replaceSearchHits(.{ .request_id = 1, .query = "build", .hits = &.{} });
+    try std.testing.expect(origin.search.pending and host.search_target == &origin);
+    host.app.replaceSearchHits(.{ .request_id = 2, .query = "build", .hits = &.{} });
+    try std.testing.expect(!origin.search.pending and host.search_target == null);
 }
 
 test "bang rb expands to reboot with build" {

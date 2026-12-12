@@ -29,7 +29,25 @@ now isolates inherited credentials and compares durable session state too.
 Delayed HTTP fixtures reproduce an iOS history response crossing sessions
 and a failed send replacing a new draft. Both are guarded by revisions.
 
-### iOS session### iOS session and approval flows
+### Mixed-host terminal
+
+The final macOS build repeated the same 1,000-root comparison against
+the starting binary. Across 50 warm listings the median fell from 70.57 ms
+to 9.26 ms and p95 from 83.11 ms to 13.85 ms. The safe binary grew from
+9,557,736 to 9,639,832 bytes. Each connected host keeps its own session
+state and reader queue. Measure memory with real projects before claiming
+a per-host footprint.
+
+The twelfth real-terminal scenario checks clipboard routing, live shells,
+host switching, search and restoring the selected host on restart. It
+caught a redraw between shell exit and the session update that could
+swallow the next command. The client now clears the stale shell ID on exit.
+The final run passed all 12 terminal scenarios and 63 end-to-end scenarios,
+1,209 Zig tests with one skip, 37 web tests and 22 Swift tests. Recovery
+converged after reboot and forced exit. Two guest fixture cycles and ten
+live fuzz cases starting at seed 365 also passed.
+
+### iOS session and approval flows
 
 The [Swift client](../ios/MarlinCore/Sources/MarlinCore/SessionStore.swift)
 now reads the session catalog, selects newly created sessions, and follows

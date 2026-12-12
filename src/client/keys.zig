@@ -249,6 +249,11 @@ pub fn handleKey(app: *App, key: vaxis.Key) !void {
         return;
     }
 
+    if (app.picker == null and key.matches('p', .{ .ctrl = true, .shift = true })) {
+        app.navigator.open(app, "") catch app.setNotice("could not open navigator", .{});
+        return;
+    }
+
     // Pickers swallow all keys while open. Typing filters; Up/Down or
     // Ctrl+n/p navigate; Enter applies or toggles; Esc closes/cancels.
     if (app.picker) |sel| {
@@ -257,13 +262,14 @@ pub fn handleKey(app: *App, key: vaxis.Key) !void {
                 app.cancelCouncilEdit()
             else {
                 if (app.picker_kind == .search_prompt or app.picker_kind == .search) {
-                    app.search.pending = false;
+                    @import("search.zig").cancel(app);
                     app.clearSearchHits();
                 }
                 app.closePicker();
             }
             return;
         }
+        if (app.picker_kind == .search_prompt and app.search.pending) return;
         // The model catalog can exceed a small stack buffer; this arena lives
         // only for the key event and keeps filtering allocation bounded there.
         var picker_arena = std.heap.ArenaAllocator.init(app.gpa);
@@ -903,6 +909,7 @@ pub fn handleMouse(app: *App, m: vaxis.Mouse) void {
                 // the tree's root; keyboard jumps (alt+N, gt) stay literal.
                 .activate => {
                     if (hit.local_id) |id| return app.local.select(app, id);
+                    if (hit.host) |h| return app.chooseTab(h, h.app.awaitingSessionInTree(sid) orelse sid, null);
                     if (sid == 0) {
                         app.openWeb();
                         return;

@@ -34,6 +34,12 @@ One binary with subcommands:
 - `marlin` (default: attach) — the TUI client. Connects to the daemon socket,
   speaks the wire protocol, renders. Zero agent logic. Multiple clients can
   attach simultaneously, to the same or different sessions.
+  In a mixed-host window the TUI keeps an App per host, each with its own
+  socket or SSH transport, reader queue, reconnect state and session IDs.
+  One event loop routes terminal input to the focused host and drains all
+  readers. Workspace files hold selections and scroll offsets locally.
+  Daemons remain responsible for tab order within each host and for drafts,
+  transcripts and shell processes.
 - `marlin run "task"` — headless one-shot: create session, run to completion,
   print result, exit nonzero on failure. Doubles as the eval harness.
 - `marlin ls / inspect <handle> / attach <handle> / archive <handle> /

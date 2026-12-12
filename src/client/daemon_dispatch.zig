@@ -91,6 +91,7 @@ pub fn handle(self: *App, line: []u8) void {
         },
         .replay_done => |replay| {
             const view = self.liveView(replay.sid) orelse return;
+            defer if (view == &self.view) self.restorePosition();
             if (!replay.has_newer) {
                 if (replay.plan_pinned and hasUnfinishedPlan(replay.plan_items)) {
                     self.setPlan(replay.plan_items);

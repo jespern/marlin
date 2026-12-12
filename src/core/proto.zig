@@ -301,7 +301,7 @@ pub const ClientMsg = union(enum) {
     /// are newest-first within sid; sid=0 explicitly searches across sessions.
     input_history: struct { sid: u64 = 0, limit: u32 = 256 },
     /// Durable transcript search. sid=0 searches every session.
-    search: struct { query: []const u8, sid: u64 = 0, limit: u32 = 100 },
+    search: struct { request_id: u64 = 0, query: []const u8, sid: u64 = 0, limit: u32 = 100 },
     /// Operational timings/outcomes for one session. `turn_limit` bounds the
     /// percentile sample; the latest turn's waterfall is always included.
     diagnostics: struct { sid: u64, turn_limit: u32 = 50 },
@@ -754,7 +754,7 @@ pub const DaemonMsg = union(enum) {
     /// change (empty clears it), and after `sub`'s status when non-empty, so
     /// every client and device shows the same queue.
     queued: struct { sid: u64, items: []const QueuedInput },
-    search_result: struct { query: []const u8, sid: u64 = 0, hits: []const SearchHit },
+    search_result: struct { request_id: u64 = 0, query: []const u8, sid: u64 = 0, hits: []const SearchHit },
     diagnostics_result: Diagnostics,
     cost_report_result: cost.Report,
     otel_status_result: struct { enabled: bool, content: bool = false },

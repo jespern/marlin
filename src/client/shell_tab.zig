@@ -680,6 +680,11 @@ pub fn feedOutput(app: *App, conn: *@import("attach.zig").Conn, target: ?*ShellS
 /// The shell ended: the session is ordinary again. Its transcript arrives
 /// as a block of its own.
 pub fn exited(app: *App, msg: anytype) void {
+    // Exit precedes the final transcript and session upsert. A draw between
+    // them must already see the shell as gone, even in a background view.
+    for (app.sessions.items) |*summary| {
+        if (summary.shell_id == msg.shell_id) summary.shell_id = 0;
+    }
     const state = findShell(app, msg.shell_id) orelse return;
     const focused = app.view.shell == state;
     if (state.capture) app.copyCommand(msg.output);

@@ -52,6 +52,7 @@ fn jumpToLine(self: *App, line: usize) void {
 }
 
 pub const SearchHitOwned = struct {
+    host: ?*tui.Host = null,
     sid: u64,
     seq: u64,
     label: []u8,
@@ -238,16 +239,53 @@ pub fn clearSearchHits(self: *App) void {
 pub fn openSearchPrompt(self: *App, session_id: u64) void {
     self.clearSearchHits();
     self.search.scope_sid = session_id;
+    self.search.all_hosts = false;
+    self.search.waiting = 0;
     self.search.pending = false;
     self.openPicker(.search_prompt);
+}
+
+pub fn cancel(self: *App) void {
+    self.search.pending = false;
+    self.search.waiting = 0;
+    const owner = self.host orelse return;
+    for (owner.workspace.hosts.items) |h| {
+        if (h.search_target == self) h.search_target = null;
+    }
+}
+
+fn nextId(host: ?*tui.Host) u64 {
+    const h = host orelse return 0;
+    h.search_id +%= 1;
+    return h.search_id;
 }
 
 pub fn submitSearch(self: *App) void {
     const query = std.mem.trim(u8, self.picker_filter.items, " \t\r\n");
     if (query.len == 0 or self.search.pending) return;
     if (shell_tab.active(self) and self.search.scope_sid == self.view.sid) return searchLines(self, query);
+    if (query.len > 4096) return self.setNotice("search query is too long", .{});
     self.search.pending = true;
+    if (self.search.all_hosts and self.host != null) {
+        const hosts = self.host.?.workspace.hosts.items;
+        for (hosts) |h| {
+            if (h.app.reconnecting or h.search_target != null or (&h.app != self and h.app.search.pending)) continue;
+            h.app.conn.send(.{ .search = .{ .request_id = nextId(h), .query = query, .limit = 100 } }) catch continue;
+            h.search_target = self;
+            self.search.waiting += 1;
+        }
+        if (self.search.waiting == 0) self.search.pending = false;
+        if (self.search.waiting != hosts.len) self.setNotice("searching {d} of {d} hosts", .{ self.search.waiting, hosts.len });
+        return;
+    }
+    if (self.host) |h| {
+        if (h.search_target != null) {
+            self.search.pending = false;
+            return self.setNotice("search already in progress on this host", .{});
+        }
+    }
     self.conn.send(.{ .search = .{
+        .request_id = nextId(self.host),
         .query = query,
         .sid = self.search.scope_sid,
         .limit = 100,
@@ -257,22 +295,46 @@ pub fn submitSearch(self: *App) void {
     };
 }
 
-pub fn replaceSearchHits(self: *App, result: @FieldType(proto.DaemonMsg, "search_result")) void {
+pub fn lost(h: *tui.Host) void {
+    const target = h.search_target orelse {
+        h.app.search.pending = false;
+        return;
+    };
+    h.search_target = null;
+    if (!target.search.pending or !target.search.all_hosts) return;
+    target.search.waiting -|= 1;
+    target.setNotice("{s} disconnected during search", .{h.name()});
+    if (target.search.waiting == 0) finish(target);
+}
+
+pub fn replaceSearchHits(source: *App, result: @FieldType(proto.DaemonMsg, "search_result")) void {
+    const destination = if (source.host) |h| h.search_target else null;
+    const self = destination orelse source;
     if (!self.search.pending or result.sid != self.search.scope_sid) return;
-    self.search.pending = false;
-    self.clearSearchHits();
+    if (source.host) |h| {
+        if (result.request_id != 0 and result.request_id != h.search_id) return;
+        if (result.request_id == 0 and !std.mem.eql(u8, result.query, std.mem.trim(u8, self.picker_filter.items, " \t\r\n"))) return;
+        h.search_target = null;
+    }
+    if (destination != null) {
+        if (!self.search.all_hosts) return;
+        self.search.waiting -|= 1;
+    } else self.clearSearchHits();
     for (result.hits) |hit| {
-        self.rememberSession(hit.sid);
+        source.rememberSession(hit.sid);
         var handle_buf: session_handle.Full = undefined;
         const location = if (hit.title.len > 0) hit.title else hit.cwd;
-        const label = std.fmt.allocPrint(self.gpa, "{s}:{d} · {s} · {s} · {s}", .{
-            self.displaySessionHandle(&handle_buf, hit.sid),
+        const label = std.fmt.allocPrint(self.gpa, "{s}{s}{s}:{d} · {s} · {s} · {s}", .{
+            if (destination != null) source.host.?.name() else "",
+            if (destination != null) " · " else "",
+            source.displaySessionHandle(&handle_buf, hit.sid),
             hit.seq,
             location,
             @tagName(hit.kind),
             hit.snippet,
         }) catch continue;
         self.search.hits.append(self.gpa, .{
+            .host = if (destination != null) source.host else null,
             .sid = hit.sid,
             .seq = hit.seq,
             .label = label,
@@ -285,6 +347,11 @@ pub fn replaceSearchHits(self: *App, result: @FieldType(proto.DaemonMsg, "search
             removed.deinit(self.gpa);
         };
     }
+    if (self.search.waiting == 0) finish(self);
+}
+
+fn finish(self: *App) void {
+    self.search.pending = false;
     if (self.search.hits.items.len == 0) {
         self.picker = null;
         self.picker_filter.clearRetainingCapacity();
@@ -324,5 +391,12 @@ pub fn nextSearchHit(self: *App, direction: i8) void {
     else
         (self.search.cursor + 1) % len;
     const hit = self.search.hits.items[self.search.cursor];
-    self.jumpToSearchHit(hit.sid, hit.seq) catch self.setNotice("could not open search match", .{});
+    visit(self, hit);
+}
+
+pub fn visit(self: *App, hit: SearchHitOwned) void {
+    const target = if (hit.host) |h| &h.app else self;
+    if (target.reconnecting) return self.setNotice("host offline", .{});
+    target.jumpToSearchHit(hit.sid, hit.seq) catch return self.setNotice("could not open search match", .{});
+    if (hit.host) |h| h.workspace.focus = h;
 }

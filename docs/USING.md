@@ -96,6 +96,32 @@ is unavailable.
   credentials, and SSH for remote transport. MCP servers, custom tools, and
   hooks extend it at process boundaries.
 
+## Working across machines
+
+Run `/host work` to connect to the SSH target `work` in the same window.
+In-window SSH connections need non-interactive authentication, such as a key in your SSH agent.
+Use `/host local` for sessions on the TUI machine, or `/host ssh:local`
+for an SSH alias literally named `local`. Switch with Alt+number, the mouse
+or `/go`. Each host keeps its own live connection, history and drafts.
+That costs memory per open host and keeps switches off the network.
+
+Use Ctrl+Shift+P or `/go [filter]` to find a host, project directory,
+session, local shell or command. Choosing a command puts it in an empty
+composer for editing. `/search query` stays on the current host.
+`/search --all query` sends the query to all connected hosts and labels
+matches by host. Enter opens the selected passage.
+
+Save the current layout with `/workspace save day`. Marlin updates it on
+clean exit. Run `/workspace open day` to reconnect missing hosts, restore
+their order and focus the selected session or surviving local shell.
+Already connected hosts stay open. Reading positions are measured in
+rows from the bottom and may shift when the transcript or width changes.
+Use the shell prefix then `q` to quit from a local shell and leave it running.
+`/workspace off` stops automatic saves and keeps the file.
+Names accept letters, digits, hyphens and underscores. Layouts live in
+`$XDG_STATE_HOME/marlin/workspaces` (normally under `~/.local/state`).
+Plain `marlin` still starts in the current project.
+
 ## Shells
 
 | Type in the TUI | Where it runs | Where output goes |

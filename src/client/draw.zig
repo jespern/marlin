@@ -70,15 +70,9 @@ fn tabLabel(app: *const App, summary: ?*const SessionSummary) []const u8 {
     return identity[0..hardCellBreak(identity, 0, tab_label_max_cells)];
 }
 
-/// Build the root-only tab window in tab order (tui.tabPrecedes). When the full strip does not
-/// fit, retain a contiguous neighborhood around the active root and reserve
-/// two cells at either edge for overflow markers.
-pub fn layoutTabBar(arena: std.mem.Allocator, app: *const App, width: usize) !TabLayout {
-    if (width == 0) return .{ .items = &.{} };
-
+fn appendRoots(arena: std.mem.Allocator, app: *const App, candidates: *std.ArrayList(TabCandidate)) !void {
     const states = try app.tabStates(arena);
-    var candidates: std.ArrayList(TabCandidate) = .empty;
-    try candidates.ensureTotalCapacityPrecise(arena, @max(1, app.sessions.items.len) + app.local.catalog.len);
+    const start = candidates.items.len;
     for (app.sessions.items, states) |*session, state| {
         if (session.parent_sid != null or session.kind != .root) continue;
         try candidates.append(arena, .{
@@ -91,7 +85,7 @@ pub fn layoutTabBar(arena: std.mem.Allocator, app: *const App, width: usize) !Ta
             .tab_order = session.tab_order,
         });
     }
-    if (candidates.items.len == 0) {
+    if (candidates.items.len == start) {
         try candidates.append(arena, .{
             .sid = app.view.sid,
             .label = tabLabel(app, null),
@@ -101,11 +95,33 @@ pub fn layoutTabBar(arena: std.mem.Allocator, app: *const App, width: usize) !Ta
             .created_at = 0,
         });
     }
-    std.mem.sortUnstable(TabCandidate, candidates.items, {}, struct {
+    std.mem.sortUnstable(TabCandidate, candidates.items[start..], {}, struct {
         fn lessThan(_: void, a: TabCandidate, b: TabCandidate) bool {
             return tui.tabPrecedes(a, b);
         }
     }.lessThan);
+}
+
+pub fn tabCandidates(arena: std.mem.Allocator, app: *const App) ![]TabCandidate {
+    var candidates: std.ArrayList(TabCandidate) = .empty;
+    const hosts = if (app.host) |h| h.workspace.hosts.items else &.{};
+    var count = app.local.catalog.len;
+    if (hosts.len > 1) {
+        for (hosts) |h| count += @max(1, h.app.sessions.items.len);
+    } else count += @max(1, app.sessions.items.len);
+    try candidates.ensureTotalCapacityPrecise(arena, count);
+    if (hosts.len > 1) {
+        for (hosts) |h| {
+            const first = candidates.items.len;
+            try appendRoots(arena, &h.app, &candidates);
+            for (candidates.items[first..]) |*tab| {
+                tab.active = tab.active and app.host == h;
+                tab.host = h;
+                const label = try std.fmt.allocPrint(arena, "{s}{s} · {s}", .{ if (h.app.reconnecting) "○ " else "", h.name(), tab.label });
+                tab.label = label[0..hardCellBreak(label, 0, tab_label_max_cells)];
+            }
+        }
+    } else try appendRoots(arena, app, &candidates);
     if (app.local.state != null) for (candidates.items) |*candidate| {
         candidate.active = false;
     };
@@ -124,24 +140,34 @@ pub fn layoutTabBar(arena: std.mem.Allocator, app: *const App, width: usize) !Ta
     }
     for (candidates.items, 1..) |*candidate, index| candidate.index = index;
 
+    return candidates.items;
+}
+
+/// Build the root-only tab window in tab order (tui.tabPrecedes). When the full strip does not
+/// fit, retain a contiguous neighborhood around the active root and reserve
+/// two cells at either edge for overflow markers.
+pub fn layoutTabBar(arena: std.mem.Allocator, app: *const App, width: usize) !TabLayout {
+    if (width == 0) return .{ .items = &.{} };
+
+    const candidates = try tabCandidates(arena, app);
     var active_index: usize = 0;
-    var total_width: usize = candidates.items.len - 1; // one-cell gaps
-    for (candidates.items, 0..) |candidate, i| {
+    var total_width: usize = candidates.len - 1; // one-cell gaps
+    for (candidates, 0..) |candidate, i| {
         total_width += candidate.width();
         if (candidate.active) active_index = i;
     }
 
     var start: usize = 0;
-    var end: usize = candidates.items.len;
+    var end: usize = candidates.len;
     if (total_width > width) {
         const budget = width -| 4;
         start = active_index;
         end = active_index + 1;
-        var used = @min(candidates.items[active_index].width(), budget);
+        var used = @min(candidates[active_index].width(), budget);
         while (true) {
             var changed = false;
-            if (end < candidates.items.len) {
-                const cost = 1 + candidates.items[end].width();
+            if (end < candidates.len) {
+                const cost = 1 + candidates[end].width();
                 if (used + cost <= budget) {
                     used += cost;
                     end += 1;
@@ -149,7 +175,7 @@ pub fn layoutTabBar(arena: std.mem.Allocator, app: *const App, width: usize) !Ta
                 }
             }
             if (start > 0) {
-                const cost = 1 + candidates.items[start - 1].width();
+                const cost = 1 + candidates[start - 1].width();
                 if (used + cost <= budget) {
                     used += cost;
                     start -= 1;
@@ -161,16 +187,17 @@ pub fn layoutTabBar(arena: std.mem.Allocator, app: *const App, width: usize) !Ta
     }
 
     const hidden_left = start > 0;
-    const hidden_right = end < candidates.items.len;
+    const hidden_right = end < candidates.len;
     const right_limit = width -| (if (hidden_right) @as(usize, 2) else 0);
     var x: usize = if (hidden_left) 2 else 0;
     var items: std.ArrayList(TabLayoutItem) = .empty;
-    for (candidates.items[start..end], 0..) |candidate, i| {
+    for (candidates[start..end], 0..) |candidate, i| {
         if (x >= right_limit) break;
         const item_width = @min(candidate.width(), right_limit - x);
         try items.append(arena, .{
             .sid = candidate.sid,
             .local_id = candidate.local_id,
+            .host = candidate.host,
             .index = candidate.index,
             .label = candidate.label,
             .activity = candidate.activity,
@@ -590,6 +617,7 @@ fn drawTabBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator) !void {
             .end_col = item.x + item.width,
             .sid = item.sid,
             .local_id = item.local_id,
+            .host = item.host,
         }) catch {};
     }
 }
@@ -1437,6 +1465,13 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
         status_segments[status_n] = .{ .text = shown_ctx_txt, .style = drawn_ctx_style };
         status_n += 1;
     }
+    // Keep feedback visible even when the working directory fills the row.
+    if (app.reconnecting or app.notice.items.len > 0) {
+        status_segments[status_n] = .{ .text = "  ", .style = Palette.status_bar };
+        status_n += 1;
+        status_segments[status_n] = .{ .text = if (app.reconnecting) "offline — reconnecting…" else app.notice.items, .style = Palette.status_notice };
+        status_n += 1;
+    }
     if (agent_segments) if (try statusGuestProcess(arena, app.view.model.items, app.view.guest_pid)) |process_txt| {
         status_segments[status_n] = .{ .text = " · ", .style = Palette.status_sep };
         status_n += 1;
@@ -1493,12 +1528,6 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
             .text = background_txt,
             .style = if (background_approvals > 0) Palette.status_approval else Palette.status_running,
         };
-        status_n += 1;
-    }
-    if (app.reconnecting or app.notice.items.len > 0) {
-        status_segments[status_n] = .{ .text = "  ", .style = Palette.status_bar };
-        status_n += 1;
-        status_segments[status_n] = .{ .text = if (app.reconnecting) "offline — reconnecting…" else app.notice.items, .style = Palette.status_notice };
         status_n += 1;
     }
     _ = status_win.print(status_segments[0..status_n], .{ .wrap = .none });
@@ -1609,7 +1638,8 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
             .model => "model",
             .effort => "effort",
             .session => "sessions",
-            .search_prompt => if (app.search.scope_sid == 0) "search all sessions" else "search this session",
+            .navigator => "sessions · hosts · commands",
+            .search_prompt => if (app.search.all_hosts) "search all hosts" else if (app.search.scope_sid == 0) "search all sessions" else "search this session",
             .search => if (app.search.scope_sid == 0) "search results" else "session matches",
             .council => try std.fmt.allocPrint(arena, "council {s} · {d} selected", .{
                 app.council_edit_name.items,
