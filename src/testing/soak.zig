@@ -77,6 +77,14 @@ pub const ExitWatch = struct {
 extern "c" fn proc_pidinfo(pid: Pid, flavor: c_int, arg: u64, buffer: *anyopaque, size: c_int) c_int;
 extern "c" fn proc_listchildpids(pid: Pid, buffer: *anyopaque, size: c_int) c_int;
 
+// Linux procfs can report a zero file size for nonempty process data.
+// Read into a bounded buffer and reject a truncated snapshot.
+fn readProcFile(dir: Io.Dir, io: Io, name: []const u8, buffer: []u8) ![]const u8 {
+    const data = try dir.readFile(io, name, buffer);
+    if (data.len == buffer.len) return error.StreamTooLong;
+    return data;
+}
+
 pub fn childPids(arena: Allocator, io: Io, pid: Pid) ![]const Pid {
     if (os == .macos) {
         const ids = try arena.alloc(Pid, 128);
@@ -91,10 +99,11 @@ pub fn childPids(arena: Allocator, io: Io, pid: Pid) ![]const Pid {
         const path = try std.fmt.allocPrint(arena, "/proc/{s}/task", .{leader});
         var tasks = try Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
         defer tasks.close(io);
+        var buffer: [65536 + 1]u8 = undefined;
         var it = tasks.iterate();
         while (try it.next(io)) |task| {
             const name = try std.fmt.allocPrint(arena, "{s}/children", .{task.name});
-            const data = tasks.readFileAlloc(io, name, arena, .limited(65536)) catch |err| {
+            const data = readProcFile(tasks, io, name, &buffer) catch |err| {
                 if (err == error.FileNotFound and !std.mem.eql(u8, task.name, leader)) continue;
                 return err;
             };
@@ -132,7 +141,8 @@ pub const Sample = struct {
             var count: usize = 0;
             var it = files.iterate();
             while (try it.next(io)) |_| count += 1;
-            const data = try proc.readFileAlloc(io, "status", arena, .limited(65536));
+            var buffer: [65536 + 1]u8 = undefined;
+            const data = try readProcFile(proc, io, "status", &buffer);
             var lines = std.mem.splitScalar(u8, data, '\n');
             while (lines.next()) |line| {
                 if (!std.mem.startsWith(u8, line, "VmRSS:")) continue;
