@@ -37,11 +37,11 @@ const helper_timeout_ms: u32 = 5_000;
 const ProviderPortJob = struct {
     io: Io,
     file: Io.File,
-    done: std.atomic.Value(bool) = .init(false),
+    done: Io.Event = .unset,
     port: ?u16 = null,
 
     fn run(job: *ProviderPortJob) void {
-        defer job.done.store(true, .release);
+        defer job.done.set(job.io);
         var buffer: [64]u8 = undefined;
         var reader = job.file.reader(job.io, &buffer);
         const line = reader.interface.takeDelimiterExclusive('\n') catch return;
@@ -50,25 +50,20 @@ const ProviderPortJob = struct {
     }
 };
 
-const ProviderWaitJob = struct {
+const ChildWaitJob = struct {
     io: Io,
     child: *std.process.Child,
-    done: std.atomic.Value(bool) = .init(false),
+    done: Io.Event = .unset,
     term: ?std.process.Child.Term = null,
 
-    fn run(job: *ProviderWaitJob) void {
+    fn run(job: *ChildWaitJob) void {
         job.term = job.child.wait(job.io) catch null;
-        job.done.store(true, .release);
+        job.done.set(job.io);
     }
 };
 
-fn waitForFlag(io: Io, flag: *const std.atomic.Value(bool), timeout_ms: u32) bool {
-    const deadline = Io.Timestamp.now(io, .awake).nanoseconds +
-        @as(i96, timeout_ms) * std.time.ns_per_ms;
-    while (!flag.load(.acquire)) {
-        if (Io.Timestamp.now(io, .awake).nanoseconds >= deadline) return false;
-        io.sleep(.fromMilliseconds(10), .awake) catch return false;
-    }
+fn completedInTime(io: Io, done: *Io.Event, timeout_ms: u32) bool {
+    done.waitTimeout(io, .{ .duration = .{ .raw = .fromMilliseconds(timeout_ms), .clock = .awake } }) catch return false;
     return true;
 }
 
@@ -87,7 +82,7 @@ fn readProviderPort(io: Io, child: *std.process.Child) !u16 {
         process_io.terminateProcessTree(child, io, 50);
         return error.ProviderPortReaderFailed;
     };
-    if (!waitForFlag(io, &job.done, helper_timeout_ms)) {
+    if (!completedInTime(io, &job.done, helper_timeout_ms)) {
         process_io.terminateProcessGroup(io, group_id, 50);
         thread.join();
         reapChild(io, child);
@@ -100,20 +95,20 @@ fn readProviderPort(io: Io, child: *std.process.Child) !u16 {
     };
 }
 
-fn waitProvider(io: Io, child: *std.process.Child) !std.process.Child.Term {
-    const group_id = child.id orelse return error.ProviderAlreadyReaped;
-    var job = ProviderWaitJob{ .io = io, .child = child };
-    const thread = std.Thread.spawn(.{}, ProviderWaitJob.run, .{&job}) catch {
+fn waitChild(io: Io, child: *std.process.Child) !std.process.Child.Term {
+    const group_id = child.id orelse return error.ChildAlreadyReaped;
+    var job = ChildWaitJob{ .io = io, .child = child };
+    const thread = std.Thread.spawn(.{}, ChildWaitJob.run, .{&job}) catch {
         process_io.terminateProcessTree(child, io, 50);
-        return error.ProviderWaitThreadFailed;
+        return error.ChildWaitThreadFailed;
     };
-    const completed = waitForFlag(io, &job.done, helper_timeout_ms);
+    const completed = completedInTime(io, &job.done, helper_timeout_ms);
     if (!completed) process_io.terminateProcessGroup(io, group_id, 50);
     thread.join();
-    if (!completed) return error.ProviderCompletionTimedOut;
+    if (!completed) return error.ChildCompletionTimedOut;
     return job.term orelse {
         if (child.id != null) process_io.terminateProcessTree(child, io, 50);
-        return error.ProviderWaitFailed;
+        return error.ChildWaitFailed;
     };
 }
 
@@ -164,6 +159,8 @@ const Check = struct {
     /// a client that never returns holds the old daemon until
     /// [reboot] handover_wait) or "abort" (the successor fails to start).
     handover_flow: []const u8 = "",
+    shutdown_flow: bool = false,
+    live_seed: ?u64 = null,
     /// Ctrl+C under an output flood: how long until the shell answers
     /// again, and how much output still arrives after the interrupt.
     shell_interrupt_flow: bool = false,
@@ -186,6 +183,12 @@ pub fn main(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
 
     const args = try init.minimal.args.toSlice(arena);
+    const temp_root = temp_dir.rootFromEnvironment(init.environ_map.get("TMPDIR"));
+    if (args.len >= 3 and std.mem.eql(u8, args[2], "--fuzz")) {
+        const exe = try Io.Dir.cwd().realPathFileAlloc(io, args[1], arena);
+        try fuzz(gpa, io, exe, temp_root, args[3..], null);
+        return 0;
+    }
     if (args.len < 4) {
         std.log.err("usage: e2e_runner <marlin-bin> <fakeprov-bin> <scenarios-dir>", .{});
         return 2;
@@ -196,7 +199,19 @@ pub fn main(init: std.process.Init) !u8 {
     const marlin_bin = try Io.Dir.cwd().realPathFileAlloc(io, args[1], arena);
     const fakeprov_bin = try Io.Dir.cwd().realPathFileAlloc(io, args[2], arena);
     const scenarios_dir = try Io.Dir.cwd().realPathFileAlloc(io, args[3], arena);
-    const temp_root = temp_dir.rootFromEnvironment(init.environ_map.get("TMPDIR"));
+
+    if (args.len >= 5 and std.mem.eql(u8, args[4], "--fuzz-live")) {
+        try fuzz(gpa, io, marlin_bin, temp_root, args[5..], .{ .provider = fakeprov_bin, .scenarios = scenarios_dir });
+        return 0;
+    }
+
+    if (args.len >= 5 and std.mem.eql(u8, args[4], "--soak")) {
+        const opt = try @import("soak.zig").Options.parse(args[5..]);
+        errdefer print(io, "replay with zig build soak -- {d} {d} {d} {t}\n", .{ opt.cycles, opt.every, opt.seed, opt.history });
+        try runScenario(gpa, io, arena, marlin_bin, fakeprov_bin, scenarios_dir, temp_root, "62_live_turn.json", .{ .soak = opt });
+        print(io, "soak passed {d} cycles and {d} handovers with {t} history\n", .{ opt.cycles, opt.cycles / opt.every, opt.history });
+        return 0;
+    }
 
     var dir = Io.Dir.cwd().openDir(io, scenarios_dir, .{ .iterate = true }) catch |e| {
         std.log.err("cannot open scenarios dir '{s}': {t}", .{ scenarios_dir, e });
@@ -221,7 +236,7 @@ pub fn main(init: std.process.Init) !u8 {
     }
 
     for (names.items) |name| {
-        runScenario(gpa, io, arena, marlin_bin, fakeprov_bin, scenarios_dir, temp_root, name) catch |e| {
+        runScenario(gpa, io, arena, marlin_bin, fakeprov_bin, scenarios_dir, temp_root, name, null) catch |e| {
             failures += 1;
             print(io, "FAIL {s}: {t}\n", .{ name, e });
         };
@@ -239,6 +254,8 @@ fn lessThan(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.lessThan(u8, a, b);
 }
 
+const live_fuzz = @import("live_fuzz.zig");
+
 fn runScenario(
     gpa: std.mem.Allocator,
     io: Io,
@@ -248,8 +265,9 @@ fn runScenario(
     scenarios_dir: []const u8,
     temp_root: []const u8,
     name: []const u8,
+    live: ?live_fuzz.Mode,
 ) !void {
-    print(io, "e2e {s} ... ", .{name});
+    if (live == null) print(io, "e2e {s} ... ", .{name});
 
     const scenario_path = try std.fs.path.join(arena, &.{ scenarios_dir, name });
     const scenario_bytes = try Io.Dir.cwd().readFileAlloc(io, scenario_path, arena, .limited(4 * 1024 * 1024));
@@ -264,6 +282,11 @@ fn runScenario(
     defer temp.deinit();
     const state_dir = temp.path;
 
+    if (sf.check.shutdown_flow) {
+        try checkShutdown(gpa, io, marlin_bin, state_dir, null);
+        print(io, "ok\n", .{});
+        return;
+    }
     if (sf.check.config_toml) |contents| {
         const config_dir = try std.fs.path.join(arena, &.{ state_dir, ".config", "marlin" });
         try Io.Dir.cwd().createDirPath(io, config_dir);
@@ -301,9 +324,15 @@ fn runScenario(
         try Io.Dir.cwd().writeFile(io, .{ .sub_path = agent_path, .data = "AGENT_STARTUP_MARKER: follow project conventions." });
     }
 
+    const run: ?live_fuzz.Mode = live orelse if (sf.check.live_seed) |seed| live_fuzz.Mode{ .fuzz = seed } else null;
+    const cycles = if (run) |mode| mode.cycles() else 1;
     // 1. Spawn the fake provider; read PORT line.
     var prov = try std.process.spawn(io, .{
-        .argv = &.{ fakeprov_bin, scenario_path },
+        .argv = if (cycles > 1)
+            &.{ fakeprov_bin, scenario_path, "--cycles", try std.fmt.allocPrint(arena, "{d}", .{cycles}) }
+        else
+            &.{ fakeprov_bin, scenario_path },
+        .stdin = if (run != null) .pipe else .ignore,
         .cwd = .{ .path = state_dir },
         .stdout = .pipe,
         // Never inherit the runner's stderr: an accidentally surviving
@@ -322,6 +351,17 @@ fn runScenario(
         prov_done = prov.id == null;
         return err;
     };
+
+    if (sf.check.live_seed != null and live == null) {
+        // A second fixture must not be able to share this listener, even
+        // when it explicitly asks for port reuse.
+        const addr = try Io.net.IpAddress.parse("127.0.0.1", port);
+        if (addr.listen(io, .{ .reuse_address = true })) |listener| {
+            var duplicate = listener;
+            duplicate.deinit(io);
+            return error.SharedProviderPort;
+        } else |err| if (err != error.AddressInUse) return err;
+    }
 
     // Use a hostname deliberately: every scenario exercises the bounded DNS
     // helper and resolved-address handoff before the real provider request.
@@ -418,7 +458,7 @@ fn runScenario(
 
     // 3. Run ordinary CLI scenarios, or the direct multi-connection protocol
     // regression that cannot be expressed as a one-shot headless command.
-    if (sf.check.approval_reconnect_flow or sf.check.pause_flow.len > 0 or sf.check.session_restore_flow or sf.check.project_permissions_flow or sf.check.codex_question_flow or sf.check.remote_reboot_flow or sf.check.handover_flow.len > 0 or sf.check.shell_interrupt_flow) {
+    if (run != null or sf.check.approval_reconnect_flow or sf.check.pause_flow.len > 0 or sf.check.session_restore_flow or sf.check.project_permissions_flow or sf.check.codex_question_flow or sf.check.remote_reboot_flow or sf.check.handover_flow.len > 0 or sf.check.shell_interrupt_flow) {
         const started = try process_io.run(gpa, io, .{
             .argv = &.{ marlin_bin, "ls" },
             .environ_map = &env,
@@ -430,7 +470,16 @@ fn runScenario(
         defer started.deinit(gpa);
         if (started.process_group_id) |group_id| try process_groups.append(gpa, group_id);
         if (started.term != .exited or started.term.exited != 0) return error.DaemonStartFailed;
-        if (sf.check.shell_interrupt_flow)
+        if (run) |mode| {
+            try live_fuzz.run(.{
+                .gpa = gpa,
+                .io = io,
+                .env = &env,
+                .cwd = state_dir,
+                .release = prov.stdin.?,
+                .groups = &process_groups,
+            }, mode);
+        } else if (sf.check.shell_interrupt_flow)
             try checkShellInterruptFlow(gpa, io, &env, state_dir)
         else if (sf.check.handover_flow.len > 0)
             try checkHandoverFlow(gpa, io, &env, state_dir, sf.check.handover_flow)
@@ -550,7 +599,7 @@ fn runScenario(
     if (sf.check.plugin_flow) try checkPlugins(gpa, io, &env, state_dir, marlin_bin);
 
     // 4. Fake provider must have consumed all steps and validated them.
-    const prov_term = waitProvider(io, &prov) catch |err| {
+    const prov_term = waitChild(io, &prov) catch |err| {
         prov_done = true;
         return err;
     };
@@ -731,7 +780,7 @@ fn runScenario(
         }
     }
 
-    print(io, "ok\n", .{});
+    if (live == null) print(io, "ok\n", .{});
 }
 
 /// True once no process in the group remains (probe: CONT to -pgid until
@@ -759,7 +808,8 @@ fn waitGroupGone(io: Io, group_id: std.posix.pid_t, timeout_ms: u32) bool {
     }
 }
 
-const ProtocolConn = struct {
+pub const ProtocolConn = struct {
+    daemon_pid: u64 = 0,
     gpa: std.mem.Allocator,
     io: Io,
     stream: Io.net.Stream,
@@ -796,14 +846,14 @@ const ProtocolConn = struct {
         return self;
     }
 
-    fn deinit(self: *ProtocolConn) void {
+    pub fn deinit(self: *ProtocolConn) void {
         self.stream.close(self.io);
         self.gpa.free(self.rbuf);
         self.gpa.free(self.wbuf);
         self.gpa.destroy(self);
     }
 
-    fn send(self: *ProtocolConn, value: anytype) !void {
+    pub fn send(self: *ProtocolConn, value: anytype) !void {
         const json = try std.json.Stringify.valueAlloc(self.gpa, value, .{});
         defer self.gpa.free(json);
         try self.writer.interface.writeAll(json);
@@ -823,40 +873,54 @@ const ProtocolConn = struct {
 const RecvJob = struct {
     conn: *ProtocolConn,
     arena: std.mem.Allocator,
-    done: std.atomic.Value(bool) = .init(false),
+    done: Io.Event = .unset,
     msg: ?std.json.Value = null,
     err: ?anyerror = null,
 
     fn run(job: *RecvJob) void {
+        defer job.done.set(job.conn.io);
         job.msg = job.conn.recv(job.arena) catch |err| {
             job.err = err;
-            job.done.store(true, .release);
             return;
         };
-        job.done.store(true, .release);
     }
 };
 
-fn recvBounded(conn: *ProtocolConn, arena: std.mem.Allocator) !std.json.Value {
+// A stream of unrelated notifications must not restart the timeout
+// for the event a scenario actually needs.
+fn receiveDeadline(io: Io) Io.Timeout {
+    const timeout: Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(helper_timeout_ms), .clock = .awake } };
+    return timeout.toDeadline(io);
+}
+
+pub fn recvBounded(conn: *ProtocolConn, arena: std.mem.Allocator) !std.json.Value {
+    return recvUntil(conn, arena, receiveDeadline(conn.io));
+}
+
+fn recvUntil(conn: *ProtocolConn, arena: std.mem.Allocator, deadline: Io.Timeout) !std.json.Value {
     var job = RecvJob{ .conn = conn, .arena = arena };
     const thread = try std.Thread.spawn(.{}, RecvJob.run, .{&job});
-    if (!waitForFlag(conn.io, &job.done, helper_timeout_ms)) {
+    job.done.waitTimeout(conn.io, deadline) catch {
         conn.stream.shutdown(conn.io, .both) catch {};
         thread.join();
         return error.ProtocolReceiveTimedOut;
-    }
+    };
     thread.join();
     if (job.err) |err| return err;
     return job.msg orelse error.ProtocolReceiveFailed;
 }
 
-fn recvTagBounded(
+pub fn recvTagBounded(
     conn: *ProtocolConn,
     arena: std.mem.Allocator,
     tag: []const u8,
 ) !std.json.ObjectMap {
+    const deadline = receiveDeadline(conn.io);
     while (true) {
-        const msg = try recvBounded(conn, arena);
+        const msg = recvUntil(conn, arena, deadline) catch |err| {
+            if (err == error.ProtocolReceiveTimedOut) print(conn.io, "timed out waiting for {s}\n", .{tag});
+            return err;
+        };
         if (tagObject(msg, tag)) |object| return object;
         if (tagObject(msg, "err")) |daemon_err| {
             reportDaemonError(conn.io, daemon_err);
@@ -879,7 +943,7 @@ fn readAuthToken(
     return gpa.dupe(u8, trimmed) catch null;
 }
 
-fn connectProtocol(
+pub fn connectProtocol(
     gpa: std.mem.Allocator,
     io: Io,
     env: *const std.process.Environ.Map,
@@ -891,18 +955,20 @@ fn connectProtocol(
     try conn.send(.{ .hello = .{ .proto_version = proto.proto_version, .client_kind = "e2e-protocol", .auth_token = auth } });
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
-    _ = try recvTagBounded(conn, arena_state.allocator(), "hello_ok");
+    const hello = try recvTagBounded(conn, arena_state.allocator(), "hello_ok");
+    conn.daemon_pid = uintField(hello, "daemon_pid") orelse return error.DaemonPidMissing;
     return conn;
 }
 
-fn waitApproval(
+pub fn waitApproval(
     conn: *ProtocolConn,
     arena: std.mem.Allocator,
     sid: u64,
     id_out: []u8,
 ) ![]const u8 {
+    const deadline = receiveDeadline(conn.io);
     while (true) {
-        const msg = try recvBounded(conn, arena);
+        const msg = try recvUntil(conn, arena, deadline);
         if (tagObject(msg, "err")) |daemon_err| {
             reportDaemonError(conn.io, daemon_err);
             return error.UnexpectedDaemonError;
@@ -929,13 +995,13 @@ fn expectDaemonError(
     }
 }
 
-fn tagObject(msg: std.json.Value, tag: []const u8) ?std.json.ObjectMap {
+pub fn tagObject(msg: std.json.Value, tag: []const u8) ?std.json.ObjectMap {
     if (msg != .object) return null;
     const payload = msg.object.get(tag) orelse return null;
     return if (payload == .object) payload.object else null;
 }
 
-fn stringField(object: std.json.ObjectMap, key: []const u8) ?[]const u8 {
+pub fn stringField(object: std.json.ObjectMap, key: []const u8) ?[]const u8 {
     const value = object.get(key) orelse return null;
     return if (value == .string) value.string else null;
 }
@@ -945,7 +1011,7 @@ fn objectField(object: std.json.ObjectMap, key: []const u8) ?std.json.ObjectMap 
     return if (value == .object) value.object else null;
 }
 
-fn uintField(object: std.json.ObjectMap, key: []const u8) ?u64 {
+pub fn uintField(object: std.json.ObjectMap, key: []const u8) ?u64 {
     const value = object.get(key) orelse return null;
     if (value != .integer or value.integer < 0) return null;
     return @intCast(value.integer);
@@ -956,6 +1022,229 @@ fn reportDaemonError(io: Io, daemon_err: std.json.ObjectMap) void {
         stringField(daemon_err, "code") orelse "unknown",
         stringField(daemon_err, "msg") orelse "no message",
     });
+}
+
+const LiveFixture = struct { provider: []const u8, scenarios: []const u8 };
+
+fn fuzz(gpa: std.mem.Allocator, io: Io, exe: []const u8, temp_root: []const u8, args: []const [:0]const u8, live: ?LiveFixture) !void {
+    var first: u64 = undefined;
+    if (args.len > 0) first = try std.fmt.parseInt(u64, args[0], 0) else io.random(std.mem.asBytes(&first));
+    const count = if (args.len > 1) try std.fmt.parseInt(u32, args[1], 10) else 100;
+    if (args.len > 2 or count == 0) return error.ExpectedSeedAndPositiveCaseCount;
+    const step = if (live != null) "fuzz-live" else "fuzz";
+    print(io, "{s} running {d} cases starting at seed {d}\n", .{ step, count, first });
+    for (0..count) |i| {
+        const seed = first +% i;
+        errdefer print(io, "replay with zig build {s} -- {d} 1\n", .{ step, seed });
+        if (live) |fixture| {
+            var memory = std.heap.ArenaAllocator.init(gpa);
+            defer memory.deinit();
+            try runScenario(gpa, io, memory.allocator(), exe, fixture.provider, fixture.scenarios, temp_root, "62_live_turn.json", .{ .fuzz = seed });
+        } else {
+            var temp = try TempDir.init(gpa, io, temp_root, "marlin-fuzz");
+            defer temp.deinit();
+            try checkShutdown(gpa, io, exe, temp.path, seed);
+        }
+    }
+    print(io, "{s} passed {d} cases\n", .{ step, count });
+}
+
+const ExpectedSession = struct {
+    sid: u64,
+    title: []const u8 = "",
+    archived: bool = false,
+    plan: bool = false,
+};
+
+fn fetchSessionCatalog(conn: *ProtocolConn, arena: std.mem.Allocator) ![]const proto.SessionInfo {
+    try conn.send(proto.ClientMsg{ .session_list = .{ .include_archived = true } });
+    const listing = try recvTagBounded(conn, arena, "session_list_result");
+    const rows = listing.get("sessions") orelse return error.MissingSessions;
+    return std.json.parseFromValueLeaky([]const proto.SessionInfo, arena, rows, .{ .ignore_unknown_fields = true });
+}
+
+fn checkCatalog(conn: *ProtocolConn, arena: std.mem.Allocator, sessions: []const ExpectedSession) !void {
+    const rows = try fetchSessionCatalog(conn, arena);
+    if (rows.len != sessions.len) return error.SessionCountChanged;
+    for (sessions) |expected| {
+        for (rows) |row| {
+            if (row.sid != expected.sid) continue;
+            if (!std.mem.eql(u8, row.title, expected.title)) return error.TitleChanged;
+            if (row.archived != expected.archived) return error.ArchiveChanged;
+            if (row.plan_mode != expected.plan) return error.PlanModeChanged;
+            break;
+        } else return error.SessionIdMissing;
+    }
+}
+
+pub fn createIdleSession(conn: *ProtocolConn, arena: std.mem.Allocator, cwd: []const u8) !ExpectedSession {
+    try conn.send(proto.ClientMsg{ .session_create = .{ .cwd = cwd, .model = "local/testing" } });
+    const created = try recvTagBounded(conn, arena, "session_created");
+    return .{ .sid = uintField(created, "sid") orelse return error.SessionIdMissing };
+}
+
+fn subscribe(conn: *ProtocolConn, arena: std.mem.Allocator, sid: u64) !void {
+    try conn.send(proto.ClientMsg{ .sub = .{ .sid = sid, .from_seq = 0 } });
+    const status = try recvTagBounded(conn, arena, "status");
+    if (uintField(status, "sid") != sid) return error.UnexpectedSubscription;
+}
+
+fn exerciseSessions(conn: *ProtocolConn, arena: std.mem.Allocator, env: *const std.process.Environ.Map, cwd: []const u8, random: std.Random) ![]ExpectedSession {
+    const sessions = try arena.alloc(ExpectedSession, random.intRangeAtMost(usize, 1, 8));
+    for (sessions) |*s| s.* = try createIdleSession(conn, arena, cwd);
+    const Action = enum { archive, rename, plan, attach, watch, list };
+    for (0..32) |i| {
+        const s = &sessions[random.uintLessThan(usize, sessions.len)];
+        const action = if (s.archived) Action.archive else random.enumValue(Action);
+        errdefer print(conn.io, "step {d} {t}\n", .{ i, action });
+        switch (action) {
+            .archive => {
+                s.archived = !s.archived;
+                try conn.send(proto.ClientMsg{ .session_archive = .{ .sid = s.sid, .archived = s.archived } });
+            },
+            .rename => {
+                s.title = try std.fmt.allocPrint(arena, "session-{d}", .{i});
+                try conn.send(proto.ClientMsg{ .session_rename = .{ .sid = s.sid, .title = s.title } });
+            },
+            .plan => {
+                s.plan = !s.plan;
+                try conn.send(proto.ClientMsg{ .session_set_plan_mode = .{ .sid = s.sid, .enabled = s.plan } });
+            },
+            .attach, .watch => {
+                const peer = try connectProtocol(conn.gpa, conn.io, env);
+                defer peer.deinit();
+                if (action == .attach) {
+                    try subscribe(peer, arena, s.sid);
+                } else {
+                    try peer.send(proto.ClientMsg{ .session_watch = .{ .incremental = random.boolean() } });
+                    _ = try recvTagBounded(peer, arena, "session_list_result");
+                }
+                continue;
+            },
+            .list => {
+                try checkCatalog(conn, arena, sessions);
+                continue;
+            },
+        }
+        _ = try recvTagBounded(conn, arena, "ok");
+    }
+    try checkCatalog(conn, arena, sessions);
+    // Keep some waiters live across the stop, including forced restarts.
+    for (sessions) |s| {
+        if (s.archived or !random.boolean()) continue;
+        try subscribe(conn, arena, s.sid);
+        try parkAgentWait(conn, arena, s.sid);
+    }
+    return sessions;
+}
+
+/// Park a bridge question, then wait for its session. A later catalog
+/// reply on the same connection proves the dispatcher handled the wait.
+fn parkAgentWait(conn: *ProtocolConn, arena: std.mem.Allocator, sid: u64) !void {
+    const handle = for (try fetchSessionCatalog(conn, arena)) |session| {
+        if (session.sid == sid) break session.handle;
+    } else return error.MissingHandle;
+    const options = try std.json.Stringify.valueAlloc(arena, &[_][]const u8{ "yes", "no" }, .{});
+    try conn.send(proto.ClientMsg{ .cc_question = .{ .sid = sid, .question = "Continue?", .options_json = options } });
+    _ = try recvTagBounded(conn, arena, "question_request");
+    const args = try std.json.Stringify.valueAlloc(arena, .{ .handle = handle }, .{});
+    try conn.send(proto.ClientMsg{ .agent_tool = .{ .sid = 0, .caller = "e2e", .name = "wait_for_session", .args_json = args } });
+    try conn.send(proto.ClientMsg{ .session_list = .{} });
+    while (true) {
+        const msg = try recvBounded(conn, arena);
+        if (tagObject(msg, "agent_tool_result") != null or tagObject(msg, "err") != null) return error.WaitNotParked;
+        if (tagObject(msg, "session_list_result") != null) return;
+    }
+}
+
+const Stop = enum { shutdown, signal, crash };
+const ShutdownCase = struct {
+    setup: enum { empty, create, attach, waiting, fuzz, verify },
+    stop: Stop,
+};
+
+/// The shutdown client only sees the acknowledgement. Own the child so
+/// a crash between the acknowledgement and process exit fails the test.
+fn checkShutdown(gpa: std.mem.Allocator, io: Io, exe: []const u8, cwd: []const u8, seed: ?u64) !void {
+    var memory = std.heap.ArenaAllocator.init(gpa);
+    defer memory.deinit();
+    const arena = memory.allocator();
+    var env = std.process.Environ.Map.init(arena);
+    const socket = try std.fs.path.join(arena, &.{ cwd, "daemon.sock" });
+    try env.put("HOME", cwd);
+    try env.put("XDG_STATE_HOME", cwd);
+    try env.put("TMPDIR", cwd);
+    try env.put("MARLIN_SOCKET", socket);
+    try env.put("MARLIN_DISCOVERY", "0");
+    try env.put("MARLIN_NETWORK_BLOCKLISTS", "");
+    try env.put("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+
+    var prng = std.Random.DefaultPrng.init(seed orelse 0);
+    const random = prng.random();
+    const cases: []const ShutdownCase = if (seed != null) &.{
+        .{ .setup = .fuzz, .stop = random.enumValue(Stop) },
+        .{ .setup = .verify, .stop = .shutdown },
+    } else &.{
+        .{ .setup = .empty, .stop = .shutdown },
+        .{ .setup = .empty, .stop = .signal },
+        .{ .setup = .create, .stop = .shutdown },
+        .{ .setup = .attach, .stop = .signal },
+        .{ .setup = .waiting, .stop = .shutdown },
+        .{ .setup = .verify, .stop = .shutdown },
+    };
+    var sessions: []const ExpectedSession = &.{};
+    for (cases) |case| {
+        const stop = case.stop;
+        errdefer print(io, "setup {t}, stop {t}\n", .{ case.setup, stop });
+        var child = try std.process.spawn(io, .{
+            .argv = &.{ exe, "daemon", "--ready-stdout" },
+            .cwd = .{ .path = cwd },
+            .environ_map = &env,
+            .stdin = .ignore,
+            .stdout = .pipe,
+            .stderr = .ignore,
+            .pgid = 0,
+        });
+        defer child.kill(io);
+        const fd = child.stdout.?.handle;
+        var ready = [_]std.posix.pollfd{.{ .fd = fd, .events = std.posix.POLL.IN, .revents = 0 }};
+        if (try std.posix.poll(&ready, helper_timeout_ms) == 0) return error.DaemonStartTimedOut;
+        var byte: [1]u8 = undefined;
+        if (try std.posix.read(fd, &byte) != 1 or byte[0] != 'R') return error.DaemonStartFailed;
+        const conn = try connectProtocol(gpa, io, &env);
+        defer conn.deinit();
+        if (sessions.len != 0) try checkCatalog(conn, arena, sessions);
+        switch (case.setup) {
+            .empty, .verify => {},
+            .fuzz => sessions = try exerciseSessions(conn, arena, &env, cwd, random),
+            .create => sessions = try arena.dupe(ExpectedSession, &.{try createIdleSession(conn, arena, cwd)}),
+            .attach, .waiting => {
+                try subscribe(conn, arena, sessions[0].sid);
+                if (case.setup == .waiting) try parkAgentWait(conn, arena, sessions[0].sid);
+            },
+        }
+
+        switch (stop) {
+            .shutdown => {
+                try conn.send(proto.ClientMsg{ .shutdown = .{} });
+                _ = try recvTagBounded(conn, arena, "ok");
+            },
+            .signal => try std.posix.kill(child.id.?, .TERM),
+            .crash => try std.posix.kill(child.id.?, .KILL),
+        }
+        const term = try waitChild(io, &child);
+        if (stop == .crash) {
+            if (term != .signal or term.signal != .KILL) return error.UnexpectedTermination;
+            continue;
+        }
+        if (!term.success()) {
+            print(io, "daemon {f}\n", .{term});
+            return error.UncleanDaemonExit;
+        }
+        if (Io.Dir.cwd().access(io, socket, .{})) |_| return error.StaleDaemonSocket else |err| {
+            if (err != error.FileNotFound) return err;
+        }
+    }
 }
 
 fn checkApprovalReconnectFlow(
@@ -1172,7 +1461,7 @@ fn checkApprovalReconnectFlow(
     }
 }
 
-fn pauseCreate(conn: *ProtocolConn, arena: std.mem.Allocator, cwd: []const u8, approvals: []const u8) !u64 {
+pub fn pauseCreate(conn: *ProtocolConn, arena: std.mem.Allocator, cwd: []const u8, approvals: []const u8) !u64 {
     try conn.send(.{ .session_create = .{ .cwd = cwd, .model = "local/testing", .approvals = approvals } });
     const created = try recvTagBounded(conn, arena, "session_created");
     const sid = uintField(created, "sid") orelse return error.SessionIdMissing;
@@ -1181,9 +1470,10 @@ fn pauseCreate(conn: *ProtocolConn, arena: std.mem.Allocator, cwd: []const u8, a
     return sid;
 }
 
-fn pauseWaitState(conn: *ProtocolConn, arena: std.mem.Allocator, sid: u64, pause: []const u8, state: []const u8) !void {
+pub fn pauseWaitState(conn: *ProtocolConn, arena: std.mem.Allocator, sid: u64, pause: []const u8, state: []const u8) !void {
+    const deadline = receiveDeadline(conn.io);
     while (true) {
-        const msg = try recvBounded(conn, arena);
+        const msg = try recvUntil(conn, arena, deadline);
         if (tagObject(msg, "err")) |err| {
             reportDaemonError(conn.io, err);
             return error.PauseFlowDaemonError;
@@ -1443,11 +1733,12 @@ fn checkRemoteRebootFlow(gpa: std.mem.Allocator, io: Io, env: *const std.process
 }
 
 /// Type into a shell and wait until its output shows `expect`.
-fn shellRoundTrip(conn: *ProtocolConn, arena: std.mem.Allocator, shell_id: u64, text: []const u8, expect: []const u8) !void {
+pub fn shellRoundTrip(conn: *ProtocolConn, arena: std.mem.Allocator, shell_id: u64, text: []const u8, expect: []const u8) !void {
     const encoder = std.base64.standard.Encoder;
     const typed = try arena.alloc(u8, encoder.calcSize(text.len));
     try conn.send(.{ .shell_input = .{ .shell_id = shell_id, .data_base64 = encoder.encode(typed, text) } });
     var seen: std.ArrayList(u8) = .empty;
+    errdefer print(conn.io, "shell expected {s}, received {d} bytes\n", .{ expect, seen.items.len });
     while (std.mem.indexOf(u8, seen.items, expect) == null) {
         const output = try recvTagBounded(conn, arena, "shell_output");
         const encoded = stringField(output, "data_base64") orelse continue;
@@ -1520,6 +1811,30 @@ fn checkShellInterruptFlow(gpa: std.mem.Allocator, io: Io, env: *const std.proce
     }
 }
 
+pub fn waitHandoverToken(watcher: *ProtocolConn, arena: std.mem.Allocator) ![]const u8 {
+    var token: ?[]const u8 = null;
+    const deadline = receiveDeadline(watcher.io);
+    while (true) {
+        const msg = recvUntil(watcher, arena, deadline) catch |err| {
+            if (err != error.EndOfStream and err != error.ReadFailed) return err;
+            break;
+        };
+        if (tagObject(msg, "daemon_handover")) |moved| token = stringField(moved, "token");
+    }
+    return token orelse error.HandoverTokenMissing;
+}
+
+pub fn checkShellSnapshot(conn: *ProtocolConn, arena: std.mem.Allocator, shell_id: u64, cols: u16, expected: []const u8) !void {
+    try conn.send(.{ .shell_attach = .{ .shell_id = shell_id, .cols = cols, .rows = 24 } });
+    const snapshot = try recvTagBounded(conn, arena, "shell_snapshot");
+    if (uintField(snapshot, "shell_id") != shell_id) return error.WrongShell;
+    const encoded = stringField(snapshot, "data_base64") orelse return error.ShellSnapshotMissing;
+    const decoder = std.base64.standard.Decoder;
+    const screen = try arena.alloc(u8, try decoder.calcSizeForSlice(encoded));
+    try decoder.decode(screen, encoded);
+    if (std.mem.indexOf(u8, screen, expected) == null) return error.HandoverShellScreenLost;
+}
+
 fn checkHandoverFlow(gpa: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map, cwd: []const u8, flow: []const u8) !void {
     if (std.mem.startsWith(u8, flow, "guest_")) return checkGuestHandover(gpa, io, env, cwd, Guest.of(flow));
     var arena_state = std.heap.ArenaAllocator.init(gpa);
@@ -1575,17 +1890,9 @@ fn checkHandoverFlow(gpa: std.mem.Allocator, io: Io, env: *const std.process.Env
         return;
     }
 
-    var token: ?[]const u8 = null;
-    while (true) {
-        const msg = recvBounded(watcher, arena) catch |err| {
-            if (err != error.EndOfStream and err != error.ReadFailed) return err;
-            break;
-        };
-        if (tagObject(msg, "daemon_handover")) |moved| token = stringField(moved, "token");
-    }
+    const token = try waitHandoverToken(watcher, arena);
     watcher.deinit();
     watcher_open = false;
-    const presented = token orelse return error.HandoverTokenMissing;
 
     var moved = try connectProtocol(gpa, io, env);
     defer moved.deinit();
@@ -1595,14 +1902,8 @@ fn checkHandoverFlow(gpa: std.mem.Allocator, io: Io, env: *const std.process.Env
     const new_pid = uintField(try recvTagBounded(moved, arena, "hello_ok"), "daemon_pid") orelse 0;
     if (new_pid == 0 or new_pid == @as(u64, @intCast(old_pid))) return error.HandoverNoSuccessor;
     try moved.send(.{ .handover_watch = struct {}{} });
-    try moved.send(.{ .shell_attach = .{ .shell_id = shell_id, .cols = 80, .rows = 24 } });
-    const snapshot = try recvTagBounded(moved, arena, "shell_snapshot");
-    const encoded = stringField(snapshot, "data_base64") orelse return error.ShellSnapshotMissing;
-    const decoder = std.base64.standard.Decoder;
-    const screen = try arena.alloc(u8, try decoder.calcSizeForSlice(encoded));
-    try decoder.decode(screen, encoded);
-    if (std.mem.indexOf(u8, screen, "before-42") == null) return error.HandoverShellScreenLost;
-    try moved.send(.{ .handover_arrived = .{ .token = presented } });
+    try checkShellSnapshot(moved, arena, shell_id, 80, "before-42");
+    try moved.send(.{ .handover_arrived = .{ .token = token } });
 
     // The other watcher is still owed its wait ([reboot] handover_wait).
     try io.sleep(.fromMilliseconds(500), .awake);
@@ -1690,14 +1991,7 @@ fn checkGuestHandover(gpa: std.mem.Allocator, io: Io, env: *const std.process.En
     defer requester.deinit();
     try requester.send(.{ .reboot = .{ .handover = true } });
     _ = try recvTagBounded(requester, arena, "ok");
-    var token: ?[]const u8 = null;
-    while (true) {
-        const msg = recvBounded(watcher, arena) catch |err| {
-            if (err != error.EndOfStream and err != error.ReadFailed) return err;
-            break;
-        };
-        if (tagObject(msg, "daemon_handover")) |moved| token = stringField(moved, "token");
-    }
+    const token = try waitHandoverToken(watcher, arena);
     watcher.deinit();
     watcher_open = false;
 
@@ -1709,7 +2003,7 @@ fn checkGuestHandover(gpa: std.mem.Allocator, io: Io, env: *const std.process.En
     const new_pid = uintField(try recvTagBounded(moved, arena, "hello_ok"), "daemon_pid") orelse 0;
     if (new_pid == 0 or new_pid == @as(u64, @intCast(old_pid))) return error.HandoverNoSuccessor;
     try moved.send(.{ .handover_watch = struct {}{} });
-    try moved.send(.{ .handover_arrived = .{ .token = token orelse return error.HandoverTokenMissing } });
+    try moved.send(.{ .handover_arrived = .{ .token = token } });
     if (!waitPidGone(io, old_pid, helper_timeout_ms)) return error.HandoverPredecessorStayed;
     // The guest outlived its daemon: the same process, still parked.
     if (std.c.kill(guest_pid, @fromBackingInt(@intCast(0))) != 0) return error.GuestDiedInHandover;
@@ -2551,7 +2845,7 @@ fn writeExecutable(gpa: std.mem.Allocator, io: Io, path: []const u8, contents: [
     if (chmod.term != .exited or chmod.term.exited != 0) return error.ExecutableFixtureSetupFailed;
 }
 
-fn print(io: Io, comptime fmt: []const u8, args: anytype) void {
+pub fn print(io: Io, comptime fmt: []const u8, args: anytype) void {
     var buf: [8192]u8 = undefined;
     var w: Io.File.Writer = .initStreaming(.stdout(), io, &buf);
     w.interface.print(fmt, args) catch return;

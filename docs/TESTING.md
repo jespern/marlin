@@ -21,6 +21,9 @@ CI. Use `zig build fmt` during implementation to format all Zig source and
 | 2. Fixture | `zig build test` (same step) | real recorded provider streams still parse | none | every save |
 | 3. e2e | `zig build e2e` | the REAL binary against a scripted fake provider | localhost only | every commit |
 | 3b. Real-TTY | `zig build tty-test` | the REAL interactive TUI inside a real POSIX PTY rendered via `libghostty-vt` against `marlin-fakeprov` (supports `-- --filter <name>`) | localhost only | every commit |
+| 3c. Lifecycle fuzzing | `zig build fuzz` | random session operations, process exit and recovery against an isolated daemon | Unix socket only | on demand |
+| 3d. Live turn fuzzing | `zig build fuzz-live` | random steering, approvals, reconnections and shell handovers | localhost only | on demand |
+| 3e. Working-day soak | `zig build soak` | repeated turns, process exit and daemon resources on one store | localhost only | six cycles per history mode in CI, longer runs on demand |
 | 4. Smoke | `zig build smoke` | live provider behavior hasn't drifted | real OpenRouter (~1¢) | nightly / manual |
 
 **No mocks inside marlin — ever.** The binary under e2e test is the same one
@@ -97,8 +100,8 @@ and repeats until interrupted. Pass a scenario to drive a specific sequence:
 zig build fake-model -- src/testing/scenarios/02_tool_roundtrip.json
 ```
 
-Each scenario is one JSON file in `src/testing/scenarios/`, consumed by two
-programs at once:
+Scenarios live in `src/testing/scenarios/`. Provider-backed scenarios use
+the same JSON file in two programs.
 
 - **marlin-fakeprov** (`src/testing/fake_provider_main.zig`) serves `steps`:
   for request N it validates the request body against `expect_contains` (so we
@@ -159,6 +162,117 @@ orphan results are omitted; TUI tests prove summaries/file contents never enter
 scrollback or editor history; provider-error tests prove gateway envelopes are
 reduced to a bounded actionable note.
 
+### Daemon shutdown and lifecycle fuzzing
+
+`MARLIN_E2E_FILTER=61_shutdown zig build e2e` starts the daemon as a direct
+child. It checks the exit code and removal of the socket after the shutdown
+reply or SIGTERM, then reopens the same store. Cases cover an empty daemon,
+an idle session, an attached client and a parked `wait_for_session` call.
+The runner waits for the daemon's ready byte before connecting.
+
+```sh
+zig build fuzz              # 100 cases starting at a random seed
+zig build fuzz -- 1 2000    # seeds 1 through 2000
+zig build fuzz -- 3 1       # replay one case
+```
+
+Each seed gets a private directory and one to eight sessions. The runner
+performs 32 operations including renaming, archiving, restoring, toggling
+plan mode, listing sessions and connecting and dropping subscribers and
+watchers. It may leave questions and agent waits pending. It stops its own
+daemon via the protocol, SIGTERM or SIGKILL, restarts it and checks session
+IDs, titles, archive flags and plan mode against the expected values. Only
+the forced crash may leave a stale socket.
+
+Both fuzz commands use private daemons and need no credentials or external
+network. Failures print a replay command. The seed reproduces the action
+sequence on the same revision and toolchain. Thread scheduling and generated
+IDs can vary. Reduce a failing case to a fixed regression before changing
+the implementation.
+
+### Live turns and shell handovers
+
+```sh
+zig build fuzz-live             # 100 cases starting at a random seed
+zig build fuzz-live -- 1 500    # seeds 1 through 500
+zig build fuzz-live -- 1 1      # replay the case included in zig build e2e
+```
+
+Each case starts a real shell and a separate native turn against the
+[scripted provider](../src/testing/scenarios/62_live_turn.json). The provider
+sends a complete line so Marlin flushes the text, then waits on a pipe.
+The runner queues two to six inputs, retracts one and checks the pending
+list after every edit. Some seeds attach another client mid-stream to
+check the text and queue it receives.
+
+The runner releases the stream, disconnects at the approval prompt and
+verifies the same pending approval and queue on reconnect. It repeats
+the edits, uses the shell while approval is pending and optionally
+detaches and reattaches at a new width. The first approval reply must
+win over a conflicting reply. The tool must append exactly one marker
+if granted and leave no file if denied. This uses the e2e suite's
+legacy approval mode.
+
+Once the turn is idle, the runner requests a daemon handover. It checks
+the shell screen and a shell variable, then reads the successor's transcript
+to check the prompt, retained inputs in order, approval, tool call, result
+and final answer. Both daemon process groups must exit at shutdown.
+The full randomized run is opt-in because it starts a provider, shell
+and two daemon processes per seed.
+
+Automated providers bind an exclusive loopback port chosen by the OS.
+The fixed case verifies that another listener cannot share the same port.
+Protocol waits for an expected message, pending approval, session state or
+handover use a five-second deadline. Unrelated messages do not reset it.
+
+### Working-day soak
+
+```sh
+zig build soak                       # 100 cycles, handover every 10, seed 1
+zig build soak -- 6 2 1              # short CI regression
+zig build soak -- 1000 25 1          # 40 handovers in one workspace
+zig build soak -- 1000 1001 1 growing  # one conversation, no handovers
+zig build soak -- 1000 1001 1 fixed    # fresh conversation per turn
+```
+
+Arguments are the cycle count, handover interval, initial seed and history
+mode. The first two must be positive. Each cycle advances the seed by one.
+Replay failures from the start of the run so they have the same history.
+
+The [runner](../src/testing/live_fuzz.zig) repeats the live scenario on the
+same store and shell tab. The default `growing` mode reuses one conversation.
+In `fixed` mode the runner archives each conversation after sampling and
+opens a new one on the next cycle. Both runs accumulate durable logs. The
+fixed quantity is the prior conversation history loaded by each turn.
+Keep the seed range identical and set the handover interval above the
+cycle count to compare memory without restarting either daemon.
+
+Each cycle opens a fresh shell.
+The terminal reports active presence so idle measurements exclude background
+phone notification helpers. The runner verifies the new transcript entries,
+closes the shell and checks its process actually exited, including when a
+handover changed its parent. It also waits for each predecessor to exit.
+
+Each row records the cycle, daemon generation, whether a handover occurred,
+elapsed milliseconds, resident memory in KiB, open file descriptors and
+remaining direct children. The final two columns, `context_rows` and
+`context_bytes`, count prior blocks and their serialized body bytes loaded
+for the first provider request. The runner matches diagnostics to the
+replayed turn ID. It requires both counters to be zero for a fresh
+conversation and positive for subsequent turns in a growing conversation.
+Missing counters fail the check.
+
+The sample is taken after replay with one client still attached. Elapsed
+time includes diagnostics and, in fixed mode, archiving. A leftover child,
+an unexpected restart or more descriptors than on the previous fresh
+successor fails the run. Compare memory separately for active and freshly
+restarted daemons. The runner reports memory without a pass/fail ceiling.
+
+The [resource probes](../src/testing/soak.zig) use macOS process information
+and kqueue, or Linux procfs and pidfds. Missing measurements fail explicitly.
+The workload uses a scripted native provider and local sockets. Guest CLI
+and SSH sessions need separate coverage.
+
 ## Layer 4 — live smoke
 
 ```bash
@@ -183,15 +297,27 @@ verify the public installer, and update the Homebrew tap.
 
 ## CI
 
-`.github/workflows/ci.yml`: `zig build fmt-check` + unit/fixture + e2e on macOS and Linux
-for every push/PR. Smoke is a separate job gated on schedule/dispatch with
-`OPENROUTER_API_KEY` from repo secrets.
+The [CI workflow](../.github/workflows/ci.yml) runs format, installer,
+unit/fixture, e2e and real-TTY checks on macOS and Linux for pushes to
+`main` and pull requests. Linux also checks the release configuration and
+reboot convergence. Smoke runs separately on schedule or manual dispatch.
+See the [daily-driver baseline](HEALTH.md) for measured performance,
+client compatibility checks and gaps in coverage.
 
-## Reboot / crash-recovery tests (lands with M3 `/reboot`)
+## Reboot and crash recovery
 
-Reboot correctness is NOT tested with hand-authored "convoluted state"
-scenarios — imagined weirdness always misses field weirdness #16. Instead:
-a state-snapshot oracle + a mechanically generated matrix.
+`zig build converge` runs the [same two-turn fixture](../src/testing/reboot_convergence.sh)
+twice, restarting between turns by coordinated reboot in one run and by
+SIGKILL in the other. It compares SQLite block sequence numbers, kinds
+and bodies. The e2e suite separately exercises pause, resume and handover.
+When running convergence inside a Marlin guest, use
+`env -u MARLIN_BRIDGE_TOKEN zig build converge` so clients use the isolated
+daemon's own credentials.
+
+### Proposed wider recovery coverage
+
+The following matrix and canonical state dump are design goals. The current
+convergence test only compares the block logs described above.
 
 1. **Oracle: canonical state dump.** `marlin dump-state` (hidden subcommand
    or runner-side) serializes everything the daemon considers durable truth

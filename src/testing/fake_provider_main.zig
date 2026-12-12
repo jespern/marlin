@@ -7,9 +7,9 @@
 //! live inside marlin itself — we fake the network peer, nothing else.
 //!
 //! Contract with the runner (src/testing/e2e_runner.zig):
-//!   - args: [--port N] [--repeat-last] [--default-scenario <path>] [<scenario.json>]
-//!   - picks a free port (random + retry), prints "PORT <n>\n" on stdout
-//!     when listening, then serves exactly scenario.steps.len requests.
+//!   - args: [--port N] [--repeat-last | --cycles N] [--default-scenario <path>] [<scenario.json>]
+//!   - requests an exclusive port from the OS and prints "PORT <n>\n" on stdout
+//!     when listening, then serves the script once or --cycles times.
 //!     An explicit port supports the manual local/testing developer model;
 //!     --repeat-last keeps replaying the final step until interrupted.
 //!   - each request is validated against the step's `expect_contains`
@@ -39,6 +39,9 @@ pub const Step = struct {
     sse: []const []const u8 = &.{},
     body: []const u8 = "",
     delay_ms_between_events: u32 = 0,
+    /// Hold the stream after this many events until the runner writes one
+    /// byte. This lets a client finish steering before the next delta.
+    pause_after_events: ?usize = null,
     /// Signal request receipt with <gate>.ready, then wait for <gate>.release.
     /// Paths are relative to the scenario's isolated working directory.
     gate: ?[]const u8 = null,
@@ -52,6 +55,7 @@ const Args = struct {
     scenario_path: []const u8,
     port: ?u16 = null,
     repeat_last: bool = false,
+    cycles: ?u32 = null,
 };
 
 pub fn main(init: std.process.Init) !u8 {
@@ -61,7 +65,7 @@ pub fn main(init: std.process.Init) !u8 {
 
     const args = try init.minimal.args.toSlice(arena);
     const cli = parseArgs(args) orelse {
-        std.log.err("usage: marlin-fakeprov [--port N] [--repeat-last] <scenario.json>", .{});
+        std.log.err("usage: marlin-fakeprov [--port N] [--repeat-last | --cycles N] <scenario.json>", .{});
         return 2;
     };
 
@@ -82,40 +86,22 @@ pub fn main(init: std.process.Init) !u8 {
         return 2;
     }
 
-    // Listen on the requested developer port or choose a free test port.
-    var server: Io.net.Server = undefined;
-    var port: u16 = 0;
-    if (cli.port) |requested| {
-        const addr = Io.net.IpAddress.parse("127.0.0.1", requested) catch unreachable;
-        server = addr.listen(io, .{ .reuse_address = true }) catch |e| {
-            std.log.err("cannot listen on 127.0.0.1:{d}: {t}", .{ requested, e });
-            return 2;
-        };
-        port = requested;
-    } else {
-        var prng = std.Random.DefaultPrng.init(seedFromTime(io));
-        const rand = prng.random();
-        var attempt: u32 = 0;
-        while (true) : (attempt += 1) {
-            if (attempt > 50) {
-                std.log.err("no free port found", .{});
-                return 2;
-            }
-            port = 20000 + rand.uintLessThan(u16, 40000);
-            const addr = Io.net.IpAddress.parse("127.0.0.1", port) catch unreachable;
-            server = addr.listen(io, .{ .reuse_address = true }) catch continue;
-            break;
-        }
-    }
+    // SO_REUSEPORT can route a test's requests to a different fixture.
+    // Ask the kernel for an exclusive ephemeral port in automated runs.
+    const addr = Io.net.IpAddress.parse("127.0.0.1", cli.port orelse 0) catch unreachable;
+    var server = addr.listen(io, .{ .reuse_address = cli.port != null }) catch |e| {
+        std.log.err("cannot listen on 127.0.0.1:{d}: {t}", .{ cli.port orelse 0, e });
+        return 2;
+    };
     defer server.deinit(io);
-
-    try stdoutPrint(io, "PORT {d}\n", .{port});
+    try stdoutPrint(io, "PORT {d}\n", .{server.socket.address.getPort()});
 
     // Serve each scripted step sequentially; manual mode can keep replaying
     // the final response after the script is exhausted.
+    const total = try std.math.mul(usize, scenario.steps.len, cli.cycles orelse 1);
     var step_idx: usize = 0;
-    while (step_idx < scenario.steps.len or cli.repeat_last) : (step_idx += 1) {
-        const script_idx = @min(step_idx, scenario.steps.len - 1);
+    while (step_idx < total or cli.repeat_last) : (step_idx += 1) {
+        const script_idx = if (step_idx < total) step_idx % scenario.steps.len else scenario.steps.len - 1;
         const step = scenario.steps[script_idx];
         var stream = server.accept(io) catch |e| {
             std.log.err("accept failed: {t}", .{e});
@@ -176,9 +162,13 @@ pub fn main(init: std.process.Init) !u8 {
         } else if (step.status == 200) {
             try w.writeAll("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n");
             try w.flush();
-            for (step.sse) |event_data| {
+            for (step.sse, 1..) |event_data, sent| {
                 try w.print("data: {s}\n\n", .{event_data});
                 try w.flush();
+                if (step.pause_after_events == sent) {
+                    var byte: [1]u8 = undefined;
+                    if (try Io.File.stdin().readStreaming(io, &.{&byte}) != 1) return error.MissingStreamRelease;
+                }
                 if (step.delay_ms_between_events > 0) {
                     sleepMs(io, step.delay_ms_between_events);
                 }
@@ -207,8 +197,13 @@ fn parseArgs(args: []const [:0]const u8) ?Args {
             if (i >= args.len or parsed.port != null) return null;
             parsed.port = std.fmt.parseInt(u16, args[i], 10) catch return null;
             if (parsed.port.? == 0) return null;
+        } else if (std.mem.eql(u8, arg, "--cycles")) {
+            i += 1;
+            if (i >= args.len or parsed.cycles != null or parsed.repeat_last) return null;
+            parsed.cycles = std.fmt.parseInt(u32, args[i], 10) catch return null;
+            if (parsed.cycles == 0) return null;
         } else if (std.mem.eql(u8, arg, "--repeat-last")) {
-            if (parsed.repeat_last) return null;
+            if (parsed.repeat_last or parsed.cycles != null) return null;
             parsed.repeat_last = true;
         } else if (std.mem.eql(u8, arg, "--default-scenario")) {
             i += 1;
@@ -265,11 +260,6 @@ fn readRequest(gpa: std.mem.Allocator, io: Io, stream: *Io.net.Stream) !Request 
         got += chunk.len;
     }
     return .{ .body = body };
-}
-
-fn seedFromTime(io: Io) u64 {
-    const ts = Io.Timestamp.now(io, .real);
-    return @truncate(@as(u128, @bitCast(@as(i128, ts.nanoseconds))));
 }
 
 fn sleepMs(io: Io, ms: u32) void {

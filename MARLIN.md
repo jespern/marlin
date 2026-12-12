@@ -28,11 +28,11 @@ primitives, never scrape terminals or duplicate a vendor harness's internals).
   repo-owned pre-commit hook checks the equivalent staged snapshot, the
   pre-push hook checks the whole working tree, and CI checks the pushed
   commit. Install both hooks once with `scripts/install-git-hooks.sh`.
-- `zig build` — build AND install `zig-out/bin/marlin`, defaulting to
-  `fast` for source installs. Official release artifacts are built
-  `safe` (safety checks stay on in a long-running daemon); the
-  fast/safe delta is unmeasured, and a debug install is
-  noticeably slower. Pass `-Doptimize=debug` only for debugging the binary.
+- `zig build` — build AND install `zig-out/bin/marlin`. Local and official
+  builds default to `safe` with embedded SQLite and stripped debug info.
+  Use `-Dstrip=false` to profile optimized code with symbols, or
+  `-Doptimize=debug` to debug the binary. See [the health baseline and
+  engineering backlog](docs/HEALTH.md) for measurements and open work.
   Unit tests always compile Debug regardless. `zig build test` and
   `zig build e2e` do NOT install; a running daemon only picks up changes
   after an install + reboot (`!rb` in the TUI).

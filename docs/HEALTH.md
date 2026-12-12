@@ -1,0 +1,346 @@
+# Marlin daily-driver health
+
+Start with the first open item. Keep the measurements below dated. When closing
+an item, record the change, regression test and verification here. For speed
+work, keep the old numbers and add the new ones from the same workload.
+
+## Engineering backlog
+
+| Rank | Open work | How to tell it is done |
+|---|---|---|
+| 1 | [Restore iOS session and approval flows](#client-compatibility) | A fresh client lists sessions, creates and selects one, displays a question and an approval, answers each once and clears them after a reply from another client. Test both directions against Zig messages. |
+| 2 | [Make tab activity cheap to draw](#session-count-and-drawing) | Measure the same workloads before and after. Preserve ordering, child activity, unread completions, paused state and selection. Check that paging and switching no longer slow down sharply as the catalog grows. |
+| 3 | [Make the checks repeatable](#verification) | Run the wire examples, Swift core and web tests in CI. Isolate the recovery runner from inherited credentials. Add a repeatable timing run using the existing terminal harness and report distributions before setting thresholds. |
+| 4 | Extend the [working-day soak](#working-day-soak) | Repeat the native workload against fixture guests and over SSH. Check the [history buffer results](#bounded-history-buffer-experiment) on Linux before choosing a storage strategy. |
+
+## Completed on 2026-12-12
+
+**[Daemon shutdown](#daemon-shutdown)** now drains waiting requests before
+joining workers and defers freeing the list until all sessions have been
+destroyed. The [shutdown regression](../src/testing/scenarios/61_shutdown.json)
+and [lifecycle fuzzing](TESTING.md#daemon-shutdown-and-lifecycle-fuzzing)
+both reproduced the crash on `fe2bd03` (seed 3). The regression passed in
+debug and safe builds after the fix. All 62 e2e scenarios passed, along
+with the real-terminal and convergence suites. The stripped safe binary
+remained 9,524,904 bytes on this host.
+
+The final runner passed seeds 1–2,000 and 100 more starting at
+`17831191062893847687` on macOS. Those 2,100 cases exercised 67,200
+randomized operations and 2,100 daemon restarts. They check the session
+catalog and shutdown behavior.
+
+**[Live turns and shell handovers](TESTING.md#live-turns-and-shell-handovers)**
+now have a seeded runner and a [fixed scenario](../src/testing/scenarios/62_live_turn.json).
+The runner checks queued and withdrawn input, approval replay and conflicting
+replies, the tool's effect on disk, a shell across daemon handover and the
+successor's transcript. The handover starts once the turn is idle. Each
+fuzz case uses a fresh daemon. The soak below reuses the same workspace.
+
+Two parallel runs stalled while waiting for the first text. The fake
+provider allowed two listeners to bind the same port, which could send a
+request to the wrong fixture. The fixed scenario reproduced the duplicate
+bind on the old provider. Automated runs now use exclusive OS-assigned
+ports. Unrelated stream updates no longer extend the wait for text.
+
+After the fix, concurrent batches passed **1,000 live cases** on macOS
+(seeds 1–900 and 100 starting at `17791540034281658640`). This included
+both stalled seeds, 365 and `17791540034281658671`. The 250-case batches
+each took about 73 seconds under concurrent load. All 63 e2e scenarios,
+10 real-terminal tests, the convergence check and a 100-case lifecycle
+rerun passed. The unit and fixture suite passed 1,204 tests with one skip.
+
+### Working-day soak
+
+[Run the soak](TESTING.md#working-day-soak) to repeat the native turn,
+steering, approval and shell checks with one conversation and one shell tab.
+The default uses 100 cycles with a handover every ten. CI runs six
+cycles per history mode on macOS and Linux, handing over every two cycles.
+
+**Descriptor leak reproduced.** Before the fix, 32 consecutive handovers
+took the descriptor count from 16 to 47. `lsof` showed one more
+`/dev/null` per handover. Zig 0.17.1 caches that file for ignored standard
+streams and opens it without close-on-exec. Each new daemon inherited the
+previous copies and opened another. The CI case failed on cycle four,
+at the second handover, with the original daemon.
+
+[The successor](../src/daemon/daemon.zig) now marks descriptors above
+standard error close-on-exec before starting workers. Each handover still
+passes the control channel, listener, lock and PTYs explicitly.
+The sweep uses `/dev/fd` on macOS and `/proc/self/fd` on Linux. If the
+directory is unavailable, the daemon logs a warning and continues with
+its existing per-handle safeguards. The stripped safe macOS binary remained
+9,524,904 bytes.
+
+**Verification on macOS, 2026-12-12.** Three concurrent runs used seeds
+starting at 1. Across 2,100 cycles and 140 handovers, every tracked shell
+and predecessor exited. No daemon had a child at a completed checkpoint.
+Timings include the whole cycle and the resource sample.
+
+| Cycles | Handovers | Observed descriptors | Resident memory | Median / p95 cycle |
+|---|---|---|---|---|
+| 1,000 | None | 17 throughout | 12.4 to 38.9 MiB | 101 / 115 ms |
+| 1,000 | Every 25 cycles | 17 initially, 18 after the first handover, 15 from the second onward | 10.9–11.1 MiB immediately after handover, up to 33.4 MiB between handovers | 101 / 116 ms ordinary, 139 / 148 ms with handover |
+| 100 | Every cycle | 18 after the first handover, then 15 | 10.8–11.0 MiB | 128 / 138 ms |
+
+The uninterrupted daemon reached 18.3 MiB at 100 turns, 29.8 MiB at 500
+and 38.9 MiB at 1,000. The transcript grew on every turn.
+
+### Fixed and growing conversation history
+
+On 2026-12-12, two more pairs of local macOS runs used the same seeded
+inputs, shell activity and approval decisions within each pair. Each run
+kept a single daemon for 1,000 cycles. To repeat, use
+`zig build soak -- 1000 1001 1 fixed` and
+`zig build soak -- 1000 1001 1 growing`, then change the seed to 1001.
+The runner now reads first-round context counters after replay. Memory
+values below are daemon resident memory in MiB.
+
+| Seeds | History | Turn 1 | Turn 250 | Turn 500 | Turn 1,000 | Median of last 100 | Prior blocks at turn 1,000 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 1–1,000 | fixed | 13.0 | 17.5 | 17.8 | 16.9 | 16.9 | 0 |
+| 1–1,000 | growing | 12.8 | 25.6 | 32.1 | 38.5 | 38.3 | 12,071 |
+| 1,001–2,000 | fixed | 12.7 | 17.2 | 17.2 | 17.2 | 17.2 | 0 |
+| 1,001–2,000 | growing | 12.7 | 26.8 | 31.4 | 38.0 | 37.9 | 11,961 |
+
+All 4,000 checkpoints had 17 descriptors and zero remaining direct
+children. Every fixed-history turn loaded zero prior blocks and bytes.
+Both modes wrote durable logs and reused the shell tab. Fixed mode also
+archived each completed conversation and created a new one for the next
+turn. Its memory levelled off despite the growing archive.
+
+### Context memory profile
+
+On 2026-12-12, the growing conversation left roughly 20 MiB more resident
+on macOS, while both modes returned to 6.4–6.6 MiB of live heap after
+cleanup. Most of the temporary allocation happened during history loading.
+
+| First seed and history | Before load | After load | Messages assembled | Body encoded | Both arenas freed | Idle RSS |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 fixed | 6.1 | 6.1 | 6.1 | 6.2 | 6.6 | 17.9 |
+| 1 growing | 5.8 | 21.8 | 26.1 | 26.1 | 6.4 | 39.4 |
+| 1 growing, preallocated | 5.8 | 12.4 | 16.8 | 16.8 | 6.4 | 96.2 |
+| 1001 fixed | 6.1 | 6.1 | 6.1 | 6.2 | 6.6 | 18.5 |
+| 1001 growing | 6.1 | 22.0 | 26.4 | 26.4 | 6.6 | 38.4 |
+| 1001 growing, preallocated | 5.8 | 12.4 | 16.7 | 16.7 | 6.4 | 89.3 |
+
+Values are MiB at turn 1,000. Temporary probes in [runTurn](../src/daemon/loop.zig)
+read live heap bytes across all malloc zones with `malloc_zone_statistics`.
+The assembly and encoding samples cover the first request. The final column
+is the soak runner's resident memory sample after replay and shell exit.
+Repeat the paired runs above with 1,001 cycles and a handover interval of
+1,002. On the extra turn, `malloc_zone_pressure_relief(null, 0)` reported
+zero bytes released in all six runs. Only the idle sample is available in
+the ordinary soak. The probes and allocation experiment stayed in a
+disposable build. We discarded a separate estimate of arena usage from
+internal offsets because it sometimes exceeded the reported capacity.
+
+In a separate seed-1 pair, each daemon paused just after freeing both
+arenas on turn 1,000 for a `vmmap -summary` snapshot. Both showed 6.6 MiB
+allocated. Empty small and large malloc regions still had 13.2 MiB
+resident with growing history versus 64 KiB with fixed history. This
+directly accounts for much of the 20.4 MiB gap in that pair. The map
+does not assign every remaining page to a specific allocation.
+
+On turn 1,000 starting at seed 1, the [loader](../src/daemon/store.zig) read 1,070,021 bytes of
+JSON across 12,071 rows. Each decoded block occupies 152 bytes before
+variable-length data. The array grew to 14,048 slots (2.04 MiB). Its
+previous buffers totalled another 4.06 MiB. Row data and the array share a
+turn arena, so replacing an array after allocating the next row leaves the
+previous buffer in the arena until cleanup. The history arena reached
+15.9 MiB of capacity. The first request of that turn contained 10,076 messages and
+609,103 encoded bytes.
+
+Preallocating the last sequence number plus 32 slots avoided array growth
+on these uncompacted histories. Both variants loaded identical row and
+byte counts on every turn. Preallocation saved about 9 MiB of live heap
+during loading but more than doubled idle RSS. Around turn 970 in the
+pair starting at seed 1001, `vmmap -summary` showed 43.4 MiB resident in empty large
+malloc regions with preallocation and 384 KiB with ordinary growth.
+
+### Bounded history buffer experiment
+
+In nine 1,000-turn macOS runs on 2026-12-12, reusing one block array
+per daemon cut median idle RSS by 7.0–8.6 MiB on long conversations.
+Full-cycle latency varied too much to claim a speedup.
+
+The baseline allocated the array and decoded bodies in the same turn
+arena. **Separate** moved only the array to the general allocator, freeing
+old arrays immediately and the last one at turn end. **Reuse** kept one
+empty array with at most 16,384 slots (2.38 MiB on arm64). A mutex
+protected checkout and return. Overlapping turns could allocate their own
+arrays without waiting for the first turn to finish. The daemon kept the
+larger eligible array. All variants freed the bodies at turn end.
+
+| First seed | Growing history | Idle RSS (MiB) | Live heap at request / cleanup (MiB) | Load (ms) | Cycle median / p95 (ms) |
+|---|---|---:|---:|---:|---:|
+| 1 | Baseline | 37.2 | 26.4 / 6.6 | 7.53 | 106 / 118 |
+| 1 | Separate | 33.7 | 14.6 / 6.6 | 7.18 | 105 / 119 |
+| 1 | Reuse | 30.2 | 14.1 / 8.4 | 7.14 | 106 / 122 |
+| 1001 | Baseline | 38.9 | 26.4 / 6.6 | 8.03 | 113 / 123 |
+| 1001 | Separate | 34.1 | 13.8 / 6.4 | 7.58 | 111 / 125 |
+| 1001 | Reuse | 30.3 | 14.2 / 9.1 | 7.30 | 111 / 122 |
+
+Use the [paired soak](#fixed-and-growing-conversation-history) without
+handovers. Run all three variants concurrently per seed. The table covers
+turns 901–1,000. Values are medians except for the nearest-rank p95.
+Temporary probes timed the loader using the awake clock and sampled
+malloc bytes in use after encoding the first request and after turn
+cleanup. These samples can miss short-lived peaks. The ordinary soak
+reports idle RSS and cycle time. Within each group, row and byte counts
+matched on every cycle. All 9,000 checkpoints had 16 descriptors and
+zero direct children. With fixed history starting at seed 1, the three
+idle medians were 18.0, 18.1 and 17.6 MiB. Cycle medians were 96–97 ms.
+
+**Trade-offs.** Separating the array accounts for most of the reduction
+during requests. Reuse saved a further 3.5–3.8 MiB of idle RSS but kept
+about 2 MiB more heap allocated. In a separate store test, compaction
+reduced the next load to two rows and the spare still held 14,048 slots
+(2.04 MiB). Growing from 14,048 to 14,049 rows took capacity to 21,074
+slots, so the daemon discarded that array on return. The cap limits
+retained space, never the number of rows a turn can load.
+
+Moving the array makes old slices unsafe after an append. The prototype
+reacquired the original prefix before rehydration and pruning. A loopback
+test forced growth in two overlapping sessions, one compacting and the
+other pruning. It checked the resulting summary, retained tail, prune
+frontier and separation between sessions.
+
+With the probes removed, 1,203 tests passed and one was skipped. All 63
+end-to-end scenarios passed, as did a ten-cycle soak with two handovers.
+The stripped safe binary remained 9,524,904 bytes.
+
+The prototype stayed outside the shipped build. For a production
+change, start by separating the array and keep the slice lifetime tests. Consider
+the single spare if the additional idle savings justify shared state and
+the retained space after compaction. Check Linux separately.
+
+## Baseline on 2026-12-12
+
+Revision `fe2bd03` on an Apple M5, macOS 27.2.1, arm64, Zig 0.17.1, Swift
+6.4.2 and Node 22.22.2. The stripped native build with `-Doptimize=safe`
+and `-Dembedded-sqlite=true` weighed 9,524,904 bytes (9.08 MiB). All workload
+data was synthetic. Each run used private home, configuration, state, temp
+and socket paths. No installed daemon, existing transcripts or paid model
+calls were involved.
+
+### Daemon shutdown
+
+**Reproduced after the success reply.** Start a child process with
+`marlin daemon --ready-stdout`, wait for its ready byte and complete the authenticated
+hello. Create one idle `local/testing` session via `session_create`. Without
+subscribing to it, send `shutdown`, read the acknowledgement and wait for
+the child. Both safe and debug builds aborted with SIGABRT after reporting a
+segmentation fault. An empty safe daemon exited 0. SIGTERM also reproduced
+the crash with a loaded session.
+
+The debug stack identified the lifetime error. In
+[daemon.zig](../src/daemon/daemon.zig), `shutdownCleanup` drains and
+deinitializes `agent_waits` at lines 5674–5675. It later calls
+`destroySession` at line 5768, which calls `resolveAgentWaits` at line 3000.
+That function reads the deinitialized list in
+[agent_tools.zig](../src/daemon/agent_tools.zig) at lines 325–326.
+Keep the list valid through the last consumer while still waking parked
+tasks before joining turn threads.
+
+The failed shutdown left the socket path behind. The database passed
+`PRAGMA quick_check` and the next daemon listed the same session ID. This
+probe did not exercise an in-flight turn. The
+[e2e cleanup check](../src/testing/e2e_runner.zig) at lines 710–733 checks
+that the process group disappears. A crash satisfies that check too.
+
+### Client compatibility
+
+Passed messages from [Zig's encoder](../src/core/proto.zig) directly to
+[MarlinCore's decoder](../ios/MarlinCore/Sources/MarlinCore/Protocol.swift)
+and sent Swift-encoded actions back through Zig's `ClientMsg` decoder.
+[The web bridge](../src/client/web.zig) forwards event names unchanged
+and validates actions with the same decoder. These were codec checks on
+macOS. Device pairing, networking and SwiftUI rendering remain untested.
+
+| Flow | Observed result |
+|---|---|
+| Session list and lifecycle | Swift returned `unknown` for `session_list_result`, `session_created`, `session_remove`, `status` and `session_recap`. The initial list is under `session_list_result.sessions`. Swift expects `sessions.list`. |
+| Prompts | Swift returned `unknown` for `approval_request` and `question_request`. It expects `approval_req` and `question_req`. |
+| Replies | Zig rejected Swift's `call_id` in place of `approval_id` or `question_id`. The [approval card](../ios/MarlinApp/Views/ApprovalCardView.swift) sends `once`, `always` or `deny`. Zig accepts `granted` or `denied`. The web encoder's approval and question replies decoded successfully. |
+| Create and permissions | Zig rejected a create request with a directory and no model, and a permissions change with `mode` instead of `approvals`. Creation with both directory and model decoded. |
+| Optional parameters | Zig accepted a compact request but lost its focus text (`instructions`). The Swift runtime and autocompact encoders also produced unset `value` fields after Zig decoding. Test the decoded values as well as acceptance. |
+| Controls | Swift recognized a text delta, replay completion and an empty queue. Zig decoded plain input, unqueue and interrupt. |
+
+The [Swift lifecycle test](../ios/MarlinCore/Tests/MarlinCoreTests/SessionStoreTests.swift)
+constructs the approval in memory. Add examples generated by the production
+serializers and exercise both readers, including large session IDs and
+distinct approval and tool-call IDs. Keep unknown future events ignorable.
+
+### Session count and drawing
+
+Fresh daemon startup to its ready byte took **24.33 ms median, 27.41 ms
+at the 95th percentile** over 50 fresh state directories with warm OS caches.
+Discovery and network blocklists were disabled, with no external extensions.
+
+Each timing cell below is **median / 95th percentile in milliseconds**.
+The last column shows resident memory in MiB for **daemon / terminal client**
+after the switches and pages, while still attached.
+
+| Open roots | Blocks per populated root | `marlin ls` | Attach | Switch tab | Page up/down | Memory |
+|---:|---:|---:|---:|---:|---:|---:|
+| 2 | 100 | 5.30 / 7.69 | 18.73 / 25.29 | 0.38 / 0.50 | 0.14 / 0.15 | 11.2 / 11.9 |
+| 2 | 10,000 | 4.61 / 5.15 | 21.58 / 25.67 | 0.41 / 0.94 | 0.14 / 0.16 | 11.4 / 11.9 |
+| 50 | 10,000 | 5.35 / 6.75 | 22.70 / 27.21 | 0.43 / 0.76 | 0.17 / 0.18 | 11.5 / 12.1 |
+| 250 | 10,000 | 9.86 / 10.70 | 25.09 / 31.91 | 5.18 / 6.16 | 2.48 / 2.55 | 13.0 / 12.5 |
+| 1,000 | 10,000 | 61.33 / 65.02 | 31.33 / 37.69 | 253.03 / 263.87 | 126.83 / 258.16 | 15.8 / 14.0 |
+
+**How to repeat the comparison**
+
+1. Initialize an isolated database, shut down, and seed idle root rows with
+   explicit tab order and a common working directory. Populate only the
+   first two with alternating short user and assistant text blocks, one
+   pair per turn, each with a unique visible marker. Leave the rest empty.
+2. Start a fresh daemon for each row. Use a local 120×36 pseudo-terminal
+   with xterm colors and an immediate device-attributes reply. Measure
+   process start through exit for `ls`. For `attach <handle>`, stop at the
+   end of the first frame containing the latest block in the requested tab.
+   The catalog may still be loading then.
+3. Use 50 listings and 50 attaches per row. In the last client alternate
+   Alt+2 and Alt+1 for 100 switches, then Page Up and Page Down for 100
+   pages. Time from writing each key to the end of the frame with the
+   expected transcript marker. Exclude one warm-up per operation or pair.
+   Use nearest-rank percentiles. Read resident memory with `ps` at the
+   end. These are local frame delivery times and short-run memory samples.
+   Neither terminal pixel rendering nor long-run memory growth was measured.
+
+Paging near the tail stayed cheap even at 10,000 stored blocks. The
+[terminal](../src/client/tui.zig) initially requests 96 blocks and keeps a
+384-block window. The expensive dimension was the number of open roots.
+
+In a separate one-second macOS sample of the debug client paging at 250
+roots, 168 of 226 samples inside `drawTabBar` were in `sessionSummary`
+under `tabActivity`. [layoutTabBar](../src/client/draw.zig) computes activity
+for every root before clipping the strip. Each root scans every session,
+and `sessionBelongsToTree` searches the list again for each nonmatch.
+Even without children, that is cubic work per redraw. Try computing activity
+once per root using indexed parent lookups. Measure the cost in memory
+and check the [existing tab behavior tests](../src/client/tui_test.zig).
+The cause of the separate `ls` slowdown remains unprofiled.
+
+### Verification
+
+| Check | Result at the baseline revision |
+|---|---|
+| `zig build fmt-check` | Passed |
+| `zig build test` | 1,204 passed, one skipped |
+| `zig build e2e` | All 61 scenarios passed |
+| `zig build tty-test` | Passed the unfiltered 10-scenario suite |
+| `zig build web-test` | 37 passed |
+| `swift test --package-path ios/MarlinCore` | 17 passed |
+| `zig build converge` | Failed authentication with the inherited bridge token. Passed with `env -u MARLIN_BRIDGE_TOKEN zig build converge`. |
+
+The [convergence script](../src/testing/reboot_convergence.sh) inherits
+the parent environment. [attach.zig](../src/client/attach.zig) prefers a
+bridge token over the private test daemon's socket token. Isolate the test
+environment at the runner boundary. The successful run compared persisted
+block sequences, kinds and bodies on one scripted reboot and crash path.
+It gives no assurance about clean process exit or all other durable state.
+
+Linux, live vendors, multi-day runs, WAN latency and a physical iOS device
+remain outside this baseline. The [CI workflow](../.github/workflows/ci.yml)
+does not currently invoke the Swift or web suites.

@@ -844,6 +844,7 @@ pub const Daemon = struct {
         errdefer if (handover_fd) |fd| if (!ready_reported)
             handover.send(gpa, fd, handover.Report{ .failed = .{ .msg = "startup failed; see the daemon log" } }) catch {};
         if (handover_fd) |fd| {
+            sealInheritedDescriptors(io) catch |err| std.log.warn("could not mark inherited descriptors close-on-exec: {t}", .{err});
             setCloseOnExec(fd) catch {};
             incoming = try handover.readState(gpa, &incoming_reader.?);
             // e2e: a successor that fails before it is ready.
@@ -5672,7 +5673,8 @@ pub const Daemon = struct {
         self.shells = .empty;
         // Nobody is left to answer: parked native turns and bridge tasks get told.
         while (self.agent_waits.pop()) |w| self.finishAgentTool(w.reply, "error: Marlin is shutting down", .err);
-        self.agent_waits.deinit(self.gpa);
+        // destroySession still checks the drained list for waiters.
+        defer self.agent_waits.deinit(self.gpa);
         {
             var bit = self.sessions.valueIterator();
             while (bit.next()) |sp| {
@@ -5946,6 +5948,26 @@ pub fn acquireInstanceLock(io: Io, path: []const u8) !Io.File {
 /// thread turns that byte into the ordinary .shutdown dispatcher event, so a
 /// signal shuts down through exactly the code path /quit and reboot use.
 var shutdown_pipe_write = std.atomic.Value(i32).init(-1);
+
+/// Zig's threaded process launcher caches a /dev/null descriptor for
+/// ignored stdio. It can cross exec alongside the handover files, adding
+/// one descriptor per generation. Before starting any workers, keep all
+/// inherited handles local. The next handover explicitly passes its own
+/// listener, lock, control channel and PTYs via inherit_files.
+fn sealInheritedDescriptors(io: Io) !void {
+    const path = switch (builtin.os.tag) {
+        .macos => "/dev/fd",
+        .linux => "/proc/self/fd",
+        else => return,
+    };
+    var dir = try Io.Dir.openDirAbsolute(io, path, .{ .iterate = true });
+    defer dir.close(io);
+    var it = dir.iterate();
+    while (try it.next(io)) |entry| {
+        const fd = std.fmt.parseInt(std.posix.fd_t, entry.name, 10) catch continue;
+        if (fd > 2) try setCloseOnExec(fd);
+    }
+}
 
 fn setCloseOnExec(fd: std.posix.fd_t) !void {
     while (true) switch (std.posix.errno(std.posix.system.fcntl(

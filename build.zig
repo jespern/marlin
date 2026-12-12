@@ -393,6 +393,27 @@ pub fn build(b: *std.Build) void {
     const e2e_step = b.step("e2e", "Run end-to-end scenarios (real binary, fake provider)");
     e2e_step.dependOn(&e2e_cmd.step);
 
+    const fuzz_cmd = b.addRunArtifact(e2e_runner);
+    fuzz_cmd.addArtifactArg(exe);
+    fuzz_cmd.addArg("--fuzz");
+    fuzz_cmd.addPassthruArgs();
+    fuzz_cmd.has_side_effects = true;
+    b.step("fuzz", "Randomized session lifecycle and recovery checks (optional seed and case count)").dependOn(&fuzz_cmd.step);
+
+    for ([_]struct { name: []const u8, description: []const u8 }{
+        .{ .name = "fuzz-live", .description = "Randomized turns, steering, approvals and shell handovers (optional seed and case count)" },
+        .{ .name = "soak", .description = "Repeat turns on one store and measure resources (cycles, handover interval, seed, growing|fixed)" },
+    }) |mode| {
+        const cmd = b.addRunArtifact(e2e_runner);
+        cmd.addArtifactArg(exe);
+        cmd.addArtifactArg(fakeprov);
+        cmd.addDirectoryArg(b.path("src/testing/scenarios"));
+        cmd.addArg(b.fmt("--{s}", .{mode.name}));
+        cmd.addPassthruArgs();
+        cmd.has_side_effects = true;
+        b.step(mode.name, mode.description).dependOn(&cmd.step);
+    }
+
     // ---- real-TTY end-to-end tests (real binary inside real POSIX PTY + libghostty-vt) ----
     const shell_pty_module = b.createModule(.{
         .root_source_file = b.path("src/daemon/shell_pty.zig"),

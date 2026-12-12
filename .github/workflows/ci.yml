@@ -51,6 +51,11 @@ jobs:
       - name: End-to-end scenarios
         run: zig build e2e
 
+      - name: Repeated handover and process cleanup with growing and fixed history
+        run: |
+          zig build soak -- 6 2 1
+          zig build soak -- 6 2 1 fixed
+
       - name: Real-TTY end-to-end scenarios
         run: zig build tty-test
 

@@ -1,0 +1,36 @@
+{
+  "steps": [
+    {
+      "expect_contains": [
+        "live turn"
+      ],
+      "pause_after_events": 1,
+      "sse": [
+        "{\"choices\":[{\"delta\":{\"content\":\"working\\n\"}}]}",
+        "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"live_call\",\"function\":{\"name\":\"bash\",\"arguments\":\"{\\\"command\\\": \\\"printf ran >> live-effect\\\"}\"}}]}}]}",
+        "{\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}",
+        "[DONE]"
+      ]
+    },
+    {
+      "expect_contains": [
+        "live_call",
+        "keep-stream",
+        "keep-approval"
+      ],
+      "expect_not_contains": [
+        "drop-stream",
+        "drop-approval"
+      ],
+      "sse": [
+        "{\"choices\":[{\"delta\":{\"content\":\"turn complete\"}}]}",
+        "{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}",
+        "[DONE]"
+      ]
+    }
+  ],
+  "check": {
+    "argv": [],
+    "live_seed": 1
+  }
+}
