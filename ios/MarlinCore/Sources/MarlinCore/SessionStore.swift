@@ -137,8 +137,18 @@ public final class SessionStore {
     public private(set) var blobCache: [String: Data] = [:]
 
     // Per-session composer state
-    private var drafts: [UInt64: String] = [:]
-    private var stagedBySession: [UInt64: [StagedAttachment]] = [:]
+    private struct DraftKey: Hashable {
+        let host: String?
+        let sid: UInt64
+    }
+
+    private var draftKey: DraftKey? {
+        selectedSessionID.map { DraftKey(host: activeHost?.id, sid: $0) }
+    }
+    private var drafts: [DraftKey: String] = [:]
+    private var stagedBySession: [DraftKey: [StagedAttachment]] = [:]
+    private var revisions: [DraftKey: UInt64] = [:]
+    private var transcriptRevision: UInt64 = 0
 
     private let hostStore: HostStore
     private let urlSession: URLSession
@@ -163,28 +173,31 @@ public final class SessionStore {
     }
 
     public var currentDraft: String {
-        get { selectedSessionID.flatMap { drafts[$0] } ?? "" }
+        get { draftKey.flatMap { drafts[$0] } ?? "" }
         set {
-            guard let sid = selectedSessionID else { return }
-            drafts[sid] = newValue
+            guard let key = draftKey else { return }
+            drafts[key] = newValue
+            revisions[key, default: 0] &+= 1
         }
     }
 
     public var stagedAttachments: [StagedAttachment] {
-        selectedSessionID.flatMap { stagedBySession[$0] } ?? []
+        draftKey.flatMap { stagedBySession[$0] } ?? []
     }
 
     public func addStagedAttachment(_ item: StagedAttachment) {
-        guard let sid = selectedSessionID else { return }
-        var list = stagedBySession[sid] ?? []
+        guard let key = draftKey else { return }
+        var list = stagedBySession[key] ?? []
         guard list.count < 4 else { return }
         list.append(item)
-        stagedBySession[sid] = list
+        stagedBySession[key] = list
+        revisions[key, default: 0] &+= 1
     }
 
     public func removeStagedAttachment(id: UUID) {
-        guard let sid = selectedSessionID else { return }
-        stagedBySession[sid]?.removeAll(where: { $0.id == id })
+        guard let key = draftKey else { return }
+        revisions[key, default: 0] &+= 1
+        stagedBySession[key]?.removeAll(where: { $0.id == id })
     }
 
     public func dismissError() {
@@ -263,21 +276,23 @@ public final class SessionStore {
     // MARK: - User actions
 
     public func sendPrompt(text: String, immediate: Bool = false) async {
-        guard let sid = selectedSessionID, let client else { return }
+        guard let key = draftKey, let client else { return }
+        let sid = key.sid
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let staged = stagedBySession[sid] ?? []
+        let staged = stagedBySession[key] ?? []
         guard !trimmed.isEmpty || !staged.isEmpty else { return }
 
+        revisions[key, default: 0] &+= 1
+        let revision = revisions[key]
+        drafts[key] = ""
         if trimmed.hasPrefix("/") && staged.isEmpty {
             await handleSlashCommand(trimmed, sid: sid)
-            drafts[sid] = ""
             return
         }
 
         let reqID = allocRequestID()
         let uploads = staged.map { $0.toUpload() }
-        drafts[sid] = ""
-        stagedBySession[sid] = []
+        stagedBySession[key] = []
         optimisticInputs.append(OptimisticInput(id: reqID, text: trimmed, attachmentCount: uploads.count))
 
         do {
@@ -290,9 +305,11 @@ public final class SessionStore {
             ))
         } catch {
             optimisticInputs.removeAll(where: { $0.id == reqID })
-            drafts[sid] = text
-            stagedBySession[sid] = staged
-            bannerError = error.localizedDescription
+            if revisions[key] == revision {
+                drafts[key] = text
+                stagedBySession[key] = staged
+            }
+            if draftKey == key { bannerError = error.localizedDescription }
         }
     }
 
@@ -407,17 +424,19 @@ public final class SessionStore {
               !loadingOlderHistory,
               let client
         else { return }
+        let revision = transcriptRevision
         loadingOlderHistory = true
-        defer { loadingOlderHistory = false }
+        defer { if transcriptRevision == revision { loadingOlderHistory = false } }
         do {
             let page = try await client.historyPage(sid: sid, before: before)
+            guard transcriptRevision == revision, oldestSeq == before else { return }
             prependBlocks(page.blocks)
             hasOlderHistory = page.hasOlder
             if let seq = page.oldestSeq {
                 oldestSeq = seq
             }
         } catch {
-            bannerError = error.localizedDescription
+            if transcriptRevision == revision { bannerError = error.localizedDescription }
         }
     }
 
@@ -719,6 +738,7 @@ public final class SessionStore {
                     applyMessage(message)
                 }
             } catch MarlinClientError.unauthenticated {
+                guard !Task.isCancelled else { return }
                 if let hostID = activeHost?.id {
                     hostStore.setToken(nil, for: hostID)
                 }
@@ -743,6 +763,8 @@ public final class SessionStore {
     }
 
     private func clearActiveTranscript() {
+        transcriptRevision &+= 1
+        loadingOlderHistory = false
         blocks = []
         hasOlderHistory = false
         oldestSeq = nil

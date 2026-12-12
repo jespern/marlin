@@ -153,6 +153,66 @@ struct WireTests {
     }
 }
 
+private final class DelayedProtocol: URLProtocol {
+    struct Pending: @unchecked Sendable { let response: DelayedProtocol }
+    static let ready = AsyncStream<Void>.makeStream()
+    static let held = AsyncStream<Pending>.makeStream()
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        switch request.url!.path {
+        case "/connection": finish(try! JSONEncoder().encode(ConnectionInfo(paired: true)))
+        case "/events": Self.ready.continuation.yield(())
+        default: Self.held.continuation.yield(Pending(response: self))
+        }
+    }
+
+    func finish(_ bytes: Data, status: Int = 200) {
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: bytes)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+extension WireTests {
+    @Test("Delayed history and send errors cannot replace the next session or draft", .timeLimit(.minutes(1)))
+    @MainActor
+    func delayedResponses() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [DelayedProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let suite = "marlin.delayed.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SessionStore(hostStore: HostStore(defaults: defaults, tokenStore: InMemoryTokenStore()), urlSession: session)
+        store.connect(to: HostConfig(name: "test", lanURLString: "https://marlin.invalid"))
+        defer { store.disconnect() }
+        for await _ in DelayedProtocol.ready.stream { break }
+        store.selectSession(1)
+        store.applyMessage(.replayDone(sid: 1, hasOlder: true, oldestSeq: 90))
+        let page = Task { await store.loadOlderHistory() }
+        var pending = DelayedProtocol.held.stream.makeAsyncIterator()
+        let history = await pending.next()
+        store.selectSession(2)
+        store.applyMessage(.replayDone(sid: 2, hasOlder: true, oldestSeq: 100))
+        let reply = try JSONEncoder().encode(["replay_done": ["sid": 1, "oldest_seq": 10]])
+        history?.response.finish(Data("data: ".utf8) + reply + Data("\n\n".utf8))
+        await page.value
+        #expect(store.oldestSeq == 100)
+        #expect(store.hasOlderHistory)
+        store.currentDraft = "sent"
+        let send = Task { await store.sendPrompt(text: "sent") }
+        let request = await pending.next()
+        store.currentDraft = "new work"
+        request?.response.finish(Data(), status: 500)
+        await send.value
+        #expect(store.currentDraft == "new work")
+    }
+}
+
 // Only installed on the prompt test's private URLSession.
 private final class ReplyProtocol: URLProtocol {
     static let ready = AsyncStream<Void>.makeStream()
