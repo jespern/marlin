@@ -7,6 +7,7 @@ public enum MarlinClientError: Error, LocalizedError, Equatable, Sendable {
     case unauthenticated
     case badStatus(Int, String)
     case network(String)
+    case daemon(String)
     case decode(String)
     case shellClosed
 
@@ -17,6 +18,7 @@ public enum MarlinClientError: Error, LocalizedError, Equatable, Sendable {
         case let .badStatus(code, message):
             return message.isEmpty ? "HTTP \(code)" : message
         case let .network(message): return message
+        case let .daemon(message): return message
         case let .decode(message): return "Protocol decode error: \(message)"
         case .shellClosed: return "Shell connection closed"
         }
@@ -84,7 +86,9 @@ public struct MarlinClient: Sendable {
             throw Self.statusError(http.statusCode, data)
         }
         guard !data.isEmpty else { return nil }
-        return try? DaemonMessage.decode(from: data)
+        let message = try DaemonMessage.decode(from: data)
+        if case let .err(error) = message { throw MarlinClientError.daemon(error.msg) }
+        return message
     }
 
     public func fetchBlob(hash: String) async throws -> (data: Data, mimeType: String?) {

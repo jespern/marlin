@@ -3,7 +3,7 @@ import SwiftUI
 
 struct ApprovalCardView: View {
     let approval: ApprovalRequest
-    let onDecide: (String) -> Void
+    let onDecide: (ApprovalDecision) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -20,8 +20,8 @@ struct ApprovalCardView: View {
                     .foregroundStyle(MarlinTheme.yellow)
             }
 
-            if !approval.summary.isEmpty {
-                Text(approval.summary)
+            if !approval.argsJSON.isEmpty {
+                Text(approval.argsJSON)
                     .font(.system(.caption, design: .monospaced))
                     .foregroundStyle(MarlinTheme.code)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -31,20 +31,14 @@ struct ApprovalCardView: View {
             }
 
             HStack(spacing: 8) {
-                Button("Approve") { onDecide("once") }
+                Button("Approve") { onDecide(.granted) }
                     .buttonStyle(.borderedProminent)
                     .tint(MarlinTheme.green)
                     .foregroundStyle(MarlinTheme.bg)
 
-                if approval.allowAlways {
-                    Button("Always") { onDecide("always") }
-                        .buttonStyle(.bordered)
-                        .tint(MarlinTheme.accent)
-                }
-
                 Spacer()
 
-                Button("Deny", role: .destructive) { onDecide("deny") }
+                Button("Deny", role: .destructive) { onDecide(.denied) }
                     .buttonStyle(.bordered)
                     .tint(MarlinTheme.red)
             }
@@ -129,7 +123,6 @@ struct QuestionCardView: View {
     private func submitCustom() {
         let trimmed = customAnswer.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        customAnswer = ""
         onAnswer(trimmed)
     }
 }

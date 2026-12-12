@@ -649,3 +649,41 @@ test "lifecycle notifications require explicit hello opt-in" {
     const notice = try decode(DaemonMsg, arena.allocator(), wire);
     try std.testing.expect(notice == .daemon_stopping);
 }
+
+test "the daemon still emits the messages consumed by iOS WireTests" {
+    var memory = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer memory.deinit();
+    const arena = memory.allocator();
+    var lines = std.mem.tokenizeScalar(u8, @embedFile("../testing/fixtures/ios_events.ndjson"), '\n');
+    while (lines.next()) |line| {
+        const event = try decode(DaemonMsg, arena, line);
+        try std.testing.expectEqualStrings(line, std.mem.trimEnd(u8, try encode(arena, event), "\n"));
+    }
+}
+
+test "iOS actions decode as the intended daemon requests" {
+    var memory = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer memory.deinit();
+    const arena = memory.allocator();
+    const sid = 12_345_678_901_234_567_890;
+    const expected = [_]ClientMsg{
+        .{ .session_create = .{ .cwd = "/work", .model = "" } },
+        .{ .session_create = .{ .cwd = "/work", .model = "local/testing" } },
+        .{ .approve = .{ .sid = sid, .approval_id = "713", .decision = .granted } },
+        .{ .approve = .{ .sid = sid, .approval_id = "713", .decision = .denied } },
+        .{ .question_answer = .{ .sid = sid, .question_id = "714", .answer = "B" } },
+        .{ .session_set_approvals = .{ .sid = 88, .approvals = "auto" } },
+        .{ .session_set_approvals = .{ .sid = 88, .approvals = "default" } },
+        .{ .session_compact = .{ .sid = 88, .instructions = "keep the tests" } },
+        .{ .session_runtime = .{ .sid = 88, .value = "12s" } },
+        .{ .session_autocompact = .{ .sid = 88, .value = "300k" } },
+        .{ .model_list = .{} },
+    };
+    var lines = std.mem.tokenizeScalar(u8, @embedFile("../testing/fixtures/ios_actions.ndjson"), '\n');
+    for (expected) |action| {
+        const line = lines.next() orelse return error.MissingAction;
+        const parsed = try decode(ClientMsg, arena, line);
+        try std.testing.expectEqualStrings(try encode(arena, action), try encode(arena, parsed));
+    }
+    try std.testing.expect(lines.next() == null);
+}

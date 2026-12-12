@@ -20,12 +20,15 @@ struct SessionStoreTests {
         #expect(store.selectedSessionID == 20)
 
         // Background session finishes -> marked unread-done
-        store.applyMessage(.state(sid: 10, state: "idle", contextUsed: nil, contextLimit: nil))
+        store.applyMessage(.state(sid: 10, state: "idle", pause: nil))
         #expect(store.unreadDone.contains(10))
 
         // Live streaming deltas accumulate then clear on finalized assistant_msg block
         store.applyMessage(.delta(sid: 20, text: "Hel"))
         store.applyMessage(.delta(sid: 20, text: "lo"))
+        #expect(store.liveAssistantText == "Hello")
+        // A reconnect replays the whole in-progress message.
+        store.applyMessage(.delta(sid: 20, text: "Hello", replace: true))
         #expect(store.liveAssistantText == "Hello")
 
         let b1 = DurableBlock(id: 1, sessionId: 20, turnId: 1, seq: 1, ts: 1, body: .toolCall(callId: "c1", name: "bash", argsJson: #"{"cmd":"zig test"}"#))
@@ -67,11 +70,12 @@ struct SessionStoreTests {
         let store = SessionStore(hostStore: HostStore(defaults: defaults, tokenStore: InMemoryTokenStore()))
         store.applyMessage(.sessions([SessionSummary(sid: 5, title: "five", state: "running")]))
 
-        let req = ApprovalRequest(sid: 5, callId: "a1", tool: "bash", summary: "rm -rf build", allowAlways: true)
+        let req = ApprovalRequest(sid: 5, approvalId: "42", callId: "a1", tool: "bash", argsJSON: "")
         store.applyMessage(.approvalReq(req))
         #expect(store.pendingApproval == req)
 
-        store.applyMessage(.state(sid: 5, state: "running", contextUsed: 1000, contextLimit: 200000))
+        store.applyMessage(.state(sid: 5, state: "running", pause: nil))
+        store.applyMessage(.metadata(sid: 5, contextUsed: 1000, contextLimit: 200000))
         #expect(store.pendingApproval == nil)
         #expect(store.selectedSession?.contextUsed == 1000)
     }

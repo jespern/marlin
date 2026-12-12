@@ -27,11 +27,18 @@ Then run `/web enable` and `/web pair` in Marlin. The daemon advertises `web_por
 Requires Xcode 16+ (tested with Xcode 27.2 / iOS 27.2 SDK) and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
 
 ```bash
-# Run core protocol, SGR, Markdown, Bonjour, and store tests on macOS
-cd ios/MarlinCore && swift test
+# Run from the repository root on macOS
+swift test --package-path ios/MarlinCore
+zig build test
 
 # Generate Marlin.xcodeproj and open in Xcode
 cd ios && xcodegen generate && open Marlin.xcodeproj
 ```
+
+The suites share [daemon events](../src/testing/fixtures/ios_events.ndjson)
+and [client actions](../src/testing/fixtures/ios_actions.ndjson). When
+changing the protocol, generate events with Zig's `proto.encode` and actions
+with Swift's `ClientMessage.encode()`. Run both suites to check what each
+side sends and how its peer reads the fields.
 
 Select your Apple Developer Team in Signing & Capabilities and run on your iPhone or iPad.

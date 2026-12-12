@@ -16,7 +16,7 @@ public struct SessionSummary: Codable, Identifiable, Equatable, Sendable {
     public var shellCwd: String?
     public var planMode: Bool?
     public var sandbox: Bool?
-    public var approvals: String?
+    public var fullAccess: Bool?
     public var effort: String?
     public var contextUsed: UInt64?
     public var contextLimit: UInt64?
@@ -38,8 +38,8 @@ public struct SessionSummary: Codable, Identifiable, Equatable, Sendable {
         case shellId = "shell_id"
         case shellCwd = "shell_cwd"
         case planMode = "plan_mode"
-        case sandbox
-        case approvals
+        case sandbox = "sandboxed"
+        case fullAccess = "full_access"
         case effort
         case contextUsed = "context_used"
         case contextLimit = "context_limit"
@@ -61,7 +61,7 @@ public struct SessionSummary: Codable, Identifiable, Equatable, Sendable {
         shellCwd: String? = nil,
         planMode: Bool? = nil,
         sandbox: Bool? = nil,
-        approvals: String? = nil,
+        fullAccess: Bool? = nil,
         effort: String? = nil,
         contextUsed: UInt64? = nil,
         contextLimit: UInt64? = nil,
@@ -81,7 +81,7 @@ public struct SessionSummary: Codable, Identifiable, Equatable, Sendable {
         self.shellCwd = shellCwd
         self.planMode = planMode
         self.sandbox = sandbox
-        self.approvals = approvals
+        self.fullAccess = fullAccess
         self.effort = effort
         self.contextUsed = contextUsed
         self.contextLimit = contextLimit
@@ -104,7 +104,7 @@ public struct SessionSummary: Codable, Identifiable, Equatable, Sendable {
         shellCwd = try c.decodeIfPresent(String.self, forKey: .shellCwd)
         planMode = try c.decodeIfPresent(Bool.self, forKey: .planMode)
         sandbox = try c.decodeIfPresent(Bool.self, forKey: .sandbox)
-        approvals = try c.decodeIfPresent(String.self, forKey: .approvals)
+        fullAccess = try c.decodeIfPresent(Bool.self, forKey: .fullAccess)
         effort = try c.decodeIfPresent(String.self, forKey: .effort)
         contextUsed = try c.decodeIfPresent(UInt64.self, forKey: .contextUsed)
         contextLimit = try c.decodeIfPresent(UInt64.self, forKey: .contextLimit)
@@ -454,55 +454,34 @@ public enum BlockBody: Codable, Equatable, Sendable {
 
 // MARK: - DaemonMsg (SSE events from /events and /history)
 
+public enum ApprovalDecision: String, Codable, Sendable {
+    case granted, denied
+}
+
 public struct ApprovalRequest: Codable, Equatable, Sendable {
     public let sid: UInt64
+    public let approvalId: String
     public let callId: String
     public let tool: String
-    public let summary: String
-    public let allowAlways: Bool
+    public let argsJSON: String
 
     enum CodingKeys: String, CodingKey {
-        case sid
+        case sid, tool
+        case approvalId = "approval_id"
         case callId = "call_id"
-        case tool, summary
-        case allowAlways = "allow_always"
-    }
-
-    public init(sid: UInt64, callId: String, tool: String, summary: String, allowAlways: Bool = true) {
-        self.sid = sid
-        self.callId = callId
-        self.tool = tool
-        self.summary = summary
-        self.allowAlways = allowAlways
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        sid = try c.decode(UInt64.self, forKey: .sid)
-        callId = try c.decode(String.self, forKey: .callId)
-        tool = try c.decodeIfPresent(String.self, forKey: .tool) ?? ""
-        summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
-        allowAlways = try c.decodeIfPresent(Bool.self, forKey: .allowAlways) ?? true
+        case argsJSON = "args_json"
     }
 }
 
 public struct QuestionRequest: Codable, Equatable, Sendable {
     public let sid: UInt64
-    public let callId: String
+    public let questionId: String
     public let question: String
     public let options: [String]
 
     enum CodingKeys: String, CodingKey {
-        case sid
-        case callId = "call_id"
-        case question, options
-    }
-
-    public init(sid: UInt64, callId: String, question: String, options: [String]) {
-        self.sid = sid
-        self.callId = callId
-        self.question = question
-        self.options = options
+        case sid, question, options
+        case questionId = "question_id"
     }
 }
 
@@ -519,12 +498,16 @@ public struct DaemonError: Codable, Equatable, Sendable {
 
 public enum DaemonMessage: Sendable {
     case sessions([SessionSummary])
+    case sessionCreated(sid: UInt64)
     case sessionUpsert(SessionSummary)
     case sessionRemoved(sid: UInt64)
     case block(sid: UInt64, block: DurableBlock)
-    case delta(sid: UInt64, text: String)
-    case reasoningDelta(sid: UInt64, text: String, commentary: Bool)
-    case state(sid: UInt64, state: String, contextUsed: UInt64?, contextLimit: UInt64?)
+    case delta(sid: UInt64, text: String, replace: Bool = false)
+    case reasoningDelta(sid: UInt64, text: String, commentary: Bool, replace: Bool = false)
+    case state(sid: UInt64, state: String, pause: String?)
+    case metadata(sid: UInt64, contextUsed: UInt64, contextLimit: UInt64)
+    case runtime(sid: UInt64, ms: UInt64)
+    case autocompact(sid: UInt64, tokens: UInt64)
     case approvalReq(ApprovalRequest)
     case questionReq(QuestionRequest)
     case queued(sid: UInt64, items: [QueuedInput])
@@ -537,39 +520,45 @@ public enum DaemonMessage: Sendable {
     case unknown
 
     private enum Key: String, CodingKey {
-        case sessions
+        case sessions = "session_list_result"
+        case sessionCreated = "session_created"
         case sessionUpsert = "session_upsert"
-        case sessionRemoved = "session_removed"
+        case sessionRemoved = "session_remove"
         case blk
         case delta
         case reasoningDelta = "reasoning_delta"
-        case state
-        case approvalReq = "approval_req"
-        case questionReq = "question_req"
+        case state = "status"
+        case metadata = "session_meta"
+        case runtime = "session_runtime_result"
+        case autocompact = "session_autocompact_result"
+        case approvalReq = "approval_request"
+        case questionReq = "question_request"
         case queued
         case replayDone = "replay_done"
         case historyPage = "history_page"
-        case models
+        case models = "model_list_result"
         case ok
         case err
-        case recap
+        case recap = "session_recap"
     }
 
-    private struct SessionsBox: Decodable { let list: [SessionSummary] }
+    private struct SessionsBox: Decodable { let sessions: [SessionSummary] }
     private struct UpsertBox: Decodable { let session: SessionSummary }
-    private struct RemovedBox: Decodable { let sid: UInt64 }
+    private struct SessionIDBox: Decodable { let sid: UInt64 }
     private struct BlockBox: Decodable { let sid: UInt64; let b: DurableBlock }
-    private struct DeltaBox: Decodable { let sid: UInt64; let text: String }
-    private struct ReasoningDeltaBox: Decodable { let sid: UInt64; let text: String; let commentary: Bool? }
+    private struct DeltaBox: Decodable { let sid: UInt64; let text: String; let replace: Bool? }
+    private struct ReasoningDeltaBox: Decodable { let sid: UInt64; let text: String; let commentary: Bool?; let replace: Bool? }
     private struct StateBox: Decodable {
         let sid: UInt64
         let state: String
-        let context_used: UInt64?
-        let context_limit: UInt64?
+        let pause: String?
     }
+    private struct MetadataBox: Decodable { let sid: UInt64; let context_used: UInt64; let context_limit: UInt64 }
+    private struct RuntimeBox: Decodable { let sid: UInt64; let max_runtime_ms: UInt64 }
+    private struct AutocompactBox: Decodable { let sid: UInt64; let tokens: UInt64 }
     private struct QueuedBox: Decodable { let sid: UInt64; let items: [QueuedInput] }
     private struct ReplayBox: Decodable { let sid: UInt64; let has_older: Bool?; let oldest_seq: UInt64? }
-    private struct ModelsBox: Decodable { let list: [String] }
+    private struct ModelsBox: Decodable { let models: [String] }
     private struct OkBox: Decodable { let request_id: UInt64? }
     private struct RecapBox: Decodable { let sid: UInt64; let text: String }
 
@@ -584,19 +573,27 @@ public enum DaemonMessage: Sendable {
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: Key.self)
             if let v = try c.decodeIfPresent(SessionsBox.self, forKey: .sessions) {
-                message = .sessions(v.list)
+                message = .sessions(v.sessions)
+            } else if let v = try c.decodeIfPresent(SessionIDBox.self, forKey: .sessionCreated) {
+                message = .sessionCreated(sid: v.sid)
             } else if let v = try c.decodeIfPresent(UpsertBox.self, forKey: .sessionUpsert) {
                 message = .sessionUpsert(v.session)
-            } else if let v = try c.decodeIfPresent(RemovedBox.self, forKey: .sessionRemoved) {
+            } else if let v = try c.decodeIfPresent(SessionIDBox.self, forKey: .sessionRemoved) {
                 message = .sessionRemoved(sid: v.sid)
             } else if let v = try c.decodeIfPresent(BlockBox.self, forKey: .blk) {
                 message = .block(sid: v.sid, block: v.b)
             } else if let v = try c.decodeIfPresent(DeltaBox.self, forKey: .delta) {
-                message = .delta(sid: v.sid, text: v.text)
+                message = .delta(sid: v.sid, text: v.text, replace: v.replace ?? false)
             } else if let v = try c.decodeIfPresent(ReasoningDeltaBox.self, forKey: .reasoningDelta) {
-                message = .reasoningDelta(sid: v.sid, text: v.text, commentary: v.commentary ?? false)
+                message = .reasoningDelta(sid: v.sid, text: v.text, commentary: v.commentary ?? false, replace: v.replace ?? false)
             } else if let v = try c.decodeIfPresent(StateBox.self, forKey: .state) {
-                message = .state(sid: v.sid, state: v.state, contextUsed: v.context_used, contextLimit: v.context_limit)
+                message = .state(sid: v.sid, state: v.state, pause: v.pause)
+            } else if let v = try c.decodeIfPresent(MetadataBox.self, forKey: .metadata) {
+                message = .metadata(sid: v.sid, contextUsed: v.context_used, contextLimit: v.context_limit)
+            } else if let v = try c.decodeIfPresent(RuntimeBox.self, forKey: .runtime) {
+                message = .runtime(sid: v.sid, ms: v.max_runtime_ms)
+            } else if let v = try c.decodeIfPresent(AutocompactBox.self, forKey: .autocompact) {
+                message = .autocompact(sid: v.sid, tokens: v.tokens)
             } else if let v = try c.decodeIfPresent(ApprovalRequest.self, forKey: .approvalReq) {
                 message = .approvalReq(v)
             } else if let v = try c.decodeIfPresent(QuestionRequest.self, forKey: .questionReq) {
@@ -608,7 +605,7 @@ public enum DaemonMessage: Sendable {
             } else if let v = try c.decodeIfPresent(ReplayBox.self, forKey: .historyPage) {
                 message = .historyPage(sid: v.sid, hasOlder: v.has_older ?? false, oldestSeq: v.oldest_seq)
             } else if let v = try c.decodeIfPresent(ModelsBox.self, forKey: .models) {
-                message = .models(v.list)
+                message = .models(v.models)
             } else if let v = try c.decodeIfPresent(OkBox.self, forKey: .ok) {
                 message = .ok(requestId: v.request_id)
             } else if let v = try c.decodeIfPresent(DaemonError.self, forKey: .err) {
@@ -626,21 +623,22 @@ public enum DaemonMessage: Sendable {
 
 public enum ClientMessage: Sendable {
     case input(sid: UInt64, text: String, requestId: UInt64, attachments: [AttachmentUpload] = [], immediate: Bool = false)
-    case approve(sid: UInt64, callId: String, decision: String)
-    case questionAnswer(sid: UInt64, callId: String, answer: String)
+    case approve(sid: UInt64, approvalId: String, decision: ApprovalDecision)
+    case questionAnswer(sid: UInt64, questionId: String, answer: String)
     case unqueue(sid: UInt64, id: UInt64, requestId: UInt64)
     case interrupt(sid: UInt64)
-    case sessionCreate(cwd: String? = nil, model: String? = nil)
+    case sessionCreate(cwd: String, model: String = "")
+    case modelList
     case sessionArchive(sid: UInt64)
     case sessionRename(sid: UInt64, title: String)
     case sessionSetModel(sid: UInt64, model: String)
     case sessionSetSandbox(sid: UInt64, enabled: Bool)
-    case sessionSetApprovals(sid: UInt64, mode: String)
+    case sessionSetApprovals(sid: UInt64, fullAccess: Bool)
     case sessionCompact(sid: UInt64, focus: String? = nil)
     case sessionSetPlanMode(sid: UInt64, enabled: Bool)
     case planClear(sid: UInt64)
-    case sessionAutocompact(sid: UInt64, tokens: UInt64?)
-    case sessionRuntime(sid: UInt64, ms: UInt64?)
+    case sessionAutocompact(sid: UInt64, value: String?)
+    case sessionRuntime(sid: UInt64, value: String?)
     case reboot(build: Bool = false)
 
     public func encode() throws -> Data {
@@ -657,15 +655,15 @@ public enum ClientMessage: Sendable {
             struct Envelope: Encodable { let input: Payload }
             return try encoder.encode(Envelope(input: .init(sid: sid, text: text, request_id: requestId, attachments: attachments, immediate: immediate)))
 
-        case let .approve(sid, callId, decision):
-            struct Payload: Encodable { let sid: UInt64; let call_id: String; let decision: String }
+        case let .approve(sid, approvalId, decision):
+            struct Payload: Encodable { let sid: UInt64; let approval_id: String; let decision: ApprovalDecision }
             struct Envelope: Encodable { let approve: Payload }
-            return try encoder.encode(Envelope(approve: .init(sid: sid, call_id: callId, decision: decision)))
+            return try encoder.encode(Envelope(approve: .init(sid: sid, approval_id: approvalId, decision: decision)))
 
-        case let .questionAnswer(sid, callId, answer):
-            struct Payload: Encodable { let sid: UInt64; let call_id: String; let answer: String }
+        case let .questionAnswer(sid, questionId, answer):
+            struct Payload: Encodable { let sid: UInt64; let question_id: String; let answer: String }
             struct Envelope: Encodable { let question_answer: Payload }
-            return try encoder.encode(Envelope(question_answer: .init(sid: sid, call_id: callId, answer: answer)))
+            return try encoder.encode(Envelope(question_answer: .init(sid: sid, question_id: questionId, answer: answer)))
 
         case let .unqueue(sid, id, requestId):
             struct Payload: Encodable { let sid: UInt64; let id: UInt64; let request_id: UInt64 }
@@ -677,8 +675,13 @@ public enum ClientMessage: Sendable {
             struct Envelope: Encodable { let interrupt: Payload }
             return try encoder.encode(Envelope(interrupt: .init(sid: sid)))
 
+        case .modelList:
+            struct Payload: Encodable {}
+            struct Envelope: Encodable { let model_list: Payload }
+            return try encoder.encode(Envelope(model_list: .init()))
+
         case let .sessionCreate(cwd, model):
-            struct Payload: Encodable { let cwd: String?; let model: String? }
+            struct Payload: Encodable { let cwd: String; let model: String }
             struct Envelope: Encodable { let session_create: Payload }
             return try encoder.encode(Envelope(session_create: .init(cwd: cwd, model: model)))
 
@@ -702,15 +705,15 @@ public enum ClientMessage: Sendable {
             struct Envelope: Encodable { let session_set_sandbox: Payload }
             return try encoder.encode(Envelope(session_set_sandbox: .init(sid: sid, enabled: enabled)))
 
-        case let .sessionSetApprovals(sid, mode):
-            struct Payload: Encodable { let sid: UInt64; let mode: String }
+        case let .sessionSetApprovals(sid, fullAccess):
+            struct Payload: Encodable { let sid: UInt64; let approvals: String }
             struct Envelope: Encodable { let session_set_approvals: Payload }
-            return try encoder.encode(Envelope(session_set_approvals: .init(sid: sid, mode: mode)))
+            return try encoder.encode(Envelope(session_set_approvals: .init(sid: sid, approvals: fullAccess ? "auto" : "default")))
 
         case let .sessionCompact(sid, focus):
-            struct Payload: Encodable { let sid: UInt64; let focus: String? }
+            struct Payload: Encodable { let sid: UInt64; let instructions: String? }
             struct Envelope: Encodable { let session_compact: Payload }
-            return try encoder.encode(Envelope(session_compact: .init(sid: sid, focus: focus)))
+            return try encoder.encode(Envelope(session_compact: .init(sid: sid, instructions: focus)))
 
         case let .sessionSetPlanMode(sid, enabled):
             struct Payload: Encodable { let sid: UInt64; let enabled: Bool }
@@ -722,15 +725,15 @@ public enum ClientMessage: Sendable {
             struct Envelope: Encodable { let plan_clear: Payload }
             return try encoder.encode(Envelope(plan_clear: .init(sid: sid)))
 
-        case let .sessionAutocompact(sid, tokens):
-            struct Payload: Encodable { let sid: UInt64; let tokens: UInt64? }
+        case let .sessionAutocompact(sid, value):
+            struct Payload: Encodable { let sid: UInt64; let value: String? }
             struct Envelope: Encodable { let session_autocompact: Payload }
-            return try encoder.encode(Envelope(session_autocompact: .init(sid: sid, tokens: tokens)))
+            return try encoder.encode(Envelope(session_autocompact: .init(sid: sid, value: value)))
 
-        case let .sessionRuntime(sid, ms):
-            struct Payload: Encodable { let sid: UInt64; let ms: UInt64? }
+        case let .sessionRuntime(sid, value):
+            struct Payload: Encodable { let sid: UInt64; let value: String? }
             struct Envelope: Encodable { let session_runtime: Payload }
-            return try encoder.encode(Envelope(session_runtime: .init(sid: sid, ms: ms)))
+            return try encoder.encode(Envelope(session_runtime: .init(sid: sid, value: value)))
 
         case let .reboot(build):
             struct Payload: Encodable { let build: Bool }

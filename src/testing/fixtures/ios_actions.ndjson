@@ -1,0 +1,11 @@
+{"session_create":{"cwd":"\/work","model":""}}
+{"session_create":{"cwd":"\/work","model":"local\/testing"}}
+{"approve":{"approval_id":"713","decision":"granted","sid":12345678901234567890}}
+{"approve":{"decision":"denied","approval_id":"713","sid":12345678901234567890}}
+{"question_answer":{"question_id":"714","sid":12345678901234567890,"answer":"B"}}
+{"session_set_approvals":{"sid":88,"approvals":"auto"}}
+{"session_set_approvals":{"sid":88,"approvals":"default"}}
+{"session_compact":{"sid":88,"instructions":"keep the tests"}}
+{"session_runtime":{"sid":88,"value":"12s"}}
+{"session_autocompact":{"sid":88,"value":"300k"}}
+{"model_list":{}}

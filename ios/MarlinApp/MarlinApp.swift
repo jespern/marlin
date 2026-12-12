@@ -190,7 +190,7 @@ struct RootWorkspaceView: View {
 
                         if let approval = sessionStore.pendingApproval {
                             ApprovalCardView(approval: approval) { decision in
-                                Task { await sessionStore.respondApproval(decision) }
+                                Task { await sessionStore.respondApproval(approval, decision: decision) }
                             }
                             .padding(.horizontal, 12)
                             .padding(.bottom, 6)
@@ -198,8 +198,9 @@ struct RootWorkspaceView: View {
 
                         if let question = sessionStore.pendingQuestion {
                             QuestionCardView(question: question) { answer in
-                                Task { await sessionStore.respondQuestion(answer) }
+                                Task { await sessionStore.respondQuestion(question, answer: answer) }
                             }
+                            .id(question.questionId)
                             .padding(.horizontal, 12)
                             .padding(.bottom, 6)
                         }
@@ -258,7 +259,7 @@ struct RootWorkspaceView: View {
                                 Button(session.sandbox == false ? "Enable Sandbox" : "Disable Sandbox") {
                                     Task { await sessionStore.sendPrompt(text: "/sandbox") }
                                 }
-                                Button(session.approvals == "full" ? "Default Approvals" : "Full Access") {
+                                Button(session.fullAccess == true ? "Default Approvals" : "Full Access") {
                                     Task { await sessionStore.sendPrompt(text: "/permissions") }
                                 }
                                 Button("Compact Context") {
@@ -462,6 +463,7 @@ private struct ModelPickerSheet: View {
             .scrollContentBackground(.hidden)
             .background(MarlinTheme.bg)
             .searchable(text: $query, prompt: "Filter models")
+            .task { await sessionStore.loadModels() }
             .navigationTitle("Model")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

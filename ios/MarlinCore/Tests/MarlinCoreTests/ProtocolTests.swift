@@ -7,10 +7,9 @@ struct ProtocolTests {
     @Test("64-bit UInt64 session IDs round-trip beyond JS safe integer limit")
     func bigSidRoundTrip() throws {
         let bigSid: UInt64 = 12_345_678_901_234_567_890
-        let json = """
-        {"sessions":{"list":[{"sid":\(bigSid),"title":"big","model":"anthropic/claude-opus-4-6","cwd":"/Users/j/marlin","state":"running","created_at":1700000000,"running":true}]}}
-        """
-        let msg = try DaemonMessage.decode(from: Data(json.utf8))
+        let row: [String: Any] = ["sid": bigSid, "model": "anthropic/claude-opus-4-6", "running": true]
+        let data = try JSONSerialization.data(withJSONObject: ["session_list_result": ["sessions": [row]]])
+        let msg = try DaemonMessage.decode(from: data)
         guard case let .sessions(list) = msg else {
             Issue.record("Expected .sessions")
             return

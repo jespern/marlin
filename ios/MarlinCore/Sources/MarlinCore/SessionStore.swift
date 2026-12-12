@@ -144,6 +144,8 @@ public final class SessionStore {
     private let urlSession: URLSession
     private var client: MarlinClient?
     private var streamTask: Task<Void, Never>?
+    private var answeringApproval: ApprovalRequest?
+    private var answeringQuestion: QuestionRequest?
     private var nextRequestID: UInt64 = 1
     private var lastReplayEnded: Bool = false
     private var inFlightBlobs: Set<String> = []
@@ -192,7 +194,7 @@ public final class SessionStore {
     // MARK: - Connection lifecycle
 
     public func connect(to host: HostConfig) {
-        disconnect(resetHost: false)
+        disconnect(resetHost: activeHost?.id != host.id)
         activeHost = host
         hostStore.activeHostID = host.id
         phase = .connecting
@@ -220,6 +222,8 @@ public final class SessionStore {
             activeURL = nil
             connectionInfo = nil
             sessions = []
+            unreadDone.removeAll()
+            models = []
             selectedSessionID = nil
             clearActiveTranscript()
         }
@@ -301,25 +305,31 @@ public final class SessionStore {
         }
     }
 
-    public func respondApproval(_ decision: String) async {
-        guard let approval = pendingApproval, let client else { return }
-        pendingApproval = nil
+    public func respondApproval(_ request: ApprovalRequest, decision: ApprovalDecision) async {
+        guard pendingApproval == request, answeringApproval != request, let client else { return }
+        answeringApproval = request
+        defer { if answeringApproval == request { answeringApproval = nil } }
         do {
-            try await client.send(.approve(sid: approval.sid, callId: approval.callId, decision: decision))
+            guard case .ok = try await client.send(.approve(sid: request.sid, approvalId: request.approvalId, decision: decision)) else {
+                throw MarlinClientError.decode("Missing reply acknowledgement")
+            }
+            if pendingApproval == request { pendingApproval = nil }
         } catch {
-            pendingApproval = approval
-            bannerError = error.localizedDescription
+            if pendingApproval == request { bannerError = error.localizedDescription }
         }
     }
 
-    public func respondQuestion(_ answer: String) async {
-        guard let question = pendingQuestion, let client else { return }
-        pendingQuestion = nil
+    public func respondQuestion(_ request: QuestionRequest, answer: String) async {
+        guard pendingQuestion == request, answeringQuestion != request, let client else { return }
+        answeringQuestion = request
+        defer { if answeringQuestion == request { answeringQuestion = nil } }
         do {
-            try await client.send(.questionAnswer(sid: question.sid, callId: question.callId, answer: answer))
+            guard case .ok = try await client.send(.questionAnswer(sid: request.sid, questionId: request.questionId, answer: answer)) else {
+                throw MarlinClientError.decode("Missing reply acknowledgement")
+            }
+            if pendingQuestion == request { pendingQuestion = nil }
         } catch {
-            pendingQuestion = question
-            bannerError = error.localizedDescription
+            if pendingQuestion == request { bannerError = error.localizedDescription }
         }
     }
 
@@ -335,16 +345,31 @@ public final class SessionStore {
 
     public func createSession(cwd: String? = nil, model: String? = nil) async {
         guard let client else { return }
-        let inheritedCwd = cwd ?? selectedSession?.cwd
+        let directory = cwd ?? selectedSession?.cwd ?? homeDir
+        let request = ClientMessage.sessionCreate(
+            cwd: directory.isEmpty ? "/tmp" : directory,
+            model: model ?? selectedSession?.model ?? ""
+        )
+        let origin = activeHost?.id
+        let selection = selectedSessionID
         do {
-            if let reply = try await client.send(.sessionCreate(cwd: inheritedCwd, model: model)),
-               case let .sessionUpsert(session) = reply
-            {
-                applyMessage(.sessionUpsert(session))
-                selectSession(session.sid)
+            guard let reply = try await client.send(request), case .sessionCreated = reply else {
+                throw MarlinClientError.decode("Missing session ID")
             }
+            guard activeHost?.id == origin, selectedSessionID == selection else { return }
+            applyMessage(reply)
         } catch {
-            bannerError = error.localizedDescription
+            if activeHost?.id == origin { bannerError = error.localizedDescription }
+        }
+    }
+
+    public func loadModels() async {
+        guard let client else { return }
+        let origin = activeHost?.id
+        do {
+            if let reply = try await client.send(.modelList), activeHost?.id == origin { applyMessage(reply) }
+        } catch {
+            if activeHost?.id == origin { bannerError = error.localizedDescription }
         }
     }
 
@@ -485,18 +510,23 @@ public final class SessionStore {
         switch msg {
         case let .sessions(list):
             sessions = list
-            if let current = selectedSessionID, !list.contains(where: { $0.sid == current }) {
+            if let sid = selectedSessionID, let selected = list.first(where: { $0.sid == sid }) {
+                clearResolvedPrompts(sid: sid, state: selected.state)
+                return
+            }
+            let preferred = activeHost?.lastSessionID.flatMap { saved in
+                list.first(where: { $0.sid == saved })?.sid
+            }
+            if let pick = preferred ?? list.first?.sid {
+                selectSession(pick)
+            } else if selectedSessionID != nil {
                 selectedSessionID = nil
+                clearActiveTranscript()
+                restartEventStream()
             }
-            if selectedSessionID == nil {
-                let preferred = activeHost?.lastSessionID.flatMap { saved in
-                    list.first(where: { $0.sid == saved })?.sid
-                }
-                if let pick = preferred ?? list.first?.sid {
-                    selectedSessionID = pick
-                    restartEventStream()
-                }
-            }
+
+        case let .sessionCreated(sid):
+            selectSession(sid)
 
         case let .sessionUpsert(updated):
             let previous = sessions.first(where: { $0.sid == updated.sid })
@@ -504,18 +534,18 @@ public final class SessionStore {
                 unreadDone.insert(updated.sid)
             }
             sessions = MarlinFormat.upsertSession(sessions, updated)
-            if selectedSessionID == nil {
-                selectedSessionID = updated.sid
-                restartEventStream()
-            }
+            clearResolvedPrompts(sid: updated.sid, state: updated.state)
+            if selectedSessionID == nil { selectSession(updated.sid) }
 
         case let .sessionRemoved(sid):
             sessions.removeAll(where: { $0.sid == sid })
             unreadDone.remove(sid)
             if selectedSessionID == sid {
-                selectedSessionID = sessions.first?.sid
-                clearActiveTranscript()
-                if selectedSessionID != nil {
+                if let next = sessions.first?.sid {
+                    selectSession(next)
+                } else {
+                    selectedSessionID = nil
+                    clearActiveTranscript()
                     restartEventStream()
                 }
             }
@@ -543,25 +573,25 @@ public final class SessionStore {
                 break
             }
 
-        case let .delta(sid, text):
+        case let .delta(sid, text, replace):
             guard sid == selectedSessionID else { return }
-            liveAssistantText += text
+            if replace { liveAssistantText = text } else { liveAssistantText += text }
 
-        case let .reasoningDelta(sid, text, commentary):
+        case let .reasoningDelta(sid, text, commentary, replace):
             guard sid == selectedSessionID else { return }
+            if replace { liveReasoningText = ""; liveCommentaryText = "" }
             if commentary {
                 liveCommentaryText += text
             } else {
                 liveReasoningText += text
             }
 
-        case let .state(sid, state, contextUsed, contextLimit):
+        case let .state(sid, state, pause):
             if let idx = sessions.firstIndex(where: { $0.sid == sid }) {
                 let wasRunning = sessions[idx].state == "running"
                 sessions[idx].state = state
                 sessions[idx].running = (state == "running")
-                if let contextUsed { sessions[idx].contextUsed = contextUsed }
-                if let contextLimit { sessions[idx].contextLimit = contextLimit }
+                if let pause { sessions[idx].pause = pause }
                 if wasRunning && state == "idle" && sid != selectedSessionID {
                     unreadDone.insert(sid)
                 }
@@ -571,17 +601,28 @@ public final class SessionStore {
                 liveReasoningText = ""
                 liveCommentaryText = ""
             }
-            if sid == selectedSessionID && state != "awaiting_approval" {
-                pendingApproval = nil
-                pendingQuestion = nil
+            clearResolvedPrompts(sid: sid, state: state)
+
+        case let .metadata(sid, used, limit):
+            if let idx = sessions.firstIndex(where: { $0.sid == sid }) {
+                sessions[idx].contextUsed = used
+                sessions[idx].contextLimit = limit
             }
+
+        case let .runtime(sid, ms):
+            if let idx = sessions.firstIndex(where: { $0.sid == sid }) { sessions[idx].guestRuntimeMs = ms }
+
+        case let .autocompact(sid, tokens):
+            if let idx = sessions.firstIndex(where: { $0.sid == sid }) { sessions[idx].autocompactTokens = tokens }
 
         case let .approvalReq(req):
             guard req.sid == selectedSessionID else { return }
+            pendingQuestion = nil
             pendingApproval = req
 
         case let .questionReq(req):
             guard req.sid == selectedSessionID else { return }
+            pendingApproval = nil
             pendingQuestion = req
 
         case let .queued(sid, items):
@@ -638,6 +679,7 @@ public final class SessionStore {
             return
         }
 
+        guard !Task.isCancelled else { return }
         self.client = resolvedClient
         self.activeURL = resolvedClient.baseURL
         self.connectionInfo = resolvedInfo
@@ -692,6 +734,12 @@ public final class SessionStore {
             try? await Task.sleep(nanoseconds: backoffNs)
             backoffNs = min(backoffNs * 2, 8_000_000_000)
         }
+    }
+
+    private func clearResolvedPrompts(sid: UInt64, state: String) {
+        guard sid == selectedSessionID, state != "awaiting_approval" else { return }
+        pendingApproval = nil
+        pendingQuestion = nil
     }
 
     private func clearActiveTranscript() {
@@ -759,8 +807,20 @@ public final class SessionStore {
                 }
                 try await client.send(.sessionSetSandbox(sid: sid, enabled: next))
             case "/permissions":
-                let mode = arg.isEmpty ? ((selectedSession?.approvals == "full") ? "default" : "full") : arg
-                try await client.send(.sessionSetApprovals(sid: sid, mode: mode))
+                let mode = arg.isEmpty ? (selectedSession?.fullAccess == true ? "default" : "full") : arg
+                guard mode == "default" || mode == "full" else {
+                    bannerError = "Usage: /permissions full or /permissions default"
+                    return
+                }
+                try await client.send(.sessionSetApprovals(sid: sid, fullAccess: mode == "full"))
+            case "/runtime":
+                if let reply = try await client.send(.sessionRuntime(sid: sid, value: arg.isEmpty ? nil : arg)) {
+                    applyMessage(reply)
+                }
+            case "/autocompact":
+                if let reply = try await client.send(.sessionAutocompact(sid: sid, value: arg.isEmpty ? nil : arg)) {
+                    applyMessage(reply)
+                }
             case "/compact":
                 try await client.send(.sessionCompact(sid: sid, focus: arg.isEmpty ? nil : arg))
             case "/plan":
