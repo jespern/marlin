@@ -35,6 +35,7 @@ pub const ShellState = struct {
     cwd: []const u8,
     created_at_ms: i64,
     ran: ?[]const u8 = null,
+    reported_running: ?bool = null,
     commands: []const block.ShellCommand = &.{},
     /// The whole terminal (shell_host.Host.snapshot), base64.
     snapshot_base64: []const u8,

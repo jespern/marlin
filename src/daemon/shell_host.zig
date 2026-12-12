@@ -84,6 +84,10 @@ pub const Host = struct {
     /// The one command this shell runs (`!! <command>`), owned; null for an
     /// interactive shell.
     ran: ?[]u8 = null,
+    /// OSC 133 is authoritative once the shell reports a command. Before
+    /// then, use the PTY's foreground process group when available.
+    reported_running: ?bool = null,
+    foreground_running: ?bool = null,
 
     /// Heap-allocated: the stream's handler points at `terminal`. The PTY is
     /// spawned by `start` once the host is at its final address.
@@ -197,6 +201,19 @@ pub const Host = struct {
     pub fn write(self: *Host, bytes: []const u8) !void {
         const pty = self.pty orelse return error.ShellGone;
         try pty.write(bytes);
+        if (self.ran == null and self.reported_running == null and
+            std.mem.indexOfAny(u8, bytes, "\r\n\x03\x04\x1a") != null) pty.checkAfterInput();
+    }
+
+    pub fn commandRunning(self: *const Host) ?bool {
+        if (self.ran != null) return true;
+        return self.reported_running orelse self.foreground_running;
+    }
+
+    pub fn refreshForeground(self: *Host) void {
+        if (self.ran != null or self.reported_running != null) return;
+        const pty = self.pty orelse return;
+        self.foreground_running = pty.foregroundJob();
     }
 
     /// The latest viewer to size the shell wins, as in tmux.
@@ -395,6 +412,7 @@ pub const Host = struct {
         const self = fromHandler(handler);
         switch (event.kind) {
             .output_start => {
+                self.reported_running = true;
                 if (self.commands.items.len == max_commands) {
                     self.gpa.free(self.commands.items[0].command);
                     _ = self.commands.orderedRemove(0);
@@ -406,11 +424,17 @@ pub const Host = struct {
                 const text = self.gpa.dupe(u8, std.mem.trim(u8, command, " \t\r\n")) catch return;
                 self.commands.append(self.gpa, .{ .command = text }) catch self.gpa.free(text);
             },
-            .command_end => if (self.commands.items.len > 0) {
-                const last = &self.commands.items[self.commands.items.len - 1];
-                if (last.exit_code == null) last.exit_code = event.exit_code;
+            .command_end => {
+                if (self.reported_running != null) self.reported_running = false;
+                if (self.commands.items.len > 0) {
+                    const last = &self.commands.items[self.commands.items.len - 1];
+                    if (last.exit_code == null) last.exit_code = event.exit_code;
+                }
             },
-            else => {},
+            .prompt_start => {
+                if (event.prompt_kind == .primary and self.reported_running != null) self.reported_running = false;
+            },
+            .invalid, .input_start => {},
         }
     }
 

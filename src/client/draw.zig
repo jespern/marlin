@@ -133,7 +133,7 @@ pub fn tabCandidates(arena: std.mem.Allocator, app: *const App) ![]TabCandidate 
             .local_id = info.shell_id,
             .mark = tui.Workspace.local_mark,
             .label = label[0..hardCellBreak(label, 0, tab_label_max_cells)],
-            .activity = .idle,
+            .activity = if (info.shell_running == true) .running else .idle,
             .active = if (app.local.state) |state| state.shell_id == info.shell_id else false,
             .shell = true,
             .created_at = 0,
@@ -610,7 +610,7 @@ fn drawTabBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator) !void {
             .{ .text = index_text, .style = index_style },
             .{ .text = " ", .style = style },
             .{ .text = item.label[0..label_end], .style = style },
-            .{ .text = tabActivityText(item.activity), .style = tabActivityStyle(item.activity, item.active) },
+            .{ .text = if (item.shell and item.activity == .idle) "  " else tabActivityText(item.activity), .style = tabActivityStyle(item.activity, item.active) },
             .{ .text = " ", .style = style },
         };
         _ = tab.print(&segments, .{ .wrap = .none });

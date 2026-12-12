@@ -145,6 +145,12 @@ both shortcuts start in the session directory. Existing shortcuts such as
 `!rb` and `!c` still work. Use a space after `!` to run a command with the
 same name as a shortcut.
 
+A yellow `●` beside a shell tab means a foreground command is running.
+It stays visible when you switch tabs and clears when the prompt returns.
+Marlin uses command markers from the shell when available. Otherwise it
+checks which job owns the terminal, so shell builtins and very short
+commands may finish without showing a dot.
+
 Local tabs follow the agent tabs. Use Alt+number, Alt+Left/Right or the
 mouse to switch. From either kind of shell, press the shell prefix
 (Ctrl+B by default) then `l` to open another local tab. In a local tab,

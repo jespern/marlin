@@ -128,6 +128,7 @@ pub const Sink = struct {
     /// moment to save the shell's state. Never more often than
     /// settle_interval_ms.
     settled: ?*const fn (ctx: *anyopaque, shell: *Shell) void = null,
+    foreground_check: ?*const fn (ctx: *anyopaque, shell: *Shell) void = null,
 };
 
 pub const Options = struct {
@@ -157,6 +158,7 @@ pub const Shell = struct {
     thread: ?std.Thread = null,
     closing: std.atomic.Value(bool) = .init(false),
     reaped: std.atomic.Value(bool) = .init(false),
+    check_foreground: std.atomic.Value(bool) = .init(false),
     unacked: std.atomic.Value(usize) = .init(0),
     /// Taken over from a predecessor daemon (handover.zig): the shell is not
     /// our child, so its exit is noticed but its status is unknown.
@@ -382,6 +384,23 @@ pub const Shell = struct {
         return processDir(self.pid, buf);
     }
 
+    /// Job control gives the terminal to a foreground process group for
+    /// the duration of a command. No process names or arguments needed.
+    pub fn foregroundJob(self: *Shell) ?bool {
+        if (self.reaped.load(.acquire)) return null;
+        const foreground = tcgetpgrp(self.master);
+        if (foreground <= 0) return null;
+        return foreground != self.pid;
+    }
+
+    /// The PTY may echo Enter before the shell gives a silent job the
+    /// terminal. Check once after that input burst, even if no output follows.
+    pub fn checkAfterInput(self: *Shell) void {
+        if (self.sink.foreground_check == null) return;
+        self.check_foreground.store(true, .release);
+        self.nudge();
+    }
+
     /// The command the shell is running in the foreground, with its
     /// arguments; null at the prompt (the shell itself is in front).
     pub fn foregroundCommand(self: *Shell, buf: []u8) ?[]const u8 {
@@ -438,6 +457,9 @@ pub const Shell = struct {
                 continue;
             }
             if (paused_read) continue;
+            if (ready == 0 and !want_write and self.check_foreground.load(.acquire) and self.check_foreground.swap(false, .acq_rel)) {
+                if (self.sink.foreground_check) |check| check(self.sink.ctx, self);
+            }
             if (settle.quiet(self.nowMs())) self.signalSettled();
             // Idle: the shell may have exited while a background job holds
             // the PTY open, which never produces EOF.

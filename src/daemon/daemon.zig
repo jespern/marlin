@@ -249,6 +249,7 @@ pub const Event = union(enum) {
     shell_exited: struct { shell_id: u64, status: shell_pty.Status },
     /// The shell's output went quiet: time to save its state.
     shell_settled: struct { shell_id: u64 },
+    shell_foreground: struct { shell_id: u64 },
     /// Graceful handover (handover.zig), outgoing side. The daemon-side
     /// build finished; `err` (gpa-owned) says why it failed.
     handover_built: struct { failed: bool, msg: ?[]u8 = null },
@@ -1294,7 +1295,7 @@ pub const Daemon = struct {
             .cwd = cwd,
             .environ = &environ,
             .size = shellWinsize(geometry),
-        }, .{ .ctx = self, .output = onShellOutput, .exited = onShellExited, .settled = onShellSettled }) catch |err| {
+        }, .{ .ctx = self, .output = onShellOutput, .exited = onShellExited, .settled = onShellSettled, .foreground_check = onShellForeground }) catch |err| {
             host.destroy();
             const msg = try std.fmt.allocPrint(self.gpa, "could not start a shell: {t}", .{err});
             defer self.gpa.free(msg);
@@ -1461,6 +1462,7 @@ pub const Daemon = struct {
             if ((host.*.sid == 0) != standalone) continue;
             infos[i] = .{
                 .shell_id = host.*.id,
+                .shell_running = host.*.commandRunning(),
                 .title = host.*.title(),
                 .cwd = host.*.cwd,
                 .created_at_ms = host.*.created_at_ms,
@@ -1519,6 +1521,16 @@ pub const Daemon = struct {
     fn onShellExited(ctx: *anyopaque, shell: *shell_pty.Shell, status: shell_pty.Status) void {
         const self: *Daemon = @ptrCast(@alignCast(ctx));
         self.events.push(self.io, .{ .shell_exited = .{ .shell_id = shell.id, .status = status } }) catch {};
+    }
+
+    fn onShellForeground(ctx: *anyopaque, shell: *shell_pty.Shell) void {
+        const self: *Daemon = @ptrCast(@alignCast(ctx));
+        self.events.push(self.io, .{ .shell_foreground = .{ .shell_id = shell.id } }) catch {};
+    }
+
+    fn announceShellChange(self: *Daemon, host: *shell_host.Host) void {
+        self.broadcastShellList();
+        if (host.sid != 0) self.broadcastSessionUpsert(host.sid);
     }
 
     fn onShellSettled(ctx: *anyopaque, shell: *shell_pty.Shell) void {
@@ -1861,7 +1873,9 @@ pub const Daemon = struct {
             .shell_output => |so| {
                 defer self.gpa.free(so.bytes);
                 const host = self.shells.get(so.shell_id) orelse return;
+                const was_running = host.commandRunning() == true;
                 host.feed(so.bytes);
+                host.refreshForeground();
                 for (host.takeSignals()) |signal| if (host.sid != 0) self.fanOutShellSignal(signal);
                 host.freeSignals();
                 // Mirrored: the reader may go on, whatever viewers do.
@@ -1886,12 +1900,14 @@ pub const Daemon = struct {
                 }
                 // Both checks run: each records what it announced.
                 const title_changed = host.titleChanged();
-                if (host.cwdChanged() or title_changed) {
-                    self.broadcastShellList();
-                    // Tabs label a shell by what its program calls itself;
-                    // the status line shows where it is.
-                    if (host.sid != 0) self.broadcastSessionUpsert(host.sid);
-                }
+                if (host.cwdChanged() or title_changed or was_running != (host.commandRunning() == true))
+                    self.announceShellChange(host);
+            },
+            .shell_foreground => |event| {
+                const host = self.shells.get(event.shell_id) orelse return;
+                const was_running = host.commandRunning() == true;
+                host.refreshForeground();
+                if (was_running != (host.commandRunning() == true)) self.announceShellChange(host);
             },
             .shell_exited => |se| {
                 const host = self.shells.get(se.shell_id) orelse return;
@@ -4803,6 +4819,7 @@ pub const Daemon = struct {
                 .shell_id = if (host) |shell| shell.id else 0,
                 .shell_title = if (host) |shell| shell.title() else "",
                 .shell_cwd = if (host) |shell| shell.cwd else "",
+                .shell_running = if (host) |shell| shell.commandRunning() else null,
                 .handle = handle,
             };
             filled = i + 1;
@@ -5119,6 +5136,7 @@ pub const Daemon = struct {
                 .cwd = host.cwd,
                 .created_at_ms = host.created_at_ms,
                 .ran = host.ran,
+                .reported_running = host.reported_running,
                 .commands = host.commands.items,
                 .snapshot_base64 = encoder.encode(encoded, snapshot),
             });
@@ -5413,7 +5431,9 @@ pub const Daemon = struct {
         const host = try shell_host.Host.fromSnapshot(self.gpa, self.io, state.id, state.sid, state.cwd, state.created_at_ms, geometry, snapshot);
         errdefer host.destroy();
         try host.restore(state.ran, state.commands);
-        host.pty = try shell_pty.Shell.adopt(self.gpa, self.io, state.id, state.master_fd, state.pid, .{ .ctx = self, .output = onShellOutput, .exited = onShellExited, .settled = onShellSettled });
+        host.reported_running = state.reported_running;
+        host.pty = try shell_pty.Shell.adopt(self.gpa, self.io, state.id, state.master_fd, state.pid, .{ .ctx = self, .output = onShellOutput, .exited = onShellExited, .settled = onShellSettled, .foreground_check = onShellForeground });
+        host.refreshForeground();
         try self.shells.put(self.gpa, state.id, host);
         std.log.info("handover: adopted shell {d} (pid {d})", .{ state.id, state.pid });
     }
@@ -5880,7 +5900,7 @@ pub const Daemon = struct {
     fn discardShutdownEvent(self: *Daemon, event: Event) void {
         switch (event) {
             .client_msg => |value| self.gpa.free(value.msg_line),
-            .client_gone, .turn_resumed, .turn_usage_credits, .turn_guest_pid, .turn_phase, .turn_detached, .shell_exited, .shell_settled, .queue_changed, .shutdown => {},
+            .client_gone, .turn_resumed, .turn_usage_credits, .turn_guest_pid, .turn_phase, .turn_detached, .shell_exited, .shell_settled, .shell_foreground, .queue_changed, .shutdown => {},
             .cost_report_done => |value| self.gpa.free(value.line),
             .handover_snapshot, .handover_closed, .handover_deadline, .handover_command => {},
             .handover_built => |value| if (value.msg) |msg| self.gpa.free(msg),

@@ -644,6 +644,8 @@ pub const ShellSignal = struct {
 
 pub const ShellInfo = struct {
     shell_id: u64,
+    /// Foreground command activity. Null if unavailable.
+    shell_running: ?bool = null,
     /// Program-set title (OSC 0/2); empty when none.
     title: []const u8 = "",
     cwd: []const u8 = "",
@@ -980,6 +982,8 @@ pub const SessionInfo = struct {
     /// Where the shell is now (OSC 7, as its integration reports each
     /// prompt); its start directory until it reports one. Empty when no shell.
     shell_cwd: []const u8 = "",
+    /// Independent of the underlying agent's state.
+    shell_running: ?bool = null,
     /// The full session handle (session_handle.full, 64 hex): web clients
     /// match an agent's handle prefix against it to name the session.
     handle: []const u8 = "",

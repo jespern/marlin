@@ -276,7 +276,13 @@ flag is read at export time, so it covers everything still in the outbox.
 | shell_signal {sid, shell_id, kind, title, body, progress, percent?} | BEL, OSC 9/777 notification, or OSC 9;4 progress from any running shell (sent to session watchers) |
 | shell_resized {shell_id, cols, rows} | geometry update sent to `follow_size` viewers when another viewer resizes the shell |
 | shell_exited {shell_id, code?, signal?, output?} | shell process terminated (code and signal are null when inherited across a handover) |
-| shell_list_result {shells} | reply to `shell_list` and push updates when running shells or their titles change |
+| shell_list_result {shells} | reply to `shell_list` and push updates when shells open, exit, change titles or directories, or start or finish foreground commands |
+
+Shell list entries and session summaries carry an optional `shell_running`
+boolean for foreground command activity. A missing or null value means
+unknown. This is independent of the agent's `running` flag. The daemon
+uses OSC 133 command boundaries, falling back to PTY job control when
+the shell does not report commands. One-shot commands stay active until exit.
 
 Each entry in `session_list_result.sessions` includes `sid`, `title`, `cwd`,
 `model`, `effort`, persisted `status`, `created_at`, whether the session is

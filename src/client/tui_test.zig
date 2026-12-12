@@ -4298,6 +4298,13 @@ test "tab bar marks shell tabs apart from agent tabs and sizes for the glyph" {
     try std.testing.expect(layout.items[1].shell);
     // The glyph marks the shell, so its label no longer carries a "$ ".
     try std.testing.expectEqualStrings("beta", layout.items[1].label);
+    try std.testing.expectEqual(TabActivity.idle, layout.items[1].activity);
+    app.sessions.items[1].shell_running = true;
+    const running = try layoutTabBar(arena_state.allocator(), &app, 120);
+    try std.testing.expectEqual(TabActivity.running, running.items[1].activity);
+    try std.testing.expectEqualStrings(" ●", tui.tabActivityText(running.items[1].activity));
+    try std.testing.expectEqual(layout.items[1].width, running.items[1].width);
+    try std.testing.expectEqual(TabActivity.idle, running.items[0].activity);
     // " ❯ 1 agent" + two activity cells + " ": the glyph and its gap cost two.
     try std.testing.expectEqual(@as(usize, 1 + 1 + 1 + 1 + 1 + 5 + 2 + 1), layout.items[0].width);
 }

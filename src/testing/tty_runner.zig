@@ -728,14 +728,20 @@ fn scenarioLiveShellTab(ctx: *const Context) !void {
     // One-shot shell command `!! echo ...` runs and returns to the agent tab.
     try term.sendText("!! echo MARLIN_ONESHOT_SHELL_OK");
     try term.sendKey(.enter, .{});
-    try term.waitForText("MARLIN_ONESHOT_SHELL_OK", default_timeout_ms);
+    try term.waitForAll(&.{ "MARLIN_ONESHOT_SHELL_OK", "exited 0", "testing" }, default_timeout_ms);
 
     // Interactive shell `!!` opens, runs a command, and exits on Ctrl+D.
     try term.sendText("!!");
     try term.sendKey(.enter, .{});
-    try term.waitForText("shell", default_timeout_ms);
-    try term.sendText("echo MARLIN_INTERACTIVE_SHELL_OK\n");
-    try term.waitForText("MARLIN_INTERACTIVE_SHELL_OK", default_timeout_ms);
+    try term.waitForRowContains(0, "$ 1 ", default_timeout_ms);
+    try term.sendText("echo MARLIN_INTERACTIVE_$((3+4))\r");
+    try term.waitForText("MARLIN_INTERACTIVE_7", default_timeout_ms);
+    // An external foreground job with no output. /bin/sh has no OSC 133.
+    try term.waitForAbsent("●", default_timeout_ms);
+    try term.sendText("cat\r");
+    try term.waitForRowContains(0, "●", default_timeout_ms);
+    try term.sendKey(.key_c, .{ .ctrl = true });
+    try term.waitForAbsent("●", default_timeout_ms);
     try term.sendKey(.key_d, .{ .ctrl = true });
     // Returned to the normal agent composer (shows model name in status bar).
     try term.waitForText("testing", default_timeout_ms);
@@ -832,6 +838,16 @@ fn scenarioLocalShellTabs(ctx: *const Context) !void {
         try term.waitForText("local shell", default_timeout_ms);
         try term.sendText("kept=eleven; echo FIRST-$kept\r");
         try term.waitForText("FIRST-eleven", default_timeout_ms);
+        try term.waitForAbsent("●", default_timeout_ms);
+        try term.sendText("cat\r");
+        try term.waitForRowContains(0, "●", default_timeout_ms);
+        try term.sendKey(.digit_1, .{ .alt = true });
+        try term.waitForText("testing", default_timeout_ms);
+        try term.waitForRowContains(0, "●", default_timeout_ms);
+        try term.sendKey(.digit_2, .{ .alt = true });
+        try term.waitForText("FIRST-eleven", default_timeout_ms);
+        try term.sendKey(.key_d, .{ .ctrl = true });
+        try term.waitForAbsent("●", default_timeout_ms);
         try term.sendKey(.digit_1, .{ .alt = true });
         try term.waitForText("testing", default_timeout_ms);
         try term.sendText("!\r");

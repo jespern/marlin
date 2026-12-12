@@ -252,6 +252,33 @@ test "bells, notifications, and progress from programs become signals for the us
     try std.testing.expectEqual(@as(usize, 0), host.takeSignals().len);
 }
 
+test "foreground activity follows semantic boundaries, not typed input or output" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const host = try shell_host.Host.create(gpa, threaded.io(), 1, 9, "/", 0, .{ .cols = 40, .rows = 6 });
+    defer host.destroy();
+    try std.testing.expect(host.commandRunning() == null);
+    host.feed("\x1b]133;A\x07$ \x1b]133;B\x07zig build");
+    try std.testing.expect(host.commandRunning() != true);
+    host.feed("\r\n\x1b]133;");
+    try std.testing.expect(host.commandRunning() != true);
+    host.feed("C\x07");
+    try std.testing.expect(host.commandRunning() == true);
+    host.feed("progress\r\n");
+    try std.testing.expect(host.commandRunning() == true);
+    host.feed("\x1b]133;D\x07");
+    try std.testing.expect(host.commandRunning() == false);
+    host.feed("late background output\r\n");
+    try std.testing.expect(host.commandRunning() == false);
+    host.feed("\x1b]133;C\x07\x1b]133;A\x07");
+    try std.testing.expect(host.commandRunning() == false);
+    host.feed("\x1b]133;C\x07\x1b]133;D;130\x07");
+    try std.testing.expect(host.commandRunning() == false);
+    try host.restore("make install", &.{});
+    try std.testing.expect(host.commandRunning() == true);
+}
+
 test "commands and their exit codes come from OSC 133, typed or sent" {
     const gpa = std.testing.allocator;
     var threaded: std.Io.Threaded = .init(gpa, .{});

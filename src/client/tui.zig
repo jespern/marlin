@@ -508,6 +508,7 @@ pub const SessionSummary = struct {
     guest_pid: u32 = 0,
     /// Non-zero while the session is a shell (`!!`).
     shell_id: u64 = 0,
+    shell_running: ?bool = null,
     /// "$ name" tab label of a shell session; empty otherwise.
     shell_label: []u8 = &.{},
     /// Where a shell session's shell is now; empty otherwise.
@@ -1475,7 +1476,9 @@ pub const App = struct {
         const states = try arena.alloc(TabState, sessions.len);
         var has_children = false;
         for (sessions, states) |*session, *state| {
-            const own = if (session.pause == .paused) TabActivity.paused else tabActivityForState(session.state);
+            const own = if (session.shell_id != 0)
+                (if (session.shell_running == true) TabActivity.running else TabActivity.idle)
+            else if (session.pause == .paused) TabActivity.paused else tabActivityForState(session.state);
             const unread = session.parent_sid == null and self.unread_completions.contains(session.sid);
             state.* = .{
                 .activity = if (unread and tabActivityRank(own) <= tabActivityRank(.done)) .done else own,
@@ -2059,6 +2062,7 @@ pub const App = struct {
             .usage_credits = info.usage_credits,
             .guest_pid = info.guest_pid,
             .shell_id = info.shell_id,
+            .shell_running = info.shell_running,
             .shell_label = if (info.shell_id != 0)
                 self.gpa.dupe(u8, if (info.shell_title.len > 0) info.shell_title else if (info.title.len > 0) info.title else if (std.fs.path.basename(info.cwd).len > 0) std.fs.path.basename(info.cwd) else "shell") catch &.{}
             else
