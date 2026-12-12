@@ -1615,16 +1615,16 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
         const header_filter = try std.fmt.allocPrint(arena, " · filter: {s}▏", .{app.picker_filter.items});
         const hint = switch (app.picker_kind) {
             .model => if (showing_favorites)
-                try std.fmt.allocPrint(arena, " {d}/{d} favorites · type=filter · ↑↓ · Enter · Esc", .{ items.len, total_src })
+                try std.fmt.allocPrint(arena, " {d}/{d} favorites · type=filter · ↑↓ · Enter · Ctrl+R refresh · Esc", .{ items.len, total_src })
             else
-                try std.fmt.allocPrint(arena, " {d}/{d} · type=filter · ↑↓ · Enter · Esc", .{ items.len, total_src }),
+                try std.fmt.allocPrint(arena, " {d}/{d} · type=filter · ↑↓ · Enter · Ctrl+R refresh · Esc", .{ items.len, total_src }),
             .session => try std.fmt.allocPrint(arena, " {d}/{d} · type=filter · ↑↓ · Enter · Del/Ctrl+D archive · Esc", .{ items.len, total_src }),
             .search_prompt => if (app.search.pending) " searching… · Esc" else " type query · Enter search · Esc",
             .search => try std.fmt.allocPrint(arena, " {d}/{d} · type=filter · ↑↓ · Enter jump · Esc", .{ items.len, total_src }),
             .council => if (showing_favorites)
-                try std.fmt.allocPrint(arena, " {d}/{d} favorites · type=filter · ↑↓ · Enter toggle/Done · Esc cancel", .{ items.len -| 1, total_src })
+                try std.fmt.allocPrint(arena, " {d}/{d} favorites · type=filter · ↑↓ · Enter toggle/Done · Ctrl+R refresh · Esc cancel", .{ items.len -| 1, total_src })
             else
-                try std.fmt.allocPrint(arena, " {d}/{d} · type=filter · ↑↓ · Enter toggle/Done · Esc cancel", .{ items.len -| 1, total_src }),
+                try std.fmt.allocPrint(arena, " {d}/{d} · type=filter · ↑↓ · Enter toggle/Done · Ctrl+R refresh · Esc cancel", .{ items.len -| 1, total_src }),
             .council_list => try std.fmt.allocPrint(arena, " {d}/{d} · type=filter · ↑↓ · Enter inspect · Esc", .{ items.len, total_src }),
             .setup_provider => " type=filter · ↑↓ · Enter choose · Esc close",
             else => try std.fmt.allocPrint(arena, " {d}/{d} · type=filter · ↑↓ · Enter · Esc", .{ items.len, total_src }),

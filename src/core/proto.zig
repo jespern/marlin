@@ -474,7 +474,9 @@ pub const ClientMsg = union(enum) {
     session_compact: struct { sid: u64, instructions: []const u8 = "" },
     /// Full model catalog for the /model picker: daemon fetches the
     /// provider's model list (cached ~1h) and replies model_list_result.
-    model_list: struct {},
+    /// `refresh` skips the cache (Ctrl+R in the picker) so newly released
+    /// models show up without waiting out the hour.
+    model_list: struct { refresh: bool = false },
     /// Query and apply provider onboarding on the daemon host. Credential
     /// material is never echoed and clients send setup_apply with the
     /// transport's sensitive-buffer path.

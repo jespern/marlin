@@ -3692,7 +3692,17 @@ pub const App = struct {
     }
 
     pub fn requestModelCatalog(self: *App) void {
-        self.conn.send(.{ .model_list = .{} }) catch {
+        self.sendModelList(false);
+    }
+
+    /// Ctrl+R in the model picker: ask the daemon to bypass its catalog
+    /// cache and fetch every provider's list again.
+    pub fn refreshModelCatalog(self: *App) void {
+        self.sendModelList(true);
+    }
+
+    fn sendModelList(self: *App, refresh: bool) void {
+        self.conn.send(.{ .model_list = .{ .refresh = refresh } }) catch {
             self.catalog_loading = false;
             self.syncAnimationTicker();
             return;

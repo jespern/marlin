@@ -1641,9 +1641,10 @@ fn handleVoice(self: *Daemon, client: *Client, msg: proto.ClientMsg) !void {
 
 fn handleSetupAndCatalog(self: *Daemon, client: *Client, msg: proto.ClientMsg) !void {
     switch (msg) {
-        .model_list => {
-            // Fresh cache → answer immediately.
-            if (self.catalog.items.len > 0 and nowMs(self.io) - self.catalog_fetched_at < Daemon.catalog_ttl_ms) {
+        .model_list => |request| {
+            // Fresh cache → answer immediately, unless the user asked for
+            // a refresh.
+            if (!request.refresh and self.catalog.items.len > 0 and nowMs(self.io) - self.catalog_fetched_at < Daemon.catalog_ttl_ms) {
                 self.sendCatalog(client);
                 return;
             }

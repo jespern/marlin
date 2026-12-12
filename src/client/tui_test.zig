@@ -596,6 +596,35 @@ test "model picker refreshes an existing catalog and preserves selection" {
     try std.testing.expectEqual(@as(?usize, 1), app.picker);
 }
 
+test "Ctrl+R in the model picker asks the daemon to bypass its catalog cache" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var output: std.Io.Writer.Allocating = .init(gpa);
+    defer output.deinit();
+    var conn: attach.Conn = undefined;
+    conn.gpa = gpa;
+    conn.writer = &output.writer;
+    var app = App{ .gpa = gpa, .io = threaded.io(), .conn = &conn, .view = .{ .sid = 1, .editor = Editor.init(gpa) } };
+    defer app.deinit();
+
+    app.runCommand("/model");
+    try std.testing.expectEqual(PickerKind.model, app.picker_kind);
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), "\"refresh\":true") == null);
+    app.handleDaemonLine(try gpa.dupe(u8,
+        \\{"model_list_result":{"models":["codex/gpt-6-astra"]}}
+    ));
+    try std.testing.expect(!app.catalog_loading);
+
+    output.clearRetainingCapacity();
+    try handleKey(&app, .{ .codepoint = 'r', .mods = .{ .ctrl = true } });
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), "\"model_list\":{\"refresh\":true}") != null);
+    try std.testing.expect(app.catalog_loading);
+    // The picker stays open and the filter is untouched.
+    try std.testing.expect(app.picker != null);
+    try std.testing.expectEqual(@as(usize, 0), app.picker_filter.items.len);
+}
+
 test "composer suggestions include commands, council actions, and council names" {
     const gpa = std.testing.allocator;
     var threaded: std.Io.Threaded = .init(gpa, .{});
