@@ -130,3 +130,22 @@ test "a changed MCP server's tools are re-listed into the runtime's specs" {
     try std.testing.expect(runtime.find("mcp__grow__add") != null);
     try std.testing.expectError(error.UnknownMcpServer, runtime.refreshMcpTools("missing"));
 }
+
+test "conflicting tools release the cloned environment exactly once" {
+    const gpa = std.testing.allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try env.put("PATH", "/bin");
+    const cfg = config.Config{ .exec_tools = &.{.{
+        .name = registry.specs[0].name,
+        .cmd = &.{"true"},
+        .description = "duplicate",
+        .schema = "{}",
+        .mutating = false,
+        .parallel_safe = false,
+        .timeout_ms = 1000,
+    }} };
+    try std.testing.expectError(error.ExtensionToolNameConflict, Runtime.init(gpa, threaded.io(), cfg, &env));
+}

@@ -182,6 +182,13 @@ const Subagent = struct {
     }
 };
 
+pub fn markSeen(gpa: std.mem.Allocator, map: *std.StringHashMapUnmanaged(void), name: []const u8) !bool {
+    if (map.contains(name)) return false;
+    try map.ensureUnusedCapacity(gpa, 1);
+    map.putAssumeCapacityNoClobber(try gpa.dupe(u8, name), {});
+    return true;
+}
+
 pub const Watcher = struct {
     gpa: std.mem.Allocator,
     io: Io,
@@ -319,12 +326,6 @@ pub const Watcher = struct {
         var it = map.keyIterator();
         while (it.next()) |key| gpa.free(key.*);
         map.deinit(gpa);
-    }
-
-    fn markSeen(gpa: std.mem.Allocator, map: *std.StringHashMapUnmanaged(void), name: []const u8) !bool {
-        if (map.contains(name)) return false;
-        try map.put(gpa, try gpa.dupe(u8, name), {});
-        return true;
     }
 
     fn seedDir(self: *Watcher, subdir: []const u8, map: *std.StringHashMapUnmanaged(void)) void {

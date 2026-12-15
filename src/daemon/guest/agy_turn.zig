@@ -394,9 +394,7 @@ const Calls = struct {
     }
 
     fn markFinished(self: *Calls, id: []const u8) !bool {
-        if (self.finished.contains(id)) return false;
-        try self.finished.put(self.gpa, try self.gpa.dupe(u8, id), {});
-        return true;
+        return agy_watch.markSeen(self.gpa, &self.finished, id);
     }
 
     fn openCount(self: *const Calls) usize {

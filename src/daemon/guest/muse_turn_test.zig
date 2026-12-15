@@ -44,3 +44,20 @@ test "approvals pick a one-off grant, or a refusal" {
     try std.testing.expectEqualStrings("allow_once", muse_turn.pickChoice(parsed.value, true).?);
     try std.testing.expectEqualStrings("abort", muse_turn.pickChoice(parsed.value, false).?);
 }
+
+fn checkBackgroundItems(gpa: std.mem.Allocator) !void {
+    var tracking = muse_turn.Tracking{ .gpa = gpa };
+    defer tracking.deinit();
+    try tracking.open("one", "workflow");
+    try tracking.open("one", "workflow");
+    try tracking.open("two", "backgroundTerminalCompletion");
+    tracking.close("one");
+    tracking.close("one");
+    try std.testing.expect(!tracking.idle());
+    tracking.close("two");
+    try std.testing.expect(tracking.idle());
+}
+
+test "Muse tracks each background item once and cleans up partial opens" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, checkBackgroundItems, .{});
+}

@@ -358,3 +358,18 @@ test "watcher handover re-adopts active subagents, preserves model and start tim
     try std.testing.expectEqual(@as(usize, 0), watcher.activeSubagentCount());
     try std.testing.expect(watcher.hasPendingPromptWakeup());
 }
+
+fn checkSeen(gpa: std.mem.Allocator) !void {
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    defer {
+        var keys = seen.keyIterator();
+        while (keys.next()) |key| gpa.free(key.*);
+        seen.deinit(gpa);
+    }
+    try std.testing.expect(try agy_watch.markSeen(gpa, &seen, "item"));
+    try std.testing.expect(!try agy_watch.markSeen(gpa, &seen, "item"));
+}
+
+test "Antigravity releases copied identifiers if the set cannot grow" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, checkSeen, .{});
+}

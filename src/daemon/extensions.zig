@@ -107,7 +107,7 @@ pub const Runtime = struct {
     hook_mutex: Io.Mutex = .init,
     hook_threads: std.ArrayList(HookHandle) = .empty,
 
-    pub fn init(
+    fn create(
         gpa: std.mem.Allocator,
         io: Io,
         cfg: config.Config,
@@ -127,11 +127,7 @@ pub const Runtime = struct {
         const arena = arena_state.allocator();
         const directories = try expandPaths(arena, cfg.skill_directories, environ.get("HOME"));
         var skill_index = try skills.Index.load(gpa, io, directories);
-        var skill_transferred = false;
-        errdefer if (!skill_transferred) {
-            var owned = skill_index;
-            owned.deinit();
-        };
+        errdefer skill_index.deinit();
 
         skill_index.plugin_root = @import("plugins.zig").rootPath(gpa, environ) catch |err| switch (err) {
             error.NoHome => null,
@@ -151,8 +147,19 @@ pub const Runtime = struct {
                 .on_turn_done = try expandPath(arena, cfg.hooks.on_turn_done, environ.get("HOME")),
             },
         };
-        skill_transferred = true;
+        return self;
+    }
+
+    pub fn init(
+        gpa: std.mem.Allocator,
+        io: Io,
+        cfg: config.Config,
+        environ: *const std.process.Environ.Map,
+    ) !*Runtime {
+        const self = try create(gpa, io, cfg, environ);
         errdefer self.deinit();
+        const arena = self.arena_state.allocator();
+        const child_environ = self.child_environ;
 
         for (cfg.exec_tools) |tool| {
             if (registry.find(tool.name) != null or self.find(tool.name) != null or
@@ -176,7 +183,7 @@ pub const Runtime = struct {
         // Configured servers first; a plugin server never shadows one.
         // Pass scrubbed `child_environ` so plugin `${VAR}` expansion cannot
         // exfiltrate daemon API keys or OTLP bearer tokens.
-        const plugin_servers = if (skill_index.plugin_root) |root| try plugins.mcpConfigs(arena, io, child_environ, root) else &.{};
+        const plugin_servers = if (self.skill_index.plugin_root) |root| try plugins.mcpConfigs(arena, io, child_environ, root) else &.{};
         const all_servers = try std.mem.concat(arena, config.McpServer, &.{ cfg.mcp_servers, plugin_servers });
         for (all_servers, 0..) |server_cfg, index| {
             const shadowed = for (all_servers[0..index]) |earlier| {
@@ -188,8 +195,9 @@ pub const Runtime = struct {
             }
             const server_environ = if (server_cfg.env.len == 0) child_environ else blk: {
                 const map = try arena.create(std.process.Environ.Map);
+                try self.owned_environs.ensureUnusedCapacity(gpa, 1);
                 map.* = try child_environ.clone(gpa);
-                try self.owned_environs.append(gpa, map);
+                self.owned_environs.appendAssumeCapacity(map);
                 for (server_cfg.env) |line| {
                     const eq = std.mem.indexOfScalar(u8, line, '=') orelse continue;
                     try map.put(line[0..eq], line[eq + 1 ..]);

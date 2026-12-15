@@ -182,14 +182,13 @@ pub const Tracking = struct {
     /// The `turn/start` request whose rejection would end this Marlin turn.
     pending_turn_request: i64 = 0,
     /// Background items (workflows, subagents) still in progress.
-    background: std.StringHashMapUnmanaged(void) = .empty,
+    background_count: usize = 0,
     /// Item id → kind for open items, to route their deltas.
     kinds: std.StringHashMapUnmanaged([]const u8) = .empty,
     /// Live tool output already passed on, per item.
     shown: std.StringHashMapUnmanaged(usize) = .empty,
 
     pub fn deinit(self: *Tracking) void {
-        freeKeys(self.gpa, &self.background);
         var kinds = self.kinds.iterator();
         while (kinds.next()) |entry| {
             self.gpa.free(entry.key_ptr.*);
@@ -212,18 +211,17 @@ pub const Tracking = struct {
         const owned_kind = try self.gpa.dupe(u8, kind);
         errdefer self.gpa.free(owned_kind);
         try self.kinds.put(self.gpa, key, owned_kind);
-        if (muse.isBackgroundKind(kind) and !self.background.contains(id))
-            try self.background.put(self.gpa, try self.gpa.dupe(u8, id), {});
+        if (muse.isBackgroundKind(kind)) self.background_count += 1;
     }
 
     pub fn close(self: *Tracking, id: []const u8) void {
         if (self.kinds.fetchRemove(id)) |entry| {
+            if (muse.isBackgroundKind(entry.value)) {
+                self.background_count -= 1;
+                self.awaiting_follow_up = true;
+            }
             self.gpa.free(entry.key);
             self.gpa.free(entry.value);
-        }
-        if (self.background.fetchRemove(id)) |entry| {
-            self.gpa.free(entry.key);
-            self.awaiting_follow_up = true;
         }
         if (self.shown.fetchRemove(id)) |entry| self.gpa.free(entry.key);
     }
@@ -250,7 +248,7 @@ pub const Tracking = struct {
     /// Muse is between turns with nothing running in the background; only
     /// a follow-up turn of its own, or the user, starts more work.
     pub fn idle(self: *const Tracking) bool {
-        return !self.turn_running and self.background.count() == 0;
+        return !self.turn_running and self.background_count == 0;
     }
 };
 

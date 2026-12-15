@@ -54,3 +54,14 @@ test "catalog ids are unique and use https" {
         for (catalog[i + 1 ..]) |other| try std.testing.expect(!std.mem.eql(u8, feed.id, other.id));
     }
 }
+
+fn checkOverrides(gpa: std.mem.Allocator) !void {
+    var policy = Policy{ .gpa = gpa };
+    defer policy.deinit();
+    try policy.addOverrides(&policy.explicit_deny, "one.test,two.test");
+    try std.testing.expectEqual(2, policy.ruleCount());
+}
+
+test "failed rule insertion releases the shared domain buffer exactly once" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, checkOverrides, .{});
+}

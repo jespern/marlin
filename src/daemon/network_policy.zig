@@ -157,12 +157,14 @@ pub const Policy = struct {
         const buffer = try self.gpa.dupe(u8, value);
         errdefer self.gpa.free(buffer);
         lowercaseAscii(buffer);
+        // Reserve before transferring the buffer that backs the map keys.
+        try map.ensureUnusedCapacity(self.gpa, @intCast(1 + std.mem.countScalar(u8, buffer, ',')));
         try self.buffers.append(self.gpa, buffer);
 
         var parts = std.mem.splitScalar(u8, buffer, ',');
         while (parts.next()) |part| {
             const domain = normalizeRule(part) orelse continue;
-            try map.put(self.gpa, domain, {});
+            map.putAssumeCapacity(domain, {});
         }
     }
 
@@ -207,8 +209,9 @@ pub const Policy = struct {
         errdefer self.gpa.free(owned);
 
         const before = self.blocked.count();
+        try self.loaded_feeds.ensureUnusedCapacity(self.gpa, 1);
         try self.addFeedBuffer(feed_index, owned);
-        try self.loaded_feeds.append(self.gpa, feed_index);
+        self.loaded_feeds.appendAssumeCapacity(feed_index);
         std.log.info("network blocklist '{s}': {d} domains loaded", .{
             feed.id,
             self.blocked.count() - before,
