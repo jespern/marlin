@@ -155,3 +155,30 @@ pub const Sample = struct {
         return error.UnsupportedSoakPlatform;
     }
 };
+
+/// Process user + kernel CPU time. Linux accounts in clock ticks, so use
+/// sufficiently long idle windows before interpreting a zero delta.
+pub fn cpuTimeNs(io: Io, pid: Pid) !u64 {
+    if (os == .macos) {
+        var task: [12]u64 = undefined;
+        if (proc_pidinfo(pid, 4, 0, &task, @sizeOf(@TypeOf(task))) != @sizeOf(@TypeOf(task))) return error.CpuTimeUnavailable;
+        var base: std.c.mach_timebase_info_data = undefined;
+        if (std.c.mach_timebase_info(&base) != 0 or base.denom == 0) return error.CpuTimeUnavailable;
+        return @intCast(@as(u128, task[2] + task[3]) * base.numer / base.denom);
+    }
+    if (os == .linux) {
+        var path: [64]u8 = undefined;
+        var buf: [4096]u8 = undefined;
+        const data = try readProcFile(Io.Dir.cwd(), io, try std.fmt.bufPrint(&path, "/proc/{d}/stat", .{pid}), &buf);
+        // comm (field 2) can contain spaces or parentheses.
+        const end = std.mem.lastIndexOfScalar(u8, data, ')') orelse return error.CpuTimeUnavailable;
+        var fields = std.mem.tokenizeScalar(u8, data[end + 1 ..], ' ');
+        for (3..14) |_| _ = fields.next() orelse return error.CpuTimeUnavailable;
+        const user = try std.fmt.parseInt(u64, fields.next() orelse return error.CpuTimeUnavailable, 10);
+        const system = try std.fmt.parseInt(u64, fields.next() orelse return error.CpuTimeUnavailable, 10);
+        const hz = linux.getauxval(std.elf.AT.CLKTCK);
+        if (hz == 0) return error.CpuTimeUnavailable;
+        return @intCast(@as(u128, user + system) * std.time.ns_per_s / hz);
+    }
+    return error.UnsupportedSoakPlatform;
+}

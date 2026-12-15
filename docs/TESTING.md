@@ -24,6 +24,7 @@ CI. Use `zig build fmt` during implementation to format all Zig source and
 | 3c. Lifecycle fuzzing | `zig build fuzz` | random session operations, process exit and recovery against an isolated daemon | Unix socket only | on demand |
 | 3d. Live turn fuzzing | `zig build fuzz-live` | random steering, approvals, reconnections and shell handovers | localhost only | on demand |
 | 3e. Working-day soak | `zig build soak` | repeated turns, process exit and daemon resources on one store | localhost only | six cycles per history mode in CI, longer runs on demand |
+| 3f. [Frame latency](#terminal-performance) | `zig build bench` | startup, terminal interaction, idle CPU, memory and binary size | isolated daemon and local pipe | 20 samples per route in CI |
 | 4. Smoke | `zig build smoke` | live provider behavior hasn't drifted | real OpenRouter (~1¢) | nightly / manual |
 
 **No mocks inside marlin — ever.** The binary under e2e test is the same one
@@ -477,3 +478,61 @@ Run `python3 scripts/bench-catalog.py zig-out/bin/marlin` after building.
 The harness starts a private daemon, creates 1,000 sessions, restarts,
 warms the catalog and compares stdout on 50 timed invocations. Adjust
 `--roots` and `--samples` to change the workload.
+
+### Terminal performance
+
+```sh
+zig build bench
+zig build bench -- --roots 1000 --json /tmp/before.json
+# After changing the code, on the same host
+zig build bench -- --roots 1000 --baseline /tmp/before.json --json /tmp/after.json
+zig build bench -- --rtt-ms 40 --samples 20
+zig build bench -- --check
+```
+
+The [driver](../scripts/bench_frames.py) uses standard-library Python and
+the existing [real terminal harness](../src/testing/tty_harness.zig).
+It starts private daemons with fresh home, config, database and socket
+paths. Only the test runner depends on Python. No live accounts, network
+hosts or model calls are needed.
+
+The default run uses 250 root tabs, 10,000 blocks each in the first two
+tabs, a 120×36 viewport, 50 samples per operation and a 1 s idle window.
+Adjust `--roots`, `--blocks`, `--samples` and `--idle-ms`. Use a quiet
+machine, the same optimization mode and the same workload for comparisons.
+A saved baseline checks workload, OS family and architecture. The raw
+report includes a binary digest, size, timings in nanoseconds, resident
+memory, descriptor counts and child counts.
+
+| Measurement | Start and observable endpoint | p95 target |
+|---|---|---:|
+| Startup | Launch to the daemon ready byte with a fresh store and warm OS caches | report |
+| Attach | Launch a new client against the populated daemon until its requested transcript tail is visible | local <100 ms |
+| Key | Write the last character of a draft until the full draft is visible | <8 ms |
+| Tab | Alt+1 or Alt+2 until the other warm tab's tail is visible | <8 ms |
+| Page | Page Up until the tail leaves the viewport and older text is visible | <8 ms |
+| Picker | Ctrl+Shift+P until the navigator appears | <16 ms |
+| Tree | Ctrl+S until the work tree shows the expected session count | <16 ms |
+| Search | Enter on a prepared query until a matching snippet outside the initial replay is visible | local <50 ms |
+
+The [probe](../src/testing/frames.zig) discards a startup, an attach per
+route and one warm pair of interactions. It times observed terminal text,
+including PTY and Ghostty processing. These numbers exclude physical pixel
+presentation. The report uses nearest-rank percentiles. `--check` fails if
+any targeted p95 reaches its limit. CI fails on functional errors and
+uploads each OS's measurements. Shared runners have variable load, so
+timing targets are opt-in. Repeat both builds before attributing a change.
+
+The pipe route uses Marlin's remote client and real `_pipe` through a
+local SSH stand-in. `--rtt-ms` adds half the requested delay each way
+using an [event-driven relay](../scripts/bench_link.py). This includes
+relay startup and excludes real SSH authentication, congestion and packet
+loss. Attach and search wait on the transport. Cached tab switches and
+local editing keep the same targets on both routes.
+
+RSS is a live snapshot after the interactions. Idle CPU is cumulative
+process time consumed during the final observation window, excluding the
+bridge and runner. Linux clock ticks can round a small delta to zero.
+Output chunks count PTY reads, which may split or combine frames and
+include work finishing after the last key. Use [the soak](#working-day-soak)
+for long-term growth and handover checks.

@@ -54,6 +54,10 @@ pub fn main(init: std.process.Init) !u8 {
     const io = init.io;
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
+    if (args.len >= 2 and std.mem.eql(u8, args[1], "--frames")) {
+        try @import("frames.zig").run(init, args[2..]);
+        return 0;
+    }
     if (args.len < 3) {
         print(io, "usage: tty-runner <marlin-bin> <fakeprov-bin> [--filter <substr>]\n", .{});
         return 2;
@@ -109,7 +113,7 @@ fn print(io: Io, comptime fmt: []const u8, args: anytype) void {
     w.interface.flush() catch {};
 }
 
-fn detachCleanly(term: *PtyTerm) !void {
+pub fn detachCleanly(term: *PtyTerm) !void {
     const screen = try term.screenText(term.gpa);
     defer term.gpa.free(screen);
     // In normal mode the composer gutter shows ` :` (Esc would return to insert);

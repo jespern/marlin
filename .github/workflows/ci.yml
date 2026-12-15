@@ -72,6 +72,16 @@ jobs:
       - name: Real-TTY end-to-end scenarios
         run: zig build tty-test
 
+      - name: Terminal latency and idle resources
+        run: |
+          python3 -B scripts/test_bench_frames.py
+          zig build bench -- --samples 20 --json frames.json
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: frames-${{ matrix.os }}
+          path: frames.json
+
       # Reboot vs kill-9 must restore identical durable state — the
       # load-bearing recovery test (docs/TESTING.md). Linux leg only: it
       # needs lsof/pgrep/sqlite3 and isolated HOME/TMPDIR roots.

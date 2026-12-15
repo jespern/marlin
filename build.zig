@@ -444,6 +444,14 @@ pub fn build(b: *std.Build) void {
     const tty_step = b.step("tty-test", "Run real-TTY TUI end-to-end scenarios (POSIX PTY + libghostty-vt)");
     tty_step.dependOn(&tty_cmd.step);
 
+    const frames = b.addSystemCommand(&.{"python3"});
+    frames.addFileArg(b.path("scripts/bench_frames.py"));
+    frames.addArtifactArg(tty_runner);
+    frames.addArtifactArg(exe);
+    frames.addPassthruArgs();
+    frames.has_side_effects = true;
+    b.step("bench", "Measure visible terminal latency and resources against a disposable daemon").dependOn(&frames.step);
+
     // ---- reboot convergence (reboot vs kill-9 must restore identical state) ----
     const conv_cmd = b.addSystemCommand(&.{"src/testing/reboot_convergence.sh"});
     conv_cmd.addArtifactArg(exe);
