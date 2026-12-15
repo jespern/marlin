@@ -9321,3 +9321,20 @@ test "profile model opens a separate searchable model picker without changing th
     try std.testing.expect(std.mem.indexOf(u8, output.written(), "model codex/fast") != null);
     try std.testing.expect(std.mem.indexOf(u8, output.written(), "session_set_model") == null);
 }
+
+test "snapshot labels disambiguate hidden IDs in a different order and survive the temporary arena" {
+    const gpa = std.testing.allocator;
+    var app = App{ .gpa = gpa, .io = std.testing.io, .conn = undefined, .view = .{ .sid = 3, .editor = Editor.init(gpa) } };
+    defer app.deinit();
+    try app.known_session_ids.appendSlice(gpa, &.{ 64_176, 3, 62_757 });
+    app.replaceSessionSummaries(&.{
+        .{ .sid = 62_757, .title = "live", .model = "m", .status = "idle", .created_at = 1, .running = false },
+        .{ .sid = 3, .title = "other", .model = "m", .status = "idle", .created_at = 2, .running = false },
+    });
+    try std.testing.expectEqual(2, app.session_labels.items.len);
+    for (app.sessions.items, app.session_labels.items) |summary, label| {
+        var buf: session_handle.Full = undefined;
+        const expected = app.displaySessionHandle(&buf, summary.sid);
+        try std.testing.expectEqualStrings(expected, std.mem.sliceTo(label, ' '));
+    }
+}

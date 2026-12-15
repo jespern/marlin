@@ -10,7 +10,7 @@ work, keep the old numbers and add the new ones from the same workload.
 |---|---|---|
 | 1 | Longer guest and SSH runs | Measure repeated guest turns on one store and real network interruptions. Current fixtures use isolated stores and an SSH stand-in. |
 | 2 | Linux memory and terminal latency | Compare allocators on longer runs. Review the first Linux terminal report alongside catalog timing. |
-| 3 | Attach latency under load | Separate process launch, hello, session lookup and first replay. Reproduce the long tail on a controlled host before changing the protocol. |
+| 3 | Attach latency under load | Repeat the [attach measurements](#attaching-to-a-populated-daemon) on a controlled host. Trace slow launches through the PTY and first render. |
 
 ## Terminal measurements on 2026-12-15
 
@@ -18,6 +18,59 @@ Run the [frame benchmark](TESTING.md#terminal-performance) to repeat these
 measurements. The reference machine was an Apple M5 on macOS 27.2.1 with
 Zig 0.17.1 in safe mode. The terminal was 120×36. The first two roots
 held 10,000 blocks each. Every run used isolated synthetic state.
+
+### Attaching to a populated daemon
+
+The old client asked for the whole catalog to find a saved tab, then
+received the active catalog again with the session watch. It also hashed
+each known ID once per catalog row when rebuilding labels. At 1,000 roots
+that was a million hashes. Snapshot labels now share the work tree's
+temporary prefix table, including hidden IDs. The memory cost scales with
+known IDs. The change leaves the stripped binary at 9,820,440 bytes.
+
+A saved tab now gets the same single-row lookup as an explicit handle.
+If the row is archived or belongs to the wrong project, the client can pay
+an extra lookup for the complete list. In a trace through the 40 ms relay,
+the old SSH client waited for hello, lookup and replay in sequence. The
+new client sent hello and the lookup together, then subscribed after both
+replies. This saves one round trip with the existing protocol.
+
+Run `zig build bench -- --resume --roots 1000 --samples 20 --rtt-ms 40`.
+The table pools two runs per build, 40 launches per route. The first
+pair ran the baseline first and the second reversed the order. The
+baseline was `b6ae0b0` with the updated probe. Each cell shows **median /
+p95 milliseconds**. The first endpoint is the requested transcript tail.
+The second includes pressing Ctrl+S and waiting for the correct session
+count. Remote runs include a local pipe and a simulated 40 ms round trip.
+They exclude real SSH login and Wi-Fi.
+
+| Saved tab, 1,000 roots | Before | After |
+|---|---:|---:|
+| Local transcript | 16.57 / 72.13 | 17.68 / 53.73 |
+| Local full list | 73.75 / 158.06 | 27.11 / 76.02 |
+| Remote transcript | 237.90 / 506.56 | 155.78 / 331.18 |
+| Remote full list | 273.23 / 825.33 | 163.77 / 338.74 |
+
+Local first paint varied with load. Both pairs improved median list
+readiness and median delayed attach. The slowest delayed attach after
+the change still took 698 ms. Some runs overlapped builds or tests.
+The results describe a shared machine and do not isolate CPU load.
+
+With explicit handles and no added delay, two 30-sample runs at 1,000
+roots gave local list medians of 89.16 and 95.55 ms before, 46.41 and
+23.25 ms after. Local transcript p95 was 87.96 and 111.23 ms before,
+151.41 and 33.05 ms after. The 100 ms goal remains open under load.
+A separate diagnostic using a disposable PTY and local socket relay
+saw median connection at 7.52 ms, hello reply at 7.66 ms, lookup result
+at 7.93 ms and transcript bytes at 9.64 ms over 50 launches on the new
+build. This measures raw output, excludes terminal emulation and did
+not reproduce the slowest launches.
+
+The default `zig build bench -- --check` passed all targets at 250 roots
+with 50 samples. Local p95 in milliseconds was 41.81 to the transcript,
+43.03 to the full list, 0.76 for typing, 0.66 for a warm tab switch,
+0.36 for paging, 0.34 for the navigator, 0.46 for Ctrl+S and 0.60 for
+search. Client and daemon RSS were 13.1 and 13.2 MiB respectively.
 
 ### Opening the live work tree
 

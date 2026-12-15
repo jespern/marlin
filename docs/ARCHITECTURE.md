@@ -41,8 +41,13 @@ One binary with subcommands:
   On focus changes the foreground client atomically saves the session ID
   and optional shell identity or web selection under `$XDG_STATE_HOME/marlin/focus`.
   Each local socket or SSH destination has its own file. Handle-free attach
-  checks the saved ID against the live catalog before falling back to
-  creation order. Explicit handles and named workspace selections take priority.
+  requests just the saved row and the known IDs for handle disambiguation.
+  A stale or out-of-project selection falls back to the full catalog before
+  choosing another session or creating one. Explicit handles and named
+  workspace selections take priority. Over SSH a new TUI sends the lookup
+  immediately after `hello` on the same connection. The daemon authenticates
+  the greeting before processing the lookup. The client waits for both replies
+  before subscribing. Reconnects retain their existing replay path.
   Daemons remain responsible for tab order within each host and for drafts,
   transcripts and shell processes.
 - `marlin run "task"` — headless one-shot: create session, run to completion,

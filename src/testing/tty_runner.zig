@@ -221,6 +221,14 @@ fn scenarioAttachNoPhantomSession(ctx: *const Context) !void {
     try detachCleanly(second);
 
     if (try countSessions(&sb) != 2) return error.BareMarlinDidNotCreateSession;
+
+    // Saved focus now points out of project. A narrow lookup must fall
+    // back to the full catalog before deciding to create a third session.
+    const original = try sb.spawnMarlin(&.{}, default_cols, default_rows);
+    defer original.destroy();
+    try original.waitForText("testing", default_timeout_ms);
+    try detachCleanly(original);
+    if (try countSessions(&sb) != 2) return error.AttachCreatedPhantomSession;
 }
 
 /// 3. Transcript-driven daily flow (53% multiline, 45% >400B pastes):

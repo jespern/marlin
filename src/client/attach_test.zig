@@ -362,3 +362,29 @@ test "spawnRemoteRebuild places -- before host and rejects option-shaped hosts" 
         attach.spawnRemoteRebuild(std.testing.allocator, threaded.io(), "-oProxyCommand=id", "/bin/marlin"),
     );
 }
+
+test "remote TUI sends lookup before hello_ok and preserves the buffered reply" {
+    const gpa = std.testing.allocator;
+    const hello = try proto.encode(gpa, proto.DaemonMsg{ .hello_ok = .{ .proto_version = proto.proto_version, .daemon_version = "fake" } });
+    defer gpa.free(hello);
+    const result = try proto.encode(gpa, proto.DaemonMsg{ .session_list_result = .{ .sessions = &.{}, .known_ids = &.{17} } });
+    defer gpa.free(result);
+    const request = try proto.encode(gpa, proto.ClientMsg{ .session_list = .{ .include_archived = true, .lookup = "@17" } });
+    defer gpa.free(request);
+    // Withhold both responses until we have the exact second request.
+    const conn = try spawnChildConn(gpa, std.testing.io, &.{
+        "/bin/sh", "-c",
+        \\IFS= read -r greeting && IFS= read -r lookup && [ "$lookup" = "$1" ] || exit 1
+        \\printf '%s%s' "$2" "$3"
+        \\cat >/dev/null
+        ,
+        "peer",    std.mem.trimEnd(u8, request, "\n"),
+        hello,     result,
+    });
+    defer conn.deinit();
+    try attach.handshakeWithList(conn, 5_000, null, .{ .include_archived = true, .lookup = "@17" });
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const list = try conn.recvUntil(arena.allocator(), .session_list_result);
+    try std.testing.expectEqualSlices(u64, &.{17}, list.known_ids.?);
+}

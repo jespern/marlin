@@ -1988,8 +1988,13 @@ pub const App = struct {
         self.sessions.clearRetainingCapacity();
         self.session_labels.clearRetainingCapacity();
 
+        // Include archived IDs when disambiguating labels. Build prefixes
+        // once per snapshot instead of rehashing the whole catalog per row.
+        var arena = std.heap.ArenaAllocator.init(self.gpa);
+        defer arena.deinit();
+        const handles = top_view.CatalogHandles.init(arena.allocator(), self.known_session_ids.items) catch null;
         for (incoming) |info| {
-            var summary = self.allocSessionSummary(info) orelse continue;
+            var summary = self.allocSessionSummary(info, handles) orelse continue;
             self.sessions.append(self.gpa, summary) catch {
                 summary.deinit(self.gpa);
                 continue;
@@ -2066,7 +2071,7 @@ pub const App = struct {
         self.normalizeTopSelection();
     }
 
-    pub fn allocSessionSummary(self: *App, info: proto.SessionInfo) ?SessionSummary {
+    fn allocSessionSummary(self: *App, info: proto.SessionInfo, handles: ?top_view.CatalogHandles) ?SessionSummary {
         const title = self.gpa.dupe(u8, info.title) catch return null;
         const cwd = self.gpa.dupe(u8, info.cwd) catch {
             self.gpa.free(title);
@@ -2083,7 +2088,7 @@ pub const App = struct {
         var handle_buf: session_handle.Full = undefined;
         const label = std.fmt.allocPrint(self.gpa, "{s}{s}  {s} · {s} · {s}", .{
             hierarchy,
-            self.displaySessionHandle(&handle_buf, info.sid),
+            if (handles) |catalog| catalog.get(info.sid, &handle_buf) else self.displaySessionHandle(&handle_buf, info.sid),
             identity,
             if (info.pause != .none) @tagName(info.pause) else @tagName(info.state),
             info.cwd,
@@ -2126,7 +2131,7 @@ pub const App = struct {
     pub fn upsertSessionSummary(self: *App, info: proto.SessionInfo) void {
         defer self.syncSessionRefs();
         self.rememberSession(info.sid);
-        var summary = self.allocSessionSummary(info) orelse return;
+        var summary = self.allocSessionSummary(info, null) orelse return;
 
         for (self.sessions.items, 0..) |*existing, i| {
             if (existing.sid != info.sid) continue;
@@ -6200,11 +6205,16 @@ pub const Host = struct {
         const io = ws.io;
         const cfg = ws.cfg;
         const environ = &h.env;
+        const saved_focus = if (sid_arg == null and h.preferred_sid == null) blk: {
+            var arena = std.heap.ArenaAllocator.init(gpa);
+            defer arena.deinit();
+            break :blk workspace_file.Focus.load(arena.allocator(), io, environ, h.name());
+        } else null;
+        const preferred = h.preferred_sid orelse if (saved_focus) |focus| focus.sid else null;
+        var id_buf: [21]u8 = undefined;
+        const lookup = sid_arg orelse if (preferred) |id| try std.fmt.bufPrint(&id_buf, "@{d}", .{id}) else null;
         // SSH must not read an authentication prompt from the live TUI.
-        const conn = if (ws.loop != null)
-            try attach.reconnectCancelable(gpa, io, environ, ws.exe, &h.cancel)
-        else
-            try attach.connectCancelable(gpa, io, environ, ws.exe, &h.cancel);
+        const conn = try attach.connectTui(gpa, io, environ, ws.exe, &h.cancel, ws.loop != null, lookup);
         errdefer conn.deinit();
         // Cancel reads between the handshake and reader thread startup.
         // Unpublish before any error path can free the connection.
@@ -6237,8 +6247,23 @@ pub const Host = struct {
 
             // Fetch metadata even for an explicit attach: the session may have
             // been created from another directory (or another client process).
-            try conn.send(.{ .session_list = .{ .include_archived = true, .lookup = sid_arg } });
-            const list = try conn.recvUntil(arena, .session_list_result);
+            var list = try conn.recvUntil(arena, .session_list_result);
+            var here_buf: [4096]u8 = undefined;
+            const remote = environ.get(attach.remote_env) != null;
+            const here: ?[]const u8 = if (sid_arg == null and allow_create and !remote)
+                here_buf[0..try std.process.currentPath(io, &here_buf)]
+            else
+                null;
+            const scope = if (h.preferred_sid != null) null else here;
+            // A saved ID is only a hint. An archived or out-of-project match
+            // needs the complete list for normal fallback selection. Older
+            // daemons already returned that list and omit known_ids.
+            if (sid_arg == null and preferred != null and list.known_ids != null and
+                initial_session.remembered(list.sessions, preferred.?, scope) == null)
+            {
+                try conn.send(.{ .session_list = .{ .include_archived = true } });
+                list = try conn.recvUntil(arena, .session_list_result);
+            }
             if (list.known_ids) |ids| {
                 try initial_known_ids.appendSlice(gpa, ids);
             } else for (list.sessions) |session| try initial_known_ids.append(gpa, session.sid);
@@ -6261,18 +6286,9 @@ pub const Host = struct {
                     }
                 }
             } else {
-                var here_buf: [4096]u8 = undefined;
-                const remote = environ.get(attach.remote_env) != null;
-                const here: ?[]const u8 = if (allow_create and !remote)
-                    here_buf[0..try std.process.currentPath(io, &here_buf)]
-                else
-                    null;
-                if (h.preferred_sid) |preferred| {
-                    // A named workspace explicitly selects the session.
-                    selected = initial_session.remembered(list.sessions, preferred, null);
-                } else if (workspace_file.Focus.load(arena, io, environ, h.name())) |saved| {
-                    selected = initial_session.remembered(list.sessions, saved.sid, here);
-                    if (selected != null and ws.loop == null) restore = saved;
+                if (preferred) |id| {
+                    selected = initial_session.remembered(list.sessions, id, scope);
+                    if (selected != null and ws.loop == null) restore = saved_focus;
                 }
                 if (selected == null) selected = if (allow_create)
                     initial_session.pick(list.sessions, here orelse "", remote)
