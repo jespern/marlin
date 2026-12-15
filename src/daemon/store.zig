@@ -2261,6 +2261,10 @@ pub const Store = struct {
     }
 
     pub fn meditationBatch(self: Store, a: std.mem.Allocator) Error![]const MeditationInput {
+        return self.meditationBatchAfter(a, try self.kvGetInt("meditation.cursor"));
+    }
+
+    pub fn meditationBatchAfter(self: Store, a: std.mem.Allocator, cursor: i64) Error![]const MeditationInput {
         const stmt = try self.prepare(
             \\SELECT m.seq,b.session_id,b.turn_id,m.scope,CASE WHEN r.decision IS NULL THEN
             \\ coalesce(json_extract(b.body_json,'$.user_msg.text'),json_extract(b.body_json,'$.steer.text')) ELSE '' END
@@ -2270,7 +2274,7 @@ pub const Store = struct {
             \\WHERE m.seq>? ORDER BY m.seq LIMIT 100
         );
         defer finalize(stmt);
-        bindInt(stmt, 1, try self.kvGetInt("meditation.cursor"));
+        bindInt(stmt, 1, cursor);
         var rows: std.ArrayList(MeditationInput) = .empty;
         var bytes: usize = 0;
         while (true) switch (c.sqlite3_step(stmt)) {
@@ -2309,6 +2313,7 @@ pub const Store = struct {
             try stepDone(stmt);
         }
         try self.kvSetInt("meditation.cursor", through);
+        try self.kvSetInt("meditation.discovery", 1);
         try self.execAll("COMMIT;");
     }
 

@@ -170,7 +170,60 @@ test "failed guest leaves meditation retryable and profile off pauses automatic 
     const result = try std.json.Stringify.valueAlloc(a, .{ .is_error = false, .result = empty }, .{});
     const response = try std.fmt.allocPrint(a, "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{s}'\n", .{result});
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = fake, .data = response });
-    try testing.expect(contains((try f.cmd("reflect", null)).text, "No changes."));
+    try testing.expect(contains((try f.cmd("reflect", null)).text, "No new preferences"));
+    try testing.expect(contains((try f.cmd("history", null)).text, "No learned preferences yet"));
+    try testing.expect(!contains((try f.cmd("history", null)).text, "Start with"));
+    try testing.expect(contains((try f.cmd("reflect", null)).text, "No new messages"));
     try testing.expectEqual(0, (try db.meditationBatch(a)).len);
     try testing.expectEqual(0, (try db.preferences(a, false, "")).len);
+}
+
+test "first discovery reconsiders an empty legacy profile once, sends scoped context and records evidence" {
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var tmp = try TempDir.initFromProcess(gpa, io, "marlin-discovery");
+    defer tmp.deinit();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env = std.process.Environ.Map.init(a);
+    for ([_][]const u8{ "HOME", "XDG_CONFIG_HOME", "TMPDIR" }) |key| try env.put(key, tmp.path);
+    const fake = try std.fs.path.join(a, &.{ tmp.path, "claude" });
+    try env.put("MARLIN_CLAUDE_CODE_BIN", fake);
+    const cwd = std.Io.Dir.cwd();
+    const dir = try std.fs.path.join(a, &.{ tmp.path, "marlin" });
+    try cwd.createDirPath(io, dir);
+    const manual = "Global preferences\n## project: sail\nUse knots.\n## project: other\nUnrelated project.";
+    try cwd.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ dir, "profile.md" }), .data = manual });
+    const rule = "Show port and starboard in separate columns.";
+    const decision = try std.json.Stringify.valueAlloc(a, .{ .choices = .{
+        .{ .rule = rule, .evidence = .{ 0, 1 } },
+        .{ .rule = "Use knots.", .evidence = .{ 0, 1 } },
+    } }, .{});
+    const result = try std.json.Stringify.valueAlloc(a, .{ .is_error = false, .result = decision }, .{});
+    const script = try std.fmt.allocPrint(a, "#!/bin/sh\ncat > \"$HOME/request\"\nprintf '%s' '{s}'\n", .{result});
+    try cwd.writeFile(io, .{ .sub_path = fake, .flags = .{ .permissions = .fromMode(0o700) }, .data = script });
+    var db = try Store.open(gpa, null);
+    defer db.close();
+    try db.createSession(1, 1, "/work/sail", "local/testing", .auto);
+    const f = Fixture{ .a = a, .io = io, .env = &env, .db = db };
+    try append(db, 1, .{ .user_msg = .{ .text = "Give port a separate column." } });
+    try append(db, 2, .{ .user_msg = .{ .text = "Separate port from starboard in the table." } });
+    try db.kvSetInt("meditation.cursor", 2);
+    try db.kvSetText("meditation.last", "Meditation · 2 inputs\nNo changes.");
+    const report = try f.cmd("reflect", null);
+    try testing.expect(contains(report.text, rule));
+    try testing.expect(!contains(report.text, "Use knots."));
+    const request = try cwd.readFileAlloc(io, try std.fs.path.join(a, &.{ tmp.path, "request" }), a, .limited(4096));
+    try testing.expect(contains(request, "Global preferences"));
+    try testing.expect(contains(request, "Use knots."));
+    try testing.expect(!contains(request, "Unrelated project."));
+    try testing.expect(contains(f.loaded("/work/sail"), rule));
+    try testing.expect(!contains(f.loaded("/work/other"), rule));
+    try testing.expect(contains((try f.cmd("why starboard", null)).text, "#2"));
+    try testing.expect(contains((try f.cmd("history", null)).text, "Review preferences for meditation"));
+    _ = try f.cmd("undo", null);
+    try testing.expect(!contains(f.loaded("/work/sail"), rule));
+    try testing.expect(contains((try f.cmd("reflect", null)).text, "No new messages"));
 }

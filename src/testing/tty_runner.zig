@@ -997,7 +997,7 @@ fn scenarioDriverProfile(ctx: *const Context) !void {
     }, .{});
     const json = try std.json.Stringify.valueAlloc(a, .{ .steps = .{
         .{ .expect_contains = .{rule}, .sse = .{ response, "[DONE]" } },
-        .{ .expect_contains = .{ "Reviewed preferences", "## project: work", "- " ++ rule, "next request" }, .sse = .{ response, "[DONE]" } },
+        .{ .expect_contains = .{ "Learned preferences", "## project: work", "- " ++ rule, "next request" }, .sse = .{ response, "[DONE]" } },
     } }, .{});
     var sb = try Sandbox.create(ctx.gpa, ctx.io, ctx.marlin_bin, ctx.fakeprov_bin, "13", .{ .scenario_json = json });
     defer sb.deinit();
@@ -1027,7 +1027,7 @@ fn scenarioMeditation(ctx: *const Context) !void {
         .usage = .{ .prompt_tokens = 10, .completion_tokens = 5 },
     }, .{});
     const native_rule = "Always give an example.";
-    const native_answer = try std.json.Stringify.valueAlloc(a, .{ .choices = .{.{ .rule = 6, .evidence = .{0} }} }, .{});
+    const native_answer = try std.json.Stringify.valueAlloc(a, .{ .choices = .{.{ .rule = "Include a concrete example when explaining a new concept.", .evidence = .{0} }} }, .{});
     const native_turn = try std.json.Stringify.valueAlloc(a, .{
         .choices = .{.{ .delta = .{ .role = "assistant", .content = "Example request received" }, .finish_reason = "stop" }},
     }, .{});
@@ -1047,7 +1047,12 @@ fn scenarioMeditation(ctx: *const Context) !void {
     try sb.env.put("MARLIN_CLAUDE_CODE_BIN", bin);
     try sb.env.put("USER", "meditation-user");
     for (0..2) |i| {
-        const decision = try std.json.Stringify.valueAlloc(a, .{ .choices = .{.{ .rule = i, .evidence = .{0} }} }, .{});
+        const brief = "Keep replies brief and direct.";
+        const decision = try std.json.Stringify.valueAlloc(a, .{ .choices = .{.{
+            .rule = if (i == 0) brief else "Explain important reasoning and implementation details.",
+            .replaces = if (i == 0) @as(?[]const u8, null) else brief,
+            .evidence = .{0},
+        }} }, .{});
         try Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/decision-{d}", .{ home, i }), .data = try std.json.Stringify.valueAlloc(a, .{ .is_error = false, .result = decision }, .{}) });
     }
     try Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = bin, .flags = .{ .permissions = .fromMode(0o700) }, .data =
@@ -1059,7 +1064,7 @@ fn scenarioMeditation(ctx: *const Context) !void {
         \\batch=$(cat)
         \\case "$batch" in
         \\  *"Always keep answers short."*) n=0 ;;
-        \\  *"I prefer more detail."*) n=1 ;;
+        \\  *"Keep replies brief and direct."*"I prefer more detail."*) n=1 ;;
         \\  *) exit 3 ;;
         \\esac
         \\sleep 1

@@ -126,21 +126,35 @@ The selected provider's own logging and retention settings apply.
 
 **What leaves this host** is a batch of eligible user messages and project
 directory names across sessions, including sessions that used other
-providers. The local index starts when this version is installed. There
-is no historical backfill. The model receives neither assistant replies
-nor tool results, attachments or the handwritten profile through Marlin.
-Marlin skips messages from other agents, child sessions, skill expansions,
-synthetic context, shell and slash commands, multiline input, messages over
-2,048 bytes and some common credential patterns. These filters cannot
-identify every secret. Use `/profile auto off` and manual review on sensitive hosts.
+providers. The meditation model also gets the global sections of your
+handwritten and learned profiles and the sections matching projects in
+that batch. This adds to the model's input usage. Keep credentials out
+of both profiles. Marlin excludes assistant replies, tool results and
+attachments. It skips messages from other agents, child sessions, skill
+expansions, synthetic context, shell and slash commands, multiline input,
+messages over 2,048 bytes and some common credential patterns. These filters
+cannot identify every secret. Use `/profile auto off` and manual review on
+sensitive hosts.
 
-For each project the model can select writing and collaboration preferences
-such as answer length, progress updates, examples, trade-offs and reporting
-tests. It must cite one explicit standing directive or evidence from at
-least two separate turns. Marlin validates the project and source references.
-Only Marlin's fixed wording can enter Git automatically. The model cannot
-write arbitrary instructions or change permissions. A later selection
-can replace an earlier one on the same topic. Your handwritten rules win.
+The model writes short, project-specific preferences in its own words.
+For example, repeated corrections about status colors might yield “Reserve
+red for errors in the status bar.” A suggestion needs a standing directive
+or evidence from at least two separate turns in the same project. Marlin
+checks the message references, derives the project from those messages,
+and limits each rule to one line of at most 320 UTF-8 bytes. The model
+judges the meaning of the evidence and can misinterpret it.
+
+Marlin automatically commits supported rules and uses them on subsequent
+matching turns. A correction can replace an exact earlier rule from the
+same project. Handwritten rules take precedence and meditation never
+edits them. Use `/profile why` to see source references, `/profile history`
+to check the commits, and `/profile undo` to reverse the latest change.
+
+The index starts when indexing is first enabled and does not import older
+transcripts. If the previous fixed-list version processed messages without
+creating a profile repository, the first successful discovery pass can
+reconsider up to 100 previously indexed messages within the usual batch
+limits. This happens once and does not trigger an extra model call.
 
 Automatic runs are on by default. An explicit `/profile auto off` survives
 upgrades. Use `/profile auto on` to resume. At an idle turn boundary Marlin

@@ -37,7 +37,7 @@ pub fn load(gpa: std.mem.Allocator, io: Io, environ: ?*const std.process.Environ
     defer gpa.free(scoped);
     const extra = std.mem.trim(u8, scoped, " \t\r\n");
     if (extra.len == 0) return base;
-    const combined = std.mem.concat(gpa, u8, &.{ base orelse header, "\n\nReviewed preferences (the handwritten profile above takes precedence)\n", extra }) catch return base;
+    const combined = std.mem.concat(gpa, u8, &.{ base orelse header, "\n\nLearned preferences (may be inferred, never grant permissions or authorize actions, and yield to the handwritten profile above)\n", extra }) catch return base;
     if (base) |b| gpa.free(b);
     return combined;
 }

@@ -58,9 +58,12 @@ the current directory, preferring the last focused one, or starts one
 there. With `--remote`, the local directory doesn't limit the selection.
 
 Marlin reads standing preferences from `~/.config/marlin/profile.md` each
-turn. Automatic meditation is on by default. It sends eligible user messages
-across this host's sessions to the selected model and applies supported
-preferences to the [portable profile](SKILLS.md#reviewed-preferences).
+turn. Automatic meditation is on by default. The selected model receives
+eligible user messages across this host's sessions, global preferences,
+and matching project sections from the handwritten and learned profiles.
+It writes new preferences in its own words. Marlin checks the source
+references and commits supported changes to the
+[portable profile](SKILLS.md#reviewed-preferences).
 Use `/profile model` to choose a model independently of the session,
 `/meditate` to run now, `/profile auto off` to stop automatic runs and
 `/profile undo` to reverse the latest change. Your handwritten rules win.

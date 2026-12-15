@@ -1,4 +1,4 @@
-//! SQLite keeps sources and review decisions local. Only reviewed or typed rules go
+//! SQLite keeps sources and review decisions local. Only reviewed or evidence-backed rules go
 //! to the portable Git repo. The turn path reads an atomic export of main.
 //! All allocations live in one command arena on a dedicated worker.
 const std = @import("std");
@@ -153,7 +153,7 @@ pub fn runCancellable(a: std.mem.Allocator, io: Io, env: *const std.process.Envi
     if (eql(args, "auto on") or eql(args, "auto off")) {
         const enabled = eql(args, "auto on");
         try store.kvSetInt("meditation.auto", @intFromBool(enabled));
-        return reply(sid, if (enabled) "Automatic meditation on. Eligible messages across this host go to the selected meditation model." else "Automatic meditation off.");
+        return reply(sid, if (enabled) "Automatic meditation on. The model receives eligible messages and relevant profile sections across this host." else "Automatic meditation off.");
     }
     if (eql(args, "model")) return reply(sid, try meditation.model(a, store));
     if (std.mem.startsWith(u8, args, "model ")) {
@@ -199,12 +199,21 @@ pub fn runCancellable(a: std.mem.Allocator, io: Io, env: *const std.process.Envi
     try repo.env.put("PATH", env.get("PATH") orelse "/usr/bin:/bin");
     if (eql(args, "reflect")) {
         if (off) return reply(sid, "Meditation paused. Use /profile on to resume.");
-        const batch = try store.meditationBatch(a);
-        if (batch.len == 0) return reply(sid, "No new messages to meditate on.");
         const head = try repo.open(false);
+        // The fixed-rule version could consume every message without creating
+        // a profile. Give that evidence one bounded pass with discovery.
+        const cursor = try store.kvGetInt("meditation.cursor");
+        const revisit = head == null and cursor > 0 and try store.kvGetInt("meditation.discovery") == 0;
+        const batch = try store.meditationBatchAfter(a, if (revisit) @max(0, cursor - 100) else cursor);
+        if (batch.len == 0) return reply(sid, "No new messages to meditate on.");
         const before = if (head) |base| try repo.content(base) else "";
         if (!eql(current, before)) return error.ProfileChanged;
-        const plan = try meditation.reflect(a, io, env, try meditation.model(a, store), batch, before, cancel, native);
+        const manual_path = try std.fs.path.join(a, &.{ dir, profile.file_name });
+        const handwritten = Io.Dir.cwd().readFileAlloc(io, manual_path, a, .limited(profile.max_bytes)) catch |err| switch (err) {
+            error.FileNotFound => "",
+            else => return err,
+        };
+        const plan = try meditation.reflect(a, io, env, try meditation.model(a, store), batch, before, handwritten, cancel, native);
         if (cancel) |flag| if (flag.load(.acquire)) return error.Cancelled;
         if (!eql(before, plan.snapshot)) {
             // Never bring a change made during the model call into the export.
@@ -215,8 +224,8 @@ pub fn runCancellable(a: std.mem.Allocator, io: Io, env: *const std.process.Envi
             try repo.commit(base, plan.snapshot, prefix ++ "meditation");
             write(io, active, plan.snapshot) catch return error.ExportFailed;
         }
-        try store.finishMeditation(batch[batch.len - 1].seq, plan.sources);
-        const note = try std.fmt.allocPrint(a, "Meditation · {d} inputs\n{s}", .{ batch.len, if (plan.changes.len == 0) "No changes." else plan.changes });
+        try store.finishMeditation(@max(cursor, batch[batch.len - 1].seq), plan.sources);
+        const note = try std.fmt.allocPrint(a, "Meditation · {d} inputs\n{s}", .{ batch.len, plan.summary });
         try store.kvSetText("meditation.last", note);
         return .{ .sid = sid, .text = note, .changed = plan.changes.len != 0 };
     }
@@ -226,7 +235,7 @@ pub fn runCancellable(a: std.mem.Allocator, io: Io, env: *const std.process.Envi
                 if (off) try write(io, active, "");
                 try store.kvSetInt("meditation.paused", 0);
             }
-            return reply(sid, "No profile repository yet. Start with /profile reflect.");
+            return reply(sid, if (eql(args, "on")) "Learned preferences on. No preferences learned yet." else "No learned preferences yet. History starts with the first saved preference.");
         };
         if (eql(args, "history")) return reply(sid, try repo.line(&.{ "log", "-20", "--format=%cs  %s", "--no-color" }));
         if (eql(args, "on")) {
