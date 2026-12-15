@@ -487,6 +487,7 @@ zig build bench -- --roots 1000 --json /tmp/before.json
 # After changing the code, on the same host
 zig build bench -- --roots 1000 --baseline /tmp/before.json --json /tmp/after.json
 zig build bench -- --rtt-ms 40 --samples 20
+zig build bench -- --resume --roots 1000 --rtt-ms 40 --samples 20
 zig build bench -- --check
 ```
 
@@ -498,6 +499,12 @@ hosts or model calls are needed.
 
 The default run uses 250 root tabs, 10,000 blocks each in the first two
 tabs, a 120×36 viewport, 50 samples per operation and a 1 s idle window.
+The default attaches by explicit handle. With `--resume`, one explicit
+warmup saves focus on the older tab, then bare launches must restore it.
+Both routes verify the same tail and the same number of live sessions.
+Version 2 reports include the launch mode and a separate readiness check.
+Use the same runner on both binaries when comparing older builds.
+
 Adjust `--roots`, `--blocks`, `--samples` and `--idle-ms`. Use a quiet
 machine, the same optimization mode and the same workload for comparisons.
 A saved baseline checks workload, OS family and architecture. The raw
@@ -508,6 +515,7 @@ memory, descriptor counts and child counts.
 |---|---|---:|
 | Startup | Launch to the daemon ready byte with a fresh store and warm OS caches | report |
 | Attach | Launch a new client against the populated daemon until its requested transcript tail is visible | local <100 ms |
+| Ready | From the same launch, press Ctrl+S as soon as the tail appears and wait for the full session count | report |
 | Key | Write the last character of a draft until the full draft is visible | <8 ms |
 | Tab | Alt+1 or Alt+2 until the other warm tab's tail is visible | <8 ms |
 | Page | Page Up until the tail leaves the viewport and older text is visible | <8 ms |

@@ -14,7 +14,7 @@ import tempfile
 import time
 
 
-TARGET_MS = dict(attach=100, key=8, tab=8, page=8, picker=16, tree=16, search=50)
+TARGET_MS = dict(attach=100, ready=None, key=8, tab=8, page=8, picker=16, tree=16, search=50)
 
 
 def environment(root):
@@ -94,6 +94,8 @@ def fresh_starts(binary, samples):
 
 def measure(runner, binary, args):
     with tempfile.TemporaryDirectory(prefix="ml-frame-", dir="/tmp") as root:
+        # The TUI compares the real working directory to the saved session.
+        root = str(Path(root).resolve())
         env = environment(root)
         config = Path(root) / "marlin"
         config.mkdir()
@@ -117,7 +119,8 @@ def measure(runner, binary, args):
             report = {}
             for route in ("local", "pipe"):
                 cmd = [runner, "--frames", binary, str(args.samples), str(server.pid),
-                       handle, route, str(args.idle_ms), str(args.roots)]
+                       handle, route, str(args.idle_ms), str(args.roots),
+                       "resume" if args.resume else "explicit"]
                 report[route] = json.loads(subprocess.check_output(cmd, cwd=root, env=env))
             bridges = (Path(root) / "bridges").read_text().splitlines()
             if len(bridges) != args.samples + 1:
@@ -187,6 +190,7 @@ def main():
     parser.add_argument("--blocks", type=int, default=10000)
     parser.add_argument("--samples", type=int, default=50)
     parser.add_argument("--rtt-ms", type=int, default=0, help="add this round trip to the pipe in ms")
+    parser.add_argument("--resume", action="store_true", help="reopen the last focused tab without a handle")
     parser.add_argument("--idle-ms", type=int, default=1000)
     parser.add_argument("--json", type=Path, help="save raw samples and workload")
     parser.add_argument("--baseline", type=Path, help="compare against a saved run")
@@ -197,7 +201,7 @@ def main():
     if args.roots < 2 or args.blocks < 128 or args.blocks % 2 or args.samples < 1 or args.idle_ms < 1:
         parser.error("need ≥2 roots, an even ≥128 blocks, positive samples and idle time")
     binary = args.binary.resolve()
-    workload = dict(version=1, roots=args.roots, blocks=args.blocks, samples=args.samples,
+    workload = dict(version=2, resume=args.resume, roots=args.roots, blocks=args.blocks, samples=args.samples,
                     idle_ms=args.idle_ms, rtt_ms=args.rtt_ms, system=platform.system(), machine=platform.machine())
     baseline = load_baseline(args.baseline, workload) if args.baseline else None
     size = binary.stat().st_size

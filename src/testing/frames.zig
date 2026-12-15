@@ -17,6 +17,7 @@ fn elapsed(io: Io, start: i96) u64 {
 
 const Sample = struct {
     attach: u64,
+    ready: u64,
     key: u64,
     tab: u64,
     page: u64,
@@ -86,7 +87,7 @@ fn actions(term: *PtyTerm, sample: *Sample, to_second: bool, tree: []const u8) !
 }
 
 pub fn run(init: std.process.Init, args: []const [:0]const u8) !void {
-    if (args.len != 7) return error.InvalidBenchmark;
+    if (args.len != 8) return error.InvalidBenchmark;
     const io = init.io;
     const a = init.arena.allocator();
     const bin = args[0];
@@ -105,10 +106,19 @@ pub fn run(init: std.process.Init, args: []const [:0]const u8) !void {
     // the final one stays connected for the steady-state key measurements.
     for (0..count + 1) |i| {
         const start = now(io);
-        const term = try PtyTerm.spawn(init.gpa, io, bin, argv, ".", init.environ_map, 120, 36);
+        // Warmup explicitly selects alpha so subsequent bare launches exercise
+        // saved focus, even though the newest root in this store is different.
+        const launch = if (i > 0 and std.mem.eql(u8, args[7], "resume")) argv[0 .. argv.len - 2] else argv;
+        const term = try PtyTerm.spawn(init.gpa, io, bin, launch, ".", init.environ_map, 120, 36);
         defer term.destroy();
         try term.waitForText("ALPHATAIL", timeout);
         if (i > 0) samples[i - 1].attach = elapsed(io, start);
+        // A visible tail can precede the catalog by a whole round trip.
+        try term.sendKey(.key_s, .{ .ctrl = true });
+        try term.waitForText(tree, timeout);
+        if (i > 0) samples[i - 1].ready = elapsed(io, start);
+        try term.sendKey(.escape, .{});
+        try term.waitForText("ALPHATAIL", timeout);
         if (i == count) {
             var warmup: Sample = undefined;
             try actions(term, &warmup, true, tree);
