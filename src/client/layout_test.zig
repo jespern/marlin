@@ -2420,7 +2420,7 @@ test "layoutView matches materialized lines and copyRange across all segments" {
 
     const blocks = [_]RenderBlock{
         .{ .kind = .user_msg, .turn_id = 1, .text = @constCast("first question"), .label = @constCast("") },
-        .{ .kind = .assistant_msg, .turn_id = 1, .text = @constCast("first answer with https://marlin.wtf"), .label = @constCast("") },
+        .{ .kind = .assistant_msg, .turn_id = 1, .text = @constCast("first answer with [approval handler](src/daemon/guest/codex_turn.zig#L987)"), .label = @constCast("") },
         .{ .kind = .user_msg, .turn_id = 2, .text = @constCast("second question"), .label = @constCast("") },
     };
     const extra = [_]Line{
@@ -2433,7 +2433,8 @@ test "layoutView matches materialized lines and copyRange across all segments" {
         .show_tool_transcript = false,
         .state = .running,
         .layout_epoch = 0,
-        .delta = "streaming reply line",
+        .cwd = "/work/my project",
+        .delta = "streaming [here](src/daemon/guest/codex_turn.zig#L325)\n",
         .reasoning_delta = "",
         .spinner_frame = 0,
         .turn_started_ms = 0,
@@ -2456,6 +2457,13 @@ test "layoutView matches materialized lines and copyRange across all segments" {
     const materialized = try view.toArrayList(arena);
     try std.testing.expectEqual(materialized.items.len, view.len());
     try std.testing.expect(view.count >= 4);
+    var links: std.ArrayList([]const u8) = .empty;
+    for (materialized.items) |row| {
+        for (row.links) |link| try links.append(arena, link.uri);
+    }
+    try std.testing.expectEqual(@as(usize, 2), links.items.len);
+    try std.testing.expectEqualStrings("file:///work/my%20project/src/daemon/guest/codex_turn.zig#L987", links.items[0]);
+    try std.testing.expectEqualStrings("file:///work/my%20project/src/daemon/guest/codex_turn.zig#L325", links.items[1]);
     for (materialized.items, 0..) |expected, idx| {
         const got = view.at(idx);
         try std.testing.expectEqualStrings(expected.text, got.text);

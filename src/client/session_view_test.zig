@@ -67,3 +67,18 @@ test "MCP approval preview shows tool-defined parameters" {
     pending.setPreview(arena, args, "");
     try std.testing.expectEqualStrings(args, pending.view().arg);
 }
+
+test "only cwd changes invalidate cached transcript links" {
+    const gpa = std.testing.allocator;
+    var view: views.SessionView = .{ .sid = 1, .editor = Editor.init(gpa) };
+    defer view.deinit(gpa);
+    view.setCwd(gpa, "/work/a");
+    const epoch = view.layout_epoch;
+    try view.stream_layout_cache.update(gpa, "answer\n", 80);
+    view.setCwd(gpa, "/work/a");
+    try std.testing.expectEqual(epoch, view.layout_epoch);
+    try std.testing.expect(view.stream_layout_cache.committedRows() > 0);
+    view.setCwd(gpa, "/work/b");
+    try std.testing.expect(view.layout_epoch != epoch);
+    try std.testing.expectEqual(@as(usize, 0), view.stream_layout_cache.committedRows());
+}

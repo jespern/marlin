@@ -1630,8 +1630,10 @@ lifecycle.
   TUI and web companion use soft blue for paths, assignments, variables and
   numbers so ordinary commands stay visually distinct from failures.
   Provisional assistant text wraps append-only and receives full Markdown treatment when
-  its block finalizes. Inline links render as their label; HTTP(S) and absolute
-  local-file destinations remain attached as OSC 8 metadata. Spinner/token frames therefore
+  its block finalizes. Inline links render as their label with HTTP(S) or
+  file destinations attached as OSC 8 metadata. Relative file links resolve
+  against the session directory when known. File links preserve line targets
+  like `:325`, `#L987` and `#L10-L14`. Spinner/token frames therefore
   do not re-layout the accumulated turn. Inactive full
   session views are an eight-entry MRU cache; evicted views reopen from a
   bounded durable tail instead of accumulating for the lifetime of the TUI.

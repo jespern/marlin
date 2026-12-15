@@ -47,7 +47,7 @@ const markdownGutter = markdown.markdownGutter;
 const markdownMeasure = markdown.markdownMeasure;
 const appendTranslatedInline = markdown.appendTranslatedInline;
 const lineWidthBytes = markdown.lineWidthBytes;
-const wrapMarkdown = markdown.wrapMarkdown;
+const wrapMarkdown = markdown.wrapMarkdownIn;
 
 pub const LayoutCache = struct {
     arena_state: ?*std.heap.ArenaAllocator = null,
@@ -201,13 +201,13 @@ pub const StreamLayoutCache = struct {
     }
 
     /// Render newly settled text as Markdown, once.
-    fn settle(self: *StreamLayoutCache, gpa: std.mem.Allocator, text: []const u8) !void {
+    fn settle(self: *StreamLayoutCache, gpa: std.mem.Allocator, text: []const u8, cwd: []const u8) !void {
         if (self.settle_at <= self.settled_len) return;
         const arena = try self.allocator(gpa);
         const chunk = std.mem.trim(u8, text[self.settled_len..self.settle_at], "\n");
         if (chunk.len > 0) {
             if (self.lines.items.len > 0) try blankLine(arena, &self.lines);
-            try wrapMarkdown(arena, &self.lines, chunk, self.width);
+            try wrapMarkdown(arena, cwd, &self.lines, chunk, self.width);
             trimTrailingBlank(&self.lines);
         }
         self.settled_len = self.settle_at;
@@ -215,7 +215,7 @@ pub const StreamLayoutCache = struct {
     }
 
     /// Re-render the block being written when one of its lines completes.
-    fn renderBlock(self: *StreamLayoutCache, gpa: std.mem.Allocator, text: []const u8) !void {
+    fn renderBlock(self: *StreamLayoutCache, gpa: std.mem.Allocator, text: []const u8, cwd: []const u8) !void {
         const end = if (std.mem.lastIndexOfScalar(u8, text, '\n')) |nl| @max(nl + 1, self.settled_len) else self.settled_len;
         if (end == self.block_end) return;
         self.block_end = end;
@@ -236,8 +236,8 @@ pub const StreamLayoutCache = struct {
                 if (self.scan_fence) |fence| {
                     // Render an open fence as if closed: a growing code panel.
                     const closed = try std.fmt.allocPrint(arena, "{s}\n{c}{c}{c}", .{ markdown_part, fence, fence, fence });
-                    try wrapMarkdown(arena, &rows, closed, self.width);
-                } else try wrapMarkdown(arena, &rows, markdown_part, self.width);
+                    try wrapMarkdown(arena, cwd, &rows, closed, self.width);
+                } else try wrapMarkdown(arena, cwd, &rows, markdown_part, self.width);
                 trimTrailingBlank(&rows);
             }
             if (table_start < source.len) {
@@ -288,11 +288,15 @@ pub const StreamLayoutCache = struct {
     }
 
     pub fn update(self: *StreamLayoutCache, gpa: std.mem.Allocator, text: []const u8, width: usize) !void {
+        return self.updateIn(gpa, text, width, "");
+    }
+
+    fn updateIn(self: *StreamLayoutCache, gpa: std.mem.Allocator, text: []const u8, width: usize, cwd: []const u8) !void {
         if (self.width != width or text.len < self.source_len) self.reset(gpa);
         try self.prepare(gpa, width);
         self.scanSettled(text);
-        try self.settle(gpa, text);
-        try self.renderBlock(gpa, text);
+        try self.settle(gpa, text, cwd);
+        try self.renderBlock(gpa, text, cwd);
         self.source_len = text.len;
         const tail_start = @max(self.block_end, self.settled_len);
         self.preview = std.mem.trimStart(u8, text[tail_start..], "\n");
@@ -2601,7 +2605,7 @@ pub fn layoutBlockRange(
             .assistant_msg => {
                 try flushRanSummary(alloc, lines, &pending_ran, pending_timestamp);
                 try blankLine(alloc, lines);
-                try wrapMarkdown(alloc, lines, rb.text, w);
+                try wrapMarkdown(alloc, transcript.cwd, lines, rb.text, w);
             },
             .reasoning => {
                 // Guest summaries get a compact preview; native raw thinking
@@ -2612,7 +2616,7 @@ pub fn layoutBlockRange(
                     if (transcript.show_tool_transcript or !commentarySuperseded(transcript.blocks, block_idx)) {
                         try flushRanSummary(alloc, lines, &pending_ran, pending_timestamp);
                         try blankLine(alloc, lines);
-                        try wrapMarkdown(alloc, lines, rb.text, w);
+                        try wrapMarkdown(alloc, transcript.cwd, lines, rb.text, w);
                     }
                 } else if (transcript.guest and !transcript.show_tool_transcript) {
                     try blankLine(alloc, lines);
@@ -2706,7 +2710,7 @@ pub fn layoutBlockRange(
                     const recap_width = markdown.markdownMeasure(w);
                     var recap_lines = std.mem.splitScalar(u8, rb.text, '\n');
                     while (recap_lines.next()) |recap_line| {
-                        try markdown.appendMarkdownLine(alloc, lines, recap_line, "  ", "  ", Palette.note, recap_width, 2);
+                        try markdown.appendMarkdownLine(alloc, transcript.cwd, lines, recap_line, "  ", "  ", Palette.note, recap_width, 2);
                     }
                 } else if (std.mem.eql(u8, rb.label, "mcp")) {
                     // Login notes carry a sign-in URL: never clip it.
@@ -2717,12 +2721,12 @@ pub fn layoutBlockRange(
                     try flushRanSummary(alloc, lines, &pending_ran, pending_timestamp);
                     try blankLine(alloc, lines);
                     try wrapPrefixed(alloc, lines, "  ", "diagnostics", Palette.note, w);
-                    try wrapMarkdown(alloc, lines, rb.text, w);
+                    try wrapMarkdown(alloc, transcript.cwd, lines, rb.text, w);
                 } else if (block.isHandoverNote(rb.text)) {
                     try flushRanSummary(alloc, lines, &pending_ran, pending_timestamp);
                     try blankLine(alloc, lines);
                     try wrapPrefixed(alloc, lines, "  ", "handover to guest", Palette.note, w);
-                    try wrapMarkdown(alloc, lines, block.handoverBody(rb.text), w);
+                    try wrapMarkdown(alloc, transcript.cwd, lines, block.handoverBody(rb.text), w);
                 } else {
                     try blankLine(alloc, lines);
                     const txt = try std.fmt.allocPrint(alloc, "[{s}]", .{try clipText(alloc, rb.text, 480)});
@@ -3156,7 +3160,7 @@ pub fn layoutView(
         const first = ephemeral.items.len;
         defer stampOutputLines(ephemeral.items[first..], live_timestamp);
         try blankLineAfter(arena, prefix_last, &ephemeral);
-        try transcript.stream_layout_cache.update(gpa, transcript.delta, w);
+        try transcript.stream_layout_cache.updateIn(gpa, transcript.delta, w, transcript.cwd);
         try transcript.stream_layout_cache.appendTo(arena, &ephemeral, transcript.stream_reveal_rows);
     } else if (transcript.state == .running and transcript.show_working_ticker and
         (transcript.reasoning_delta.len == 0 or transcript.guest_activity.len > 0))

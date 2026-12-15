@@ -49,6 +49,22 @@ test "assistant Markdown removes punctuation and retains styles and links" {
     try std.testing.expect(vaxis.Color.eql(rendered.styles[1].style.bg, Palette.md_inline_code_bg));
 }
 
+test "relative Markdown file links resolve in the guest cwd and preserve line anchors" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const rendered = try markdown.inlineMarkdownIn(arena, "/work/app", "**[approval handler](./src/guest.zig#L987)** and [here](../main.zig:325) or [range](/tmp/test.zig#L1-L5)");
+    try std.testing.expectEqualStrings("approval handler and here or range", rendered.text);
+    try std.testing.expectEqual(@as(usize, 3), rendered.links.len);
+    try std.testing.expectEqualStrings("file:///work/app/src/guest.zig#L987", rendered.links[0].uri);
+    try std.testing.expectEqualStrings("file:///work/main.zig#L325", rendered.links[1].uri);
+    try std.testing.expectEqualStrings("file:///tmp/test.zig#L1-L5", rendered.links[2].uri);
+    const invalid = "[a](javascript:alert(1)) [b](#anchor) [c](file://) [d](//server/path)";
+    const literal = try markdown.inlineMarkdownIn(arena, "/work/app", invalid);
+    try std.testing.expectEqualStrings(invalid, literal.text);
+    try std.testing.expectEqual(@as(usize, 0), literal.links.len);
+}
+
 test "assistant Markdown renders absolute local file links as labels" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();

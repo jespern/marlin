@@ -266,6 +266,16 @@ pub const SessionView = struct {
     /// the terminal and input goes to it.
     shell: ?*ShellState = null,
 
+    pub fn setCwd(self: *SessionView, gpa: std.mem.Allocator, cwd: []const u8) void {
+        if (std.mem.eql(u8, self.cwd.items, cwd)) return;
+        self.cwd.ensureTotalCapacity(gpa, cwd.len) catch return;
+        self.cwd.clearRetainingCapacity();
+        self.cwd.appendSliceAssumeCapacity(cwd);
+        // Cached links and shortened tool paths depend on the session cwd.
+        self.layout_epoch +%= 1;
+        self.stream_layout_cache.reset(gpa);
+    }
+
     pub fn deinit(self: *SessionView, gpa: std.mem.Allocator) void {
         if (self.shell) |shell| shell.destroy();
         self.shell = null;

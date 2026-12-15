@@ -1354,8 +1354,7 @@ pub const App = struct {
     }
 
     pub fn setCwdStr(self: *App, cwd: []const u8) void {
-        self.view.cwd.clearRetainingCapacity();
-        self.view.cwd.appendSlice(self.gpa, cwd) catch {};
+        self.view.setCwd(self.gpa, cwd);
     }
 
     /// A shell's program asked for the user: its bell rings this terminal's
@@ -1979,8 +1978,7 @@ pub const App = struct {
                 saved.state = info.state;
                 saved.pause = info.pause;
                 saved.permissions_full = info.full_access;
-                saved.cwd.clearRetainingCapacity();
-                saved.cwd.appendSlice(self.gpa, info.cwd) catch {};
+                saved.setCwd(self.gpa, info.cwd);
                 saved.plan_mode = info.plan_mode;
                 saved.usage_credits = info.usage_credits;
                 saved.guest_pid = info.guest_pid;
@@ -2107,8 +2105,7 @@ pub const App = struct {
                 saved.state = info.state;
                 saved.pause = info.pause;
                 saved.permissions_full = info.full_access;
-                saved.cwd.clearRetainingCapacity();
-                saved.cwd.appendSlice(self.gpa, info.cwd) catch {};
+                saved.setCwd(self.gpa, info.cwd);
                 saved.plan_mode = info.plan_mode;
                 saved.usage_credits = info.usage_credits;
                 saved.guest_pid = info.guest_pid;
@@ -2170,8 +2167,7 @@ pub const App = struct {
             saved.state = info.state;
             saved.pause = info.pause;
             saved.permissions_full = info.full_access;
-            saved.cwd.clearRetainingCapacity();
-            saved.cwd.appendSlice(self.gpa, info.cwd) catch {};
+            saved.setCwd(self.gpa, info.cwd);
             saved.plan_mode = info.plan_mode;
             saved.usage_credits = info.usage_credits;
             saved.guest_pid = info.guest_pid;
@@ -3675,7 +3671,7 @@ pub const App = struct {
         for (self.view.blocks.items) |b| {
             if (b.kind != .assistant_msg or b.turn_id != turn) continue;
             var lines: std.ArrayList(Line) = .empty;
-            try markdown.wrapMarkdown(arena, &lines, b.text, width);
+            try markdown.wrapMarkdownIn(arena, self.view.cwd.items, &lines, b.text, width);
             if (lines.items.len == 0) continue;
             const all = Selection.init(.{ .line = 0, .col = 0 }, .{ .line = lines.items.len - 1, .col = std.math.maxInt(usize) });
             const text = std.mem.trim(u8, try selectedText(arena, win, lines.items, all), " \n");

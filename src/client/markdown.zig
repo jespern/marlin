@@ -50,29 +50,41 @@ fn isUriSafeByte(byte: u8) bool {
     return std.ascii.isAlphanumeric(byte) or byte == '/' or byte == '-' or byte == '_' or byte == '.' or byte == '~';
 }
 
-/// Turn the absolute paths emitted by coding agents into an OSC 8 file URI.
-/// A trailing `:line` stays useful as a fragment without becoming part of
-/// the filesystem path. Relative paths remain visible Markdown because their
-/// meaning depends on session cwd and cannot be represented honestly here.
-pub fn localFileUri(arena: std.mem.Allocator, raw_target: []const u8) !?[]const u8 {
-    var target = std.mem.trim(u8, raw_target, " \t");
-    if (target.len >= 2 and target[0] == '<' and target[target.len - 1] == '>')
-        target = target[1 .. target.len - 1];
-    if (target.len == 0 or target[0] != '/') return null;
+fn allDigits(text: []const u8) bool {
+    if (text.len == 0) return false;
+    for (text) |byte| if (!std.ascii.isDigit(byte)) return false;
+    return true;
+}
 
+fn lineFragment(text: []const u8) bool {
+    if (std.mem.indexOf(u8, text, "-L")) |dash|
+        return allDigits(text[0..dash]) and allDigits(text[dash + 2 ..]);
+    return allDigits(text);
+}
+
+/// Resolve against the guest's directory, never the TUI process's cwd.
+/// Keep :line and #Lstart-Lend out of the percent-encoded file name.
+fn localFileUri(arena: std.mem.Allocator, target: []const u8, cwd: []const u8) !?[]const u8 {
     var path = target;
     var line: []const u8 = "";
-    if (std.mem.lastIndexOfScalar(u8, target, ':')) |colon| {
-        const suffix = target[colon + 1 ..];
-        var digits = suffix.len > 0;
-        for (suffix) |byte| if (!std.ascii.isDigit(byte)) {
-            digits = false;
-            break;
-        };
-        if (digits) {
-            path = target[0..colon];
-            line = suffix;
+    if (std.mem.lastIndexOf(u8, target, "#L")) |hash| {
+        if (lineFragment(target[hash + 2 ..])) {
+            path = target[0..hash];
+            line = target[hash + 2 ..];
         }
+    }
+    if (std.mem.lastIndexOfScalar(u8, path, ':')) |colon| {
+        if (line.len == 0 and allDigits(path[colon + 1 ..])) {
+            line = path[colon + 1 ..];
+            path = path[0..colon];
+        }
+    }
+    if (path.len == 0 or std.mem.startsWith(u8, path, "//")) return null;
+    if (path[0] != '/') {
+        // Other schemes and in-page anchors aren't local paths.
+        if (!std.fs.path.isAbsolute(cwd) or path[0] == '~' or
+            std.mem.indexOfAny(u8, path, ":#?") != null) return null;
+        path = try std.fs.path.resolve(arena, &.{ cwd, path });
     }
 
     var uri: std.ArrayList(u8) = .empty;
@@ -129,13 +141,13 @@ fn fileUri(arena: std.mem.Allocator, target: []const u8) !?[]const u8 {
     return uri.items;
 }
 
-fn linkUri(arena: std.mem.Allocator, raw_target: []const u8) !?[]const u8 {
+fn linkUri(arena: std.mem.Allocator, raw_target: []const u8, cwd: []const u8) !?[]const u8 {
     var target = std.mem.trim(u8, raw_target, " \t");
     if (target.len >= 2 and target[0] == '<' and target[target.len - 1] == '>')
         target = target[1 .. target.len - 1];
     if (isUrlStart(target, 0)) return if (render.allowedLinkUri(target)) target else null;
     if (try fileUri(arena, target)) |uri| return uri;
-    return localFileUri(arena, raw_target);
+    return localFileUri(arena, target, cwd);
 }
 
 const CodeSpan = struct { content: []const u8, next: usize };
@@ -303,6 +315,7 @@ fn findClosingDelimiter(source: []const u8, start: usize, delim: []const u8, wor
 
 fn inlineMarkdownInto(
     arena: std.mem.Allocator,
+    cwd: []const u8,
     source: []const u8,
     inherited: vaxis.Style,
     out: *std.ArrayList(u8),
@@ -340,10 +353,10 @@ fn inlineMarkdownInto(
         }
         if (source[i] == '[') {
             if (parseMarkdownLink(source, i)) |parsed| {
-                if (try linkUri(arena, parsed.target)) |uri| {
+                if (try linkUri(arena, parsed.target, cwd)) |uri| {
                     if (hasInlineStyle(inherited)) try appendInlineStyle(arena, styles, run_start, out.items.len, inherited);
                     const start = out.items.len;
-                    try inlineMarkdownInto(arena, parsed.label, inherited, out, styles, links, depth + 1);
+                    try inlineMarkdownInto(arena, cwd, parsed.label, inherited, out, styles, links, depth + 1);
                     if (start < out.items.len) {
                         try links.append(arena, .{ .start = start, .end = out.items.len, .uri = uri });
                     }
@@ -363,7 +376,7 @@ fn inlineMarkdownInto(
                     var next_style = inherited;
                     next_style.bold = true;
                     next_style.italic = true;
-                    try inlineMarkdownInto(arena, source[i + 3 .. close], next_style, out, styles, links, depth + 1);
+                    try inlineMarkdownInto(arena, cwd, source[i + 3 .. close], next_style, out, styles, links, depth + 1);
                     i = close + 3;
                     run_start = out.items.len;
                     continue;
@@ -379,7 +392,7 @@ fn inlineMarkdownInto(
                     if (hasInlineStyle(inherited)) try appendInlineStyle(arena, styles, run_start, out.items.len, inherited);
                     var next_style = inherited;
                     next_style.bold = true;
-                    try inlineMarkdownInto(arena, source[i + 2 .. close], next_style, out, styles, links, depth + 1);
+                    try inlineMarkdownInto(arena, cwd, source[i + 2 .. close], next_style, out, styles, links, depth + 1);
                     i = close + 2;
                     run_start = out.items.len;
                     continue;
@@ -391,7 +404,7 @@ fn inlineMarkdownInto(
                 if (hasInlineStyle(inherited)) try appendInlineStyle(arena, styles, run_start, out.items.len, inherited);
                 var next_style = inherited;
                 next_style.strikethrough = true;
-                try inlineMarkdownInto(arena, source[i + 2 .. close], next_style, out, styles, links, depth + 1);
+                try inlineMarkdownInto(arena, cwd, source[i + 2 .. close], next_style, out, styles, links, depth + 1);
                 i = close + 2;
                 run_start = out.items.len;
                 continue;
@@ -406,7 +419,7 @@ fn inlineMarkdownInto(
                     if (hasInlineStyle(inherited)) try appendInlineStyle(arena, styles, run_start, out.items.len, inherited);
                     var next_style = inherited;
                     next_style.italic = true;
-                    try inlineMarkdownInto(arena, source[i + 1 .. close], next_style, out, styles, links, depth + 1);
+                    try inlineMarkdownInto(arena, cwd, source[i + 1 .. close], next_style, out, styles, links, depth + 1);
                     i = close + 1;
                     run_start = out.items.len;
                     continue;
@@ -430,10 +443,14 @@ fn inlineMarkdownInto(
 /// punctuation users do not want to read in a terminal while retaining
 /// nested emphasis, inline-code styling, and safe HTTP(S)/file link metadata.
 pub fn inlineMarkdown(arena: std.mem.Allocator, source: []const u8) !InlineMarkdown {
+    return inlineMarkdownIn(arena, "", source);
+}
+
+pub fn inlineMarkdownIn(arena: std.mem.Allocator, cwd: []const u8, source: []const u8) !InlineMarkdown {
     var out: std.ArrayList(u8) = .empty;
     var styles: std.ArrayList(SyntaxSpan) = .empty;
     var links: std.ArrayList(LinkSpan) = .empty;
-    try inlineMarkdownInto(arena, source, .{}, &out, &styles, &links, 0);
+    try inlineMarkdownInto(arena, cwd, source, .{}, &out, &styles, &links, 0);
 
     // Plain URLs remain clickable after the Markdown punctuation is removed.
     const plain_links = try findLinkSpans(arena, out.items);
@@ -475,6 +492,7 @@ pub fn markdownMeasure(width: usize) usize {
 /// Hard cell-width break that always lands on a grapheme boundary.
 pub fn appendMarkdownLine(
     arena: std.mem.Allocator,
+    cwd: []const u8,
     lines: *std.ArrayList(Line),
     raw: []const u8,
     first_prefix: []const u8,
@@ -487,7 +505,7 @@ pub fn appendMarkdownLine(
     copy_col: usize,
 ) !void {
     const first_copy: render.CopyRow = .{ .content_col = @intCast(@min(copy_col, std.math.maxInt(u16))) };
-    const rendered = try inlineMarkdown(arena, raw);
+    const rendered = try inlineMarkdownIn(arena, cwd, raw);
     if (rendered.text.len == 0) {
         try lines.append(arena, .{ .text = first_prefix, .style = base_style, .copy = first_copy });
         return;
@@ -622,6 +640,7 @@ pub fn appendTranslatedInline(
 
 pub fn appendTableRow(
     arena: std.mem.Allocator,
+    cwd: []const u8,
     lines: *std.ArrayList(Line),
     cells: []const []const u8,
     widths: []const usize,
@@ -632,7 +651,7 @@ pub fn appendTableRow(
     const positions = try arena.alloc(usize, widths.len);
     @memset(positions, 0);
     for (rendered, 0..) |*cell, column| {
-        cell.* = try inlineMarkdown(arena, if (column < cells.len) cells[column] else "");
+        cell.* = try inlineMarkdownIn(arena, cwd, if (column < cells.len) cells[column] else "");
     }
 
     var first_visual = true;
@@ -691,6 +710,7 @@ pub fn appendTableRow(
 
 pub fn appendTable(
     arena: std.mem.Allocator,
+    cwd: []const u8,
     lines: *std.ArrayList(Line),
     logical: []const []const u8,
     start: usize,
@@ -707,7 +727,7 @@ pub fn appendTable(
         if (row == start + 1) continue;
         const cells = try tableCells(arena, logical[row]);
         for (cells[0..@min(cells.len, widths.len)], 0..) |cell_raw, column| {
-            const cell = try inlineMarkdown(arena, cell_raw);
+            const cell = try inlineMarkdownIn(arena, cwd, cell_raw);
             widths[column] = @max(widths[column], @min(displayWidth(cell.text), 36));
         }
     }
@@ -730,11 +750,11 @@ pub fn appendTable(
     }
 
     try appendTableBorder(arena, lines, widths, gutter, .top);
-    try appendTableRow(arena, lines, header, widths, gutter, Palette.md_table_header);
+    try appendTableRow(arena, cwd, lines, header, widths, gutter, Palette.md_table_header);
     try appendTableBorder(arena, lines, widths, gutter, .middle);
     row = start + 2;
     while (row < end) : (row += 1) {
-        try appendTableRow(arena, lines, try tableCells(arena, logical[row]), widths, gutter, Palette.assistant);
+        try appendTableRow(arena, cwd, lines, try tableCells(arena, logical[row]), widths, gutter, Palette.assistant);
     }
     try appendTableBorder(arena, lines, widths, gutter, .bottom);
 }
@@ -991,6 +1011,7 @@ pub fn decorateCalloutLines(
 
 pub fn appendCallout(
     arena: std.mem.Allocator,
+    cwd: []const u8,
     lines: *std.ArrayList(Line),
     bodies: []const []const u8,
     kind: CalloutKind,
@@ -1003,12 +1024,12 @@ pub fn appendCallout(
     const first_line = lines.items.len;
     if (show_label) {
         const label = try std.fmt.allocPrint(arena, "**{s}**", .{calloutLabel(kind)});
-        try appendMarkdownLine(arena, lines, label, prefix, continuation, Palette.md_callout, measure, displayWidth(prefix));
+        try appendMarkdownLine(arena, cwd, lines, label, prefix, continuation, Palette.md_callout, measure, displayWidth(prefix));
     }
     if (bodies.len == 0) {
-        try appendMarkdownLine(arena, lines, "", prefix, continuation, Palette.md_callout, measure, displayWidth(prefix));
+        try appendMarkdownLine(arena, cwd, lines, "", prefix, continuation, Palette.md_callout, measure, displayWidth(prefix));
     } else for (bodies) |body| {
-        try appendMarkdownLine(arena, lines, body, prefix, continuation, Palette.md_callout, measure, displayWidth(prefix));
+        try appendMarkdownLine(arena, cwd, lines, body, prefix, continuation, Palette.md_callout, measure, displayWidth(prefix));
     }
     try decorateCalloutLines(arena, lines, first_line, gutter, measure, kind);
 }
@@ -1080,8 +1101,13 @@ pub fn lineWidthBytes(line: Line) usize {
 /// Terminal-native Markdown renderer with a readable measure, hierarchical
 /// headings/lists, rich tables and code panels, and semantic callouts. It
 /// remains line-oriented so scrollback and selection retain stable rows.
-pub fn wrapMarkdown(
+pub fn wrapMarkdown(arena: std.mem.Allocator, lines: *std.ArrayList(Line), text: []const u8, width: usize) !void {
+    return wrapMarkdownIn(arena, "", lines, text, width);
+}
+
+pub fn wrapMarkdownIn(
     arena: std.mem.Allocator,
+    cwd: []const u8,
     lines: *std.ArrayList(Line),
     text: []const u8,
     width: usize,
@@ -1120,7 +1146,7 @@ pub fn wrapMarkdown(
             var end = i + 2;
             while (end < logical.items.len and (try tableCells(arena, logical.items[end])).len > 0) : (end += 1) {}
             try ensureBlankLine(arena, lines);
-            try appendTable(arena, lines, logical.items, i, end, measure, gutter);
+            try appendTable(arena, cwd, lines, logical.items, i, end, measure, gutter);
             try ensureBlankLine(arena, lines);
             i = end;
             continue;
@@ -1138,13 +1164,13 @@ pub fn wrapMarkdown(
                     try bodies.append(arena, body);
                 }
                 try ensureBlankLine(arena, lines);
-                try appendCallout(arena, lines, bodies.items, kind, true, measure, gutter);
+                try appendCallout(arena, cwd, lines, bodies.items, kind, true, measure, gutter);
                 try ensureBlankLine(arena, lines);
                 i = end;
                 continue;
             }
             const prefix = try std.fmt.allocPrint(arena, "{s}│ ", .{gutter});
-            try appendMarkdownLine(arena, lines, quote, prefix, prefix, Palette.md_quote, measure, displayWidth(prefix));
+            try appendMarkdownLine(arena, cwd, lines, quote, prefix, prefix, Palette.md_quote, measure, displayWidth(prefix));
             i += 1;
             continue;
         }
@@ -1158,7 +1184,7 @@ pub fn wrapMarkdown(
         if (semanticCallout(trimmed)) |kind| {
             const body = [_][]const u8{trimmed};
             try ensureBlankLine(arena, lines);
-            try appendCallout(arena, lines, &body, kind, false, measure, gutter);
+            try appendCallout(arena, cwd, lines, &body, kind, false, measure, gutter);
             try ensureBlankLine(arena, lines);
             i += 1;
             continue;
@@ -1176,7 +1202,7 @@ pub fn wrapMarkdown(
                 Palette.md_heading_2
             else
                 Palette.md_heading_3;
-            try appendMarkdownLine(arena, lines, trimmed[level + 1 ..], prefix, continuation, style, measure, displayWidth(prefix));
+            try appendMarkdownLine(arena, cwd, lines, trimmed[level + 1 ..], prefix, continuation, style, measure, displayWidth(prefix));
             i += 1;
             continue;
         }
@@ -1185,7 +1211,7 @@ pub fn wrapMarkdown(
             const indent = try spaces(arena, item.indent);
             const prefix = try std.fmt.allocPrint(arena, "{s}{s}{s} ", .{ gutter, indent, item.marker });
             const continuation = try spaces(arena, displayWidth(prefix));
-            try appendMarkdownLine(arena, lines, item.content, prefix, continuation, Palette.assistant, measure, displayWidth(gutter));
+            try appendMarkdownLine(arena, cwd, lines, item.content, prefix, continuation, Palette.assistant, measure, displayWidth(gutter));
             i += 1;
             continue;
         }
@@ -1201,6 +1227,7 @@ pub fn wrapMarkdown(
         const lead = std.mem.startsWith(u8, trimmed, "**") and std.mem.endsWith(u8, trimmed, "**");
         try appendMarkdownLine(
             arena,
+            cwd,
             lines,
             raw,
             paragraph_prefix,
