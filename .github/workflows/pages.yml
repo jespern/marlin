@@ -10,18 +10,20 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
+  pages: read
 
 concurrency:
   group: pages
   cancel-in-progress: false
 
 jobs:
-  deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  # A deploy retry must reuse the completed upload. A full rerun gets
+  # its own name so older attempts cannot match the same artifact.
+  upload:
+    env:
+      SITE_ARTIFACT: github-pages-${{ github.run_attempt }}
+    outputs:
+      artifact: ${{ env.SITE_ARTIFACT }}
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -33,9 +35,22 @@ jobs:
       - name: Upload website
         uses: actions/upload-pages-artifact@v5
         with:
+          name: ${{ env.SITE_ARTIFACT }}
           path: site
           include-hidden-files: true
 
+  deploy:
+    needs: upload
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
       - name: Deploy website
         id: deployment
         uses: actions/deploy-pages@v5
+        with:
+          artifact_name: ${{ needs.upload.outputs.artifact }}
