@@ -90,7 +90,8 @@ pub const Palette = struct {
     pub const shell_operator: vaxis.Style = .{ .fg = .{ .rgb = .{ 0xc7, 0x92, 0xea } }, .bold = true };
     pub const shell_string: vaxis.Style = .{ .fg = .{ .rgb = .{ 0xc3, 0xe8, 0x8d } } };
     pub const shell_path: vaxis.Style = .{ .fg = soft_blue };
-    pub const shell_variable: vaxis.Style = .{ .fg = .{ .rgb = .{ 0xf7, 0x8c, 0x6c } } };
+    pub const shell_variable: vaxis.Style = .{ .fg = soft_blue };
+    pub const shell_number: vaxis.Style = .{ .fg = soft_blue };
     pub const tool_out: vaxis.Style = .{ .fg = .{ .index = 8 }, .dim = true };
     pub const timestamp: vaxis.Style = .{ .fg = .{ .index = 7 }, .bg = prompt_bg, .dim = true };
     /// Secondary text on collapse-summary and Working lines. Deliberately
@@ -736,7 +737,7 @@ pub fn shellCommandSpans(
                     break;
                 }
             }
-            if (all_numeric) try appendSyntaxSpan(arena, &spans, at, end, offset, Palette.syntax_number);
+            if (all_numeric) try appendSyntaxSpan(arena, &spans, at, end, offset, Palette.shell_number);
         }
         at = end;
     }

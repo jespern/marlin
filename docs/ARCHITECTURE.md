@@ -1620,8 +1620,10 @@ lifecycle.
   refine the phase without adding durable transcript chatter. Active provider
   traffic shows a green up arrow; three quiet seconds change it to a red down
   arrow. When the active call is Bash, its command preview uses the same
-  semantic shell highlighting as the durable tool row. Provisional
-  assistant text wraps append-only and receives full Markdown treatment when
+  semantic shell highlighting as the durable tool row. Bash previews in the
+  TUI and web companion use soft blue for paths, assignments, variables and
+  numbers so ordinary commands stay visually distinct from failures.
+  Provisional assistant text wraps append-only and receives full Markdown treatment when
   its block finalizes. Inline links render as their label; HTTP(S) and absolute
   local-file destinations remain attached as OSC 8 metadata. Spinner/token frames therefore
   do not re-layout the accumulated turn. Inactive full

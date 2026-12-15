@@ -164,8 +164,7 @@ body {
 .sh-flag { color: #89ddff; }
 .sh-op { color: #c792ea; font-weight: 700; }
 .sh-str { color: #c3e88d; }
-.sh-path { color: #8aa6bf; }
-.sh-var, .sh-num { color: #f78c6c; }
+.sh-path, .sh-var, .sh-num { color: var(--code); }
 .sh-kw { color: #c792ea; font-weight: 700; }
 .sh-com { color: #697098; font-style: italic; }
 .tool-group > summary { color: var(--fg); cursor: pointer; }

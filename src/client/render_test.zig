@@ -12,6 +12,18 @@ test {
     std.testing.refAllDecls(render);
 }
 
+test "Bash assignments, variables and numbers use the informational accent" {
+    var scratch = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer scratch.deinit();
+    const command = "ZIG_GLOBAL_CACHE_DIR=/tmp/cache zig build; export GOPROXY=off GOMAXPROCS=4; result=$?; echo $result 10";
+    const spans = try render.shellCommandSpans(scratch.allocator(), command, 0);
+    for ([_][]const u8{ "ZIG_GLOBAL_CACHE_DIR=/tmp/cache", "GOPROXY=off", "GOMAXPROCS=4", "result=$?", "$result", "10" }) |token| {
+        const start = std.mem.indexOf(u8, command, token).?;
+        const style = render.syntaxForBytes(spans, start, start + token.len) orelse return error.MissingShellStyle;
+        try std.testing.expect(vaxis.Color.eql(style.fg, Palette.soft_blue));
+    }
+}
+
 test "informational accents are blue while attention states remain yellow" {
     try std.testing.expect(vaxis.Color.eql(Palette.note.fg, Palette.soft_blue));
     try std.testing.expect(vaxis.Color.eql(Palette.md_code.fg, Palette.soft_blue));
