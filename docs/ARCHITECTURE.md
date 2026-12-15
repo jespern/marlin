@@ -838,6 +838,8 @@ Two stream disciplines worth locking in now:
   reasoning finalizes `reasoning_delta`; tool-round commentary finalizes
   `delta`. Clients clear that channel at every finalized block rather than
   comparing accumulated text, so residue cannot join adjacent provider rounds.
+  Live and replayed reasoning blocks share the same render conversion so
+  progress messages keep their Markdown styling and wrapping after reattach.
   A client that attaches mid-turn gets replayed blocks + current partial delta
   buffer. This makes reconnect/multi-client trivial.
 - **Bounded attach + paged `from_seq` resume.** Clients remember the last block seq

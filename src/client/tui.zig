@@ -2762,6 +2762,11 @@ pub const App = struct {
 
     pub const handleDaemonLine = daemon_dispatch.handle;
 
+    fn appendStoredBlock(self: *App, b: block.Block) void {
+        var rendered = (allocDurableRenderBlock(self.gpa, b) catch return) orelse return;
+        self.view.blocks.append(self.gpa, rendered) catch rendered.deinit(self.gpa);
+    }
+
     pub fn applyBlock(self: *App, b: block.Block) void {
         switch (b.body) {
             .user_msg => |u| {
@@ -2840,10 +2845,7 @@ pub const App = struct {
                 } else {
                     self.view.reasoning_delta.clearRetainingCapacity();
                 }
-                const before = self.view.blocks.items.len;
-                self.pushDurableBlock(b, .reasoning, r.text, "", .ok);
-                if (self.view.blocks.items.len > before)
-                    self.view.blocks.items[self.view.blocks.items.len - 1].commentary = r.commentary;
+                self.appendStoredBlock(b);
             },
             .tool_call => |tc| {
                 self.pushDurableBlock(b, .tool_call, tc.args_json, tc.name, .ok);
@@ -2870,13 +2872,7 @@ pub const App = struct {
             },
             .plan => |plan| {
                 self.setPlan(plan.items);
-                const rendered = allocDurableRenderBlock(self.gpa, b) catch return;
-                if (rendered) |owned| {
-                    self.view.blocks.append(self.gpa, owned) catch {
-                        var orphan = owned;
-                        orphan.deinit(self.gpa);
-                    };
-                }
+                self.appendStoredBlock(b);
                 self.clearCompletedPlan();
             },
             .system_note => |sn| {

@@ -3710,6 +3710,40 @@ test "live output cannot evict a full scrollback window while reading" {
     try std.testing.expect(app.view.history_loading);
 }
 
+test "reconnecting restores the same guest commentary styling and line breaks" {
+    const gpa = std.testing.allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var app = App{ .gpa = gpa, .io = threaded.io(), .conn = undefined, .view = .{ .sid = 7, .editor = Editor.init(gpa) } };
+    defer app.deinit();
+    app.setModelStr("codex/default");
+    var frame = std.heap.ArenaAllocator.init(gpa);
+    defer frame.deinit();
+    const arena = frame.allocator();
+    const update = block.Block{ .id = 2, .session_id = 7, .turn_id = 1, .seq = 2, .ts = 0, .body = .{ .reasoning = .{
+        .text = "All 63 end-to-end scenarios passed. The rendering tests also confirmed that 13 session tabs plus the web tab stay clickable at 120, 80, 40, and 20 columns.",
+        .commentary = true,
+    } } };
+    const msg = proto.DaemonMsg{ .blk = .{ .sid = 7, .b = update } };
+    app.handleDaemonLine(try proto.encode(gpa, msg));
+    const live = try layoutLines(arena, &app, 200);
+    var rows: std.ArrayList([]const u8) = .empty;
+    for (live.items) |line| try rows.append(arena, try arena.dupe(u8, try lineText(arena, line)));
+    app.view.history_loading = true;
+    app.view.history_tail_reload = true;
+    app.handleDaemonLine(try proto.encode(gpa, msg));
+    app.handleDaemonLine(try proto.encode(gpa, proto.DaemonMsg{ .replay_done = .{
+        .sid = 7,
+        .oldest_seq = 2,
+        .newest_seq = 2,
+        .has_older = true,
+    } }));
+    try std.testing.expect(app.view.blocks.items[0].commentary);
+    const replay = try layoutLines(arena, &app, 200);
+    try std.testing.expectEqual(rows.items.len, replay.items.len);
+    for (rows.items, replay.items) |expected, line| try std.testing.expectEqualStrings(expected, try lineText(arena, line));
+}
+
 test "centered replay replaces the window without catching up to the tail" {
     const gpa = std.testing.allocator;
     var threaded: Io.Threaded = .init(gpa, .{});

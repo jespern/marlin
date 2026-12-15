@@ -753,6 +753,7 @@ pub fn allocDurableRenderBlock(gpa: std.mem.Allocator, b: block.Block) !?RenderB
         .seq = b.seq,
         .timestamp_ms = b.ts,
         .turn_id = b.turn_id,
+        .commentary = b.body == .reasoning and b.body.reasoning.commentary,
         .text = owned_text,
         .label = owned_label,
         .images = owned_images,
