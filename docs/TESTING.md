@@ -106,7 +106,9 @@ the same JSON file in two programs.
 - **marlin-fakeprov** (`src/testing/fake_provider_main.zig`) serves `steps`:
   for request N it validates the request body against `expect_contains` (so we
   assert what marlin SENDS — both directions are under test), then replays the
-  scripted SSE events or an HTTP error.
+  scripted SSE events or an HTTP error. With `expect_disconnect`, the provider
+  waits for the client to close the connection before accepting the next
+  request. TTY scenario 06 checks this for both Ctrl+Enter and Ctrl+C.
 - **e2e-runner** (`src/testing/e2e_runner.zig`) reads `check`: spawns the fake
   provider, then the real marlin binary with an isolated `XDG_STATE_HOME` temp
   dir and private dynamic endpoint overrides, then selects `local/testing` for

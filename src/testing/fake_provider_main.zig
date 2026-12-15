@@ -45,6 +45,8 @@ pub const Step = struct {
     /// Signal request receipt with <gate>.ready, then wait for <gate>.release.
     /// Paths are relative to the scenario's isolated working directory.
     gate: ?[]const u8 = null,
+    /// Cancelled requests close the connection instead of receiving a response.
+    expect_disconnect: bool = false,
 };
 
 pub const Scenario = struct {
@@ -145,6 +147,17 @@ pub fn main(init: std.process.Init) !u8 {
                 if (Io.Timestamp.now(io, .awake).nanoseconds >= deadline) return error.ScenarioGateTimedOut;
                 sleepMs(io, 10);
             }
+        }
+
+        if (step.expect_disconnect) {
+            var byte: [1]u8 = undefined;
+            var buffers = [_][]u8{&byte};
+            const n = stream.read(io, &buffers) catch |err| switch (err) {
+                error.ConnectionResetByPeer => continue,
+                else => return err,
+            };
+            if (n != 0) return error.ExpectedDisconnect;
+            continue;
         }
 
         // Respond.

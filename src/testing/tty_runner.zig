@@ -435,11 +435,7 @@ fn scenarioMidturnSteerEditAndInterrupt(ctx: *const Context) !void {
         \\    {
         \\      "expect_contains": ["slow turn to preempt"],
         \\      "gate": "turn2",
-        \\      "sse": [
-        \\        "{\"choices\":[{\"delta\":{\"content\":\"preempted output\"}}]}",
-        \\        "{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}",
-        \\        "[DONE]"
-        \\      ]
+        \\      "expect_disconnect": true
         \\    },
         \\    {
         \\      "expect_contains": ["urgent preempt message"],
@@ -452,11 +448,7 @@ fn scenarioMidturnSteerEditAndInterrupt(ctx: *const Context) !void {
         \\    {
         \\      "expect_contains": ["cancelable turn"],
         \\      "gate": "turn3",
-        \\      "sse": [
-        \\        "{\"choices\":[{\"delta\":{\"content\":\"never seen\"}}]}",
-        \\        "{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}",
-        \\        "[DONE]"
-        \\      ]
+        \\      "expect_disconnect": true
         \\    }
         \\  ]
         \\}
@@ -535,6 +527,7 @@ fn scenarioMidturnSteerEditAndInterrupt(ctx: *const Context) !void {
     try term.sendKey(.key_c, .{ .ctrl = true });
     try term.waitForText("interrupted", default_timeout_ms);
     try sb.releaseGate("turn3");
+    try sb.prov.?.waitAndExpectSuccess(default_timeout_ms);
 
     try detachCleanly(term);
 }
