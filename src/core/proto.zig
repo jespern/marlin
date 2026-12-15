@@ -272,6 +272,7 @@ pub const ProfileRequest = struct {
 };
 
 pub const ProfileResult = struct {
+    changed: bool = false,
     sid: u64,
     text: []const u8,
     ticket: ?[32]u8 = null,
@@ -711,6 +712,7 @@ pub const McpTokenInfo = struct { id: u32, name: []const u8, scopes: []const u8,
 /// Daemon → client.
 pub const DaemonMsg = union(enum) {
     driver_profile_result: ProfileResult,
+    meditation_status: struct { running: bool, updated: bool = false, failed: bool = false },
     web_status_result: WebStatus,
     /// A phone was unpaired. Sent to session watchers so the web bridge's
     /// open event streams re-check their device and close if it is gone.
@@ -734,6 +736,7 @@ pub const DaemonMsg = union(enum) {
         /// sessions may enable prompt-free sandboxed shell execution.
         sandbox_available: bool = false,
         session_recaps: bool = false,
+        meditating: bool = false,
         git_status: bool = false,
         /// A DNS blocklist / explicit-deny network policy is loaded for
         /// Marlin-owned network tools and may be enabled per session.

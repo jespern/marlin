@@ -394,6 +394,13 @@ pub fn handle(self: *App, line: []u8) void {
         .voice_setup_result => |r| self.remoteVoiceSetupDone(r.ok, r.msg),
         .voice_transcript => |t| self.remoteVoiceTranscript(t.request_id, t.text, t.err),
         .search_result => |result| self.replaceSearchHits(result),
+        .meditation_status => |status| {
+            self.meditating = status.running;
+            if (status.updated) self.setNotice("Meditation updated /profile · /profile undo", .{});
+            if (status.failed) self.setNotice("Meditation paused · see /profile", .{});
+            self.syncAnimationTicker();
+            self.refresh_requested = true;
+        },
         .driver_profile_result => |report| {
             if (report.sid != self.view.sid) return;
             self.view.profile_ticket = report.ticket;

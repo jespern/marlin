@@ -2155,6 +2155,7 @@ fn handleLifecycle(self: *Daemon, client: *Client, msg: proto.ClientMsg) !void {
                 .pause_resume = true,
                 .sandbox_available = self.sandbox_backend != .unavailable,
                 .session_recaps = true,
+                .meditating = self.meditating,
                 .git_status = true,
                 .network_filtering = self.network.isActive(),
                 .network_configured = config.networkPolicyConfigured(self.cfg),

@@ -46,6 +46,7 @@ const scenarios = [_]Scenario{
     .{ .name = "11_local_shell_tabs", .func = scenarioLocalShellTabs },
     .{ .name = "12_remote_local_shells", .func = scenarioRemoteLocalShells },
     .{ .name = "13_driver_profile", .func = scenarioDriverProfile },
+    .{ .name = "14_meditation", .func = scenarioMeditation },
 };
 
 pub fn main(init: std.process.Init) !u8 {
@@ -997,11 +998,77 @@ fn scenarioDriverProfile(ctx: *const Context) !void {
     try term.waitForText("testing", default_timeout_ms);
     try term.sendText(rule ++ "\r");
     try term.waitForText("Fixture response", default_timeout_ms);
-    try term.sendText("/profile reflect\r");
+    try term.sendText("/profile review\r");
     try term.waitForText("/profile reject", default_timeout_ms);
     try term.sendText("/profile accept\r");
     try term.waitForText("Accepted.", default_timeout_ms);
     try term.sendText("next request\r");
     try sb.prov.?.waitAndExpectSuccess(default_timeout_ms);
+    try detachCleanly(term);
+}
+
+/// A real daemon and terminal, with an isolated fake Claude executable.
+fn scenarioMeditation(ctx: *const Context) !void {
+    var arena = std.heap.ArenaAllocator.init(ctx.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rule = "Always keep answers short.";
+    const response = try std.json.Stringify.valueAlloc(a, .{
+        .choices = .{.{ .delta = .{ .role = "assistant", .content = "Read request" }, .finish_reason = "stop" }},
+        .usage = .{ .prompt_tokens = 10, .completion_tokens = 5 },
+    }, .{});
+    const json = try std.json.Stringify.valueAlloc(a, .{ .steps = .{
+        .{ .expect_contains = .{rule}, .sse = .{ response, "[DONE]" } },
+        .{ .expect_contains = .{ "Keep replies brief and direct.", "I prefer more detail." }, .sse = .{ response, "[DONE]" } },
+    } }, .{});
+    var sb = try Sandbox.create(ctx.gpa, ctx.io, ctx.marlin_bin, ctx.fakeprov_bin, "14", .{ .scenario_json = json });
+    defer sb.deinit();
+    const home = sb.env.get("HOME").?;
+    const bin = try std.fs.path.join(a, &.{ home, "fake-claude" });
+    try sb.env.put("MARLIN_CLAUDE_CODE_BIN", bin);
+    for (0..2) |i| {
+        const decision = try std.json.Stringify.valueAlloc(a, .{ .choices = .{.{ .rule = i, .evidence = .{0} }} }, .{});
+        try Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/decision-{d}", .{ home, i }), .data = try std.json.Stringify.valueAlloc(a, .{ .is_error = false, .result = decision }, .{}) });
+    }
+    try Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = bin, .flags = .{ .permissions = .fromMode(0o700) }, .data =
+        \\#!/bin/sh
+        \\set -eu
+        \\test "$1" = -p && test "$2" = --model && test "$3" = claude-opus-5-5 || exit 1
+        \\test "$6" = --no-session-persistence && test "$7" = --tools && test -z "$8" && test "$9" = --strict-mcp-config || exit 2
+        \\batch=$(cat)
+        \\case "$batch" in
+        \\  *"Always keep answers short."*) n=0 ;;
+        \\  *"I prefer more detail."*) n=1 ;;
+        \\  *) exit 3 ;;
+        \\esac
+        \\sleep 1
+        \\cat "$HOME/decision-$n"
+        \\
+    });
+    const term = try sb.spawnMarlin(&.{}, default_cols, default_rows);
+    defer term.destroy();
+    try term.waitForAltScreen(true, default_timeout_ms);
+    try term.waitForText("marlin", default_timeout_ms);
+    try term.sendText("/model local/testing\r");
+    try term.waitForText("testing", default_timeout_ms);
+    try term.sendText(rule ++ "\r");
+    try term.waitForText("Read request", default_timeout_ms);
+    try term.sendText("/meditate\r");
+    try term.waitForText("zZ", default_timeout_ms);
+    try term.waitForText("Keep replies brief and direct.", default_timeout_ms);
+    try term.sendText("/profile reflect\r");
+    try term.waitForText("No new messages", default_timeout_ms);
+    try term.sendText("/profile every 1 24\r");
+    try term.waitForText("Meditate after 1", default_timeout_ms);
+    try term.sendText("/profile auto on\r");
+    try term.waitForText("Automatic meditation on.", default_timeout_ms);
+    try term.sendText("I prefer more detail.\r");
+    try term.waitForText("zZ", default_timeout_ms);
+    try sb.prov.?.waitAndExpectSuccess(default_timeout_ms);
+    try term.waitForText("Meditation updated", default_timeout_ms);
+    try term.sendText("/profile\r");
+    try term.waitForText("Explain important reasoning", default_timeout_ms);
+    try term.sendText("/profile undo\r");
+    try term.waitForText("Undid the last preference", default_timeout_ms);
     try detachCleanly(term);
 }

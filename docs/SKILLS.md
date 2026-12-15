@@ -112,37 +112,66 @@ listed names.
 
 ### Reviewed preferences
 
-Say `Always use the fixture tests.` in a project. Run `/profile reflect`
-to see the proposed addition and its project heading. Check that the
-wording is safe to keep verbatim and the scope is right. Accept or reject
-in the same tab. Reflection is local and manual. It makes no model calls.
+Use `/meditate` or `/profile reflect` for one run. Marlin starts Claude Code
+with `claudecode/claude-opus-5-5` using the host's guest login. The guest has
+no tools or Marlin bridge and runs outside the project. Its request counts
+against your Claude usage. There is no automatic switch to another model.
+
+**What leaves this host** is a batch of eligible user messages and project
+directory names across sessions, including sessions that used other
+providers. The local index starts when this version is installed. There
+is no historical backfill. The guest receives neither assistant replies
+nor tool results, attachments or the handwritten profile through Marlin.
+Marlin skips messages from other agents, child sessions, skill expansions,
+synthetic context, shell and slash commands, multiline input, messages over
+2,048 bytes and some common credential patterns. These filters cannot
+identify every secret. Use manual review alone on sensitive hosts.
+
+For each project the guest can select writing and collaboration preferences
+such as answer length, progress updates, examples, trade-offs and reporting
+tests. It must cite one explicit standing directive or evidence from at
+least two separate turns. Marlin validates the project and source references.
+Only Marlin's fixed wording can enter Git automatically. The guest cannot
+write arbitrary instructions or change permissions. A later selection
+can replace an earlier one on the same topic. Your handwritten rules win.
+
+Automatic runs start disabled. Enable them once per daemon host with
+`/profile auto on`. At an idle turn boundary Marlin checks for 50 new
+inputs or an oldest unprocessed input aged 24 hours. No timer wakes an
+idle daemon. One worker reviews up to 100 inputs or 48 KiB of message
+text per pass. The status bar animates `z`, `zZ`, `zZz` while it runs.
+A successful pass consumes its batch, including skipped and inconclusive
+messages. Messages arriving during a pass remain available for the next
+one. Failed model calls preserve the batch for retry. Automatic retries
+wait at least an hour and another idle turn boundary.
 
 | Command | Effect |
 |---|---|
-| `/profile` | Show status and the daemon host's repository location. |
-| `/profile pending` | List up to 20 suggestions, most repeated first, then most recent. |
-| `/profile reflect` | Preview the top pending rule. Nothing changes in Git. |
-| `/profile accept` | Commit the reviewed rule locally. Review again if the suggestion or Git base changed. |
-| `/profile reject` | Dismiss this wording for this project, including future exact repeats. |
-| `/profile why [text]` | Show up to 20 local matches, their review decisions, counts and latest supporting session and message number. A past acceptance can since have been undone. |
-| `/profile history` | Show the last 20 commits. |
-| `/profile undo` | Reverse the latest Marlin preference commit with a new commit. Keeps the review decision. |
-| `/profile off` | Stop supplying reviewed rules to agents. Keeps the repository, local evidence and handwritten profile. |
-| `/profile on` | Load the current committed profile from a clean main branch. |
+| `/profile` | Show the host's model, schedule, repository and last result. |
+| `/profile model claudecode/<id>` | Set a Claude Code guest model. Omit the ID to see the current one. |
+| `/profile every 50 24` | Set the trigger count (1–100 messages) and age (1–720 hours). |
+| `/profile auto off` | Disable automatic calls and interrupt an active meditation. |
+| `/profile why [text]` | Find local evidence by rule text, including historical changes. |
+| `/profile history` | Show the last 20 local Git commits. |
+| `/profile undo` | Reverse the latest Marlin preference commit, including a whole meditation, in a new commit. |
+| `/profile off` | Pause meditation and stop injecting learned rules. Preserve local evidence and settings. |
+| `/profile on` | Load the committed profile from a clean main branch and resume the configured schedule. |
 
-The initial detector indexes new, single-line user messages and steering
-starting with “Always”, “Never”, “I prefer” or “From now on”. It skips
-questions, attachments, skill expansions, synthetic and agent messages,
-child sessions, control characters and lines over 320 bytes. It records
-a reference to the original block in local SQLite. No old messages are
-backfilled since a session's current directory can change. Matching uses
-the directory's final component at message time (up to 128 ASCII letters,
+Manual review is optional. Before meditation processes a directive such
+as `Always use the fixture tests.`, `/profile pending` lists up to 20
+candidates beginning with “Always”, “Never”, “I prefer” or “From now on”.
+`/profile review` previews the top candidate without a model call.
+`/profile accept` commits its exact wording. `/profile reject` dismisses
+that wording in this project. A stale preview must be reviewed again.
+
+Scope comes from the session's directory when the message was recorded.
+Matching uses the directory's final component (up to 128 ASCII letters,
 digits, dots, underscores or hyphens). Just like handwritten project
 sections, the approved rule applies anywhere that component occurs.
 Check for shared names like `src` before accepting.
 
-The first acceptance creates a private local Git repository at
-`~/.config/marlin/brain` (respects `XDG_CONFIG_HOME`). Only the approved
+The first change creates a private local Git repository at
+`~/.config/marlin/brain` (respects `XDG_CONFIG_HOME`). Only the learned
 `profile.md` is tracked. Rejected suggestions, evidence links and session
 metadata stay local. Keep this repo private. Undo preserves the old text
 in history. Marlin never syncs it. To move it, clone your trusted repo
