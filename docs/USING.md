@@ -41,10 +41,12 @@ continues. `marlin --remote <host>` attaches through SSH, and `marlin discover` 
 the marlins on your LAN over Bonjour with the `--remote` target for each.
 
 Marlin reads standing preferences from `~/.config/marlin/profile.md` each
-turn. Use `/profile pending` to see explicit preferences you've expressed
-and `/profile reflect` to review one. Only `/profile accept` adds a rule to
-the [portable profile](SKILLS.md#reviewed-preferences). Your handwritten
-file takes precedence and Marlin never edits it.
+turn. `/meditate` (also `/profile reflect`) sends a batch of eligible user
+messages across this host's sessions to a Claude Code guest. It applies
+supported preferences to the [portable profile](SKILLS.md#reviewed-preferences)
+automatically. Use `/profile auto on` for background runs and `/profile undo`
+to reverse the latest change. Marlin leaves your handwritten file alone
+and gives it precedence.
 
 Clicking the status bar's `ctx %` gauge triggers
 `/compact`. Agents can also display PNG/JPEG files inline in the transcript via

@@ -1,4 +1,4 @@
-//! SQLite keeps evidence and review decisions local. Only approved text goes
+//! SQLite keeps sources and review decisions local. Only reviewed or typed rules go
 //! to the portable Git repo. The turn path reads an atomic export of main.
 //! All allocations live in one command arena on a dedicated worker.
 const std = @import("std");
@@ -9,6 +9,7 @@ const process = @import("process_io.zig");
 const handles = @import("../core/session_handle.zig");
 const credentials = @import("../core/credentials.zig");
 const proto = @import("../core/proto.zig");
+const meditation = @import("meditation.zig");
 
 fn eql(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
@@ -19,8 +20,8 @@ fn reply(sid: u64, text: []const u8) proto.ProfileResult {
 }
 
 const usage =
-    \\ /profile pending · reflect · accept · reject · why [text]
-    \\ /profile history · undo · on · off
+    \\ /meditate · /profile reflect · auto on|off · model claudecode/<id> · every <messages> <hours>
+    \\ /profile pending · review · accept · reject · why [text] · history · undo · on · off
 ;
 const disabled = "\n";
 const prefix = "Review preferences for ";
@@ -141,12 +142,39 @@ fn describe(a: std.mem.Allocator, item: Store.Preference) ![]const u8 {
 }
 
 pub fn run(a: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map, store: Store, req: proto.ProfileRequest) !proto.ProfileResult {
+    return runCancellable(a, io, env, store, req, null);
+}
+
+pub fn runCancellable(a: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map, store: Store, req: proto.ProfileRequest, cancel: ?*const std.atomic.Value(bool)) !proto.ProfileResult {
     const dir = try credentials.configDir(a, env);
     const active = try std.fs.path.join(a, &.{ dir, profile.snapshot });
     const args = std.mem.trim(u8, req.args, " \t");
     const sid = req.sid;
+    if (eql(args, "auto on") or eql(args, "auto off")) {
+        const enabled = eql(args, "auto on");
+        try store.kvSetInt("meditation.auto", @intFromBool(enabled));
+        return reply(sid, if (enabled) "Automatic meditation on. Eligible messages across this host go to the configured Claude Code guest." else "Automatic meditation off.");
+    }
+    if (eql(args, "model")) return reply(sid, try meditation.model(a, store));
+    if (std.mem.startsWith(u8, args, "model ")) {
+        const name = args[6..];
+        if (!meditation.validModel(name)) return reply(sid, "Use /profile model claudecode/<model>.");
+        try store.kvSetText("meditation.model", name);
+        return reply(sid, try std.mem.concat(a, u8, &.{ "Meditation model · ", name }));
+    }
+    if (std.mem.startsWith(u8, args, "every ")) {
+        const hint = "Use /profile every <messages 1–100> <hours 1–720>.";
+        var it = std.mem.tokenizeScalar(u8, args[6..], ' ');
+        const count = std.fmt.parseInt(u8, it.next() orelse "", 10) catch return reply(sid, hint);
+        const hours = std.fmt.parseInt(u16, it.next() orelse "", 10) catch return reply(sid, hint);
+        if (count == 0 or count > 100 or hours == 0 or hours > 720 or it.next() != null) return reply(sid, hint);
+        try store.kvSetInt("meditation.count", count);
+        try store.kvSetInt("meditation.hours", hours);
+        return reply(sid, try std.fmt.allocPrint(a, "Meditate after {d} messages or {d}h with new input.", .{ count, hours }));
+    }
     if (eql(args, "off")) {
         try write(io, active, disabled);
+        try store.kvSetInt("meditation.paused", 1);
         return reply(sid, "Learned preferences off. History and handwritten preferences are unchanged.");
     }
     const current = Io.Dir.cwd().readFileAlloc(io, active, a, .limited(profile.max_bytes)) catch |err| switch (err) {
@@ -154,19 +182,55 @@ pub fn run(a: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map, st
         else => return err,
     };
     const off = eql(current, disabled);
-    if (args.len == 0) return reply(sid, try std.fmt.allocPrint(a, "Learned preferences {s} · {s}/brain\n{s}", .{
-        if (off) @as([]const u8, "off") else if (current.len == 0) "empty" else "on", dir, usage,
-    }));
+    if (args.len == 0) {
+        const auto = try store.kvGetInt("meditation.auto") == 1;
+        const count = try store.kvGetInt("meditation.count");
+        const hours = try store.kvGetInt("meditation.hours");
+        const last = try store.kvGetText("meditation.last");
+        defer if (last) |v| store.gpa.free(v);
+        return reply(sid, try std.fmt.allocPrint(a, "Learned preferences {s} · {s}/brain\n{s} · auto {s} · {d} messages or {d}h\n{s}\n{s}", .{
+            if (off) @as([]const u8, "off") else if (current.len == 0) "empty" else "on", dir,                          try meditation.model(a, store),
+            if (!auto) @as([]const u8, "off") else if (off) "paused" else "on",           if (count > 0) count else 50, if (hours > 0) hours else 24,
+            last orelse "No meditation yet.",                                             usage,
+        }));
+    }
     var repo = Repo{ .a = a, .io = io, .dir = try std.fs.path.join(a, &.{ dir, "brain" }), .env = .init(a) };
     try repo.env.put("PATH", env.get("PATH") orelse "/usr/bin:/bin");
+    if (eql(args, "reflect")) {
+        if (off) return reply(sid, "Meditation paused. Use /profile on to resume.");
+        const batch = try store.meditationBatch(a);
+        if (batch.len == 0) return reply(sid, "No new messages to meditate on.");
+        const head = try repo.open(false);
+        const before = if (head) |base| try repo.content(base) else "";
+        if (!eql(current, before)) return error.ProfileChanged;
+        const plan = try meditation.reflect(a, io, env, try meditation.model(a, store), batch, before, cancel);
+        if (cancel) |flag| if (flag.load(.acquire)) return error.Cancelled;
+        if (!eql(before, plan.snapshot)) {
+            // Never bring a change made during the model call into the export.
+            const base = try repo.open(true) orelse return error.StaleReview;
+            if (head) |original| {
+                if (!eql(original, base)) return error.ProfileChanged;
+            } else if ((try repo.content(base)).len != 0) return error.ProfileChanged;
+            try repo.commit(base, plan.snapshot, prefix ++ "meditation");
+            write(io, active, plan.snapshot) catch return error.ExportFailed;
+        }
+        try store.finishMeditation(batch[batch.len - 1].seq, plan.sources);
+        const note = try std.fmt.allocPrint(a, "Meditation · {d} inputs\n{s}", .{ batch.len, if (plan.changes.len == 0) "No changes." else plan.changes });
+        try store.kvSetText("meditation.last", note);
+        return .{ .sid = sid, .text = note, .changed = plan.changes.len != 0 };
+    }
     if (eql(args, "on") or eql(args, "history") or eql(args, "undo")) {
         const base = try repo.open(false) orelse {
-            if (off and eql(args, "on")) try write(io, active, "");
+            if (eql(args, "on")) {
+                if (off) try write(io, active, "");
+                try store.kvSetInt("meditation.paused", 0);
+            }
             return reply(sid, "No profile repository yet. Start with /profile reflect.");
         };
         if (eql(args, "history")) return reply(sid, try repo.line(&.{ "log", "-20", "--format=%cs  %s", "--no-color" }));
         if (eql(args, "on")) {
             try write(io, active, try repo.content(base));
+            try store.kvSetInt("meditation.paused", 0);
             return reply(sid, "Loaded the committed profile from main.");
         }
         if (!off and !eql(current, try repo.content(base))) return error.ProfileChanged;
@@ -177,15 +241,18 @@ pub fn run(a: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map, st
         return reply(sid, "Undid the last preference in a new commit.");
     }
     const why = eql(args, "why") or std.mem.startsWith(u8, args, "why ");
-    const reflect = eql(args, "reflect");
+    const reflect = eql(args, "review");
     const accept = eql(args, "accept");
     const reject = eql(args, "reject");
     if (!why and !reflect and !accept and !reject and !eql(args, "pending")) return reply(sid, usage);
     if ((accept or reject) and req.ticket == null) return error.ReflectFirst;
-    const rows = try store.preferences(a, why, if (why and args.len > 4) args[4..] else "");
-    if (rows.len == 0) return reply(sid, if (why) "No local evidence matches." else "No pending preferences.");
+    const filter = if (why and args.len > 4) args[4..] else "";
+    const rows = try store.preferences(a, why, filter);
+    const learned = if (why) try store.meditationWhy(a, filter) else "";
+    if (rows.len == 0 and learned.len == 0) return reply(sid, if (why) "No local evidence matches." else "No pending preferences.");
     if (why or eql(args, "pending")) {
         var out: std.ArrayList(u8) = .empty;
+        try out.appendSlice(a, learned);
         for (rows) |row| {
             if (out.items.len > 0) try out.appendSlice(a, "\n\n");
             try out.appendSlice(a, try describe(a, row));

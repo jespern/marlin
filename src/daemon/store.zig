@@ -101,6 +101,15 @@ const schema_sql =
     \\  covers_to_seq INTEGER,
     \\  UNIQUE(session_id, seq)
     \\);
+    \\CREATE TABLE IF NOT EXISTS meditation_inputs(
+    \\  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    \\  block_id INTEGER NOT NULL UNIQUE REFERENCES blocks(id) ON DELETE CASCADE,
+    \\  scope TEXT NOT NULL
+    \\);
+    \\CREATE TABLE IF NOT EXISTS meditation_sources(
+    \\  seq INTEGER NOT NULL REFERENCES meditation_inputs(seq) ON DELETE CASCADE,
+    \\  rule TEXT NOT NULL, PRIMARY KEY(seq,rule)
+    \\) WITHOUT ROWID;
     \\CREATE TABLE IF NOT EXISTS profile_evidence(
     \\  block_id INTEGER PRIMARY KEY REFERENCES blocks(id) ON DELETE CASCADE,
     \\  scope TEXT NOT NULL, digest TEXT NOT NULL
@@ -2142,15 +2151,15 @@ pub const Store = struct {
 
     // ------------------------------------------------------------ blocks --
 
-    // Called inside the block transaction. Only index explicit, authored
-    // directives. Snapshot scope here since a session can later change cwd.
+    // Only references to authored messages. Capture scope at append time,
+    // before a later /cwd can move the session to a different project.
     fn indexPreference(self: Store, blk: block.Block) Error!void {
         const text = switch (blk.body) {
             .user_msg => |m| if (m.synthetic or m.from != null or m.display_text != null or m.attachments.len != 0) return else m.text,
             .steer => |m| if (m.from != null or m.display_text != null or m.attachments.len != 0) return else m.text,
             else => return,
         };
-        const rule = @import("profile.zig").directive(text) orelse return;
+        if (text.len == 0 or text.len > 2048 or text[0] == '/' or text[0] == '!' or std.mem.indexOfAny(u8, text, "\r\n\x1b") != null) return;
         const session = try self.prepare("SELECT cwd FROM sessions WHERE id=? AND kind='root' AND parent_sid IS NULL");
         defer finalize(session);
         bindInt(session, 1, @bitCast(blk.session_id));
@@ -2162,6 +2171,12 @@ pub const Store = struct {
         const scope = std.fs.path.basename(columnText(session, 0));
         if (scope.len == 0 or scope.len > 128 or std.mem.eql(u8, scope, ".") or std.mem.eql(u8, scope, "..")) return;
         for (scope) |ch| if (!std.ascii.isAlphanumeric(ch) and std.mem.indexOfScalar(u8, "._-", ch) == null) return;
+        const input = try self.prepare("INSERT INTO meditation_inputs(block_id,scope) VALUES(?,?)");
+        defer finalize(input);
+        bindInt(input, 1, @bitCast(blk.id));
+        bindText(input, 2, scope);
+        try stepDone(input);
+        const rule = @import("profile.zig").directive(text) orelse return;
         var digest: [32]u8 = undefined;
         std.crypto.hash.sha2.Sha256.hash(rule, &digest, .{});
         const key = std.fmt.bytesToHex(digest, .lower);
@@ -2171,6 +2186,105 @@ pub const Store = struct {
         bindText(insert, 2, scope);
         bindText(insert, 3, &key);
         try stepDone(insert);
+    }
+
+    pub const MeditationInput = struct {
+        seq: i64,
+        sid: u64,
+        turn: u64,
+        scope: []const u8,
+        text: []const u8,
+    };
+
+    // The cursor is an insertion sequence, never a clock or a sortable block ID.
+    // Count at most one threshold's worth of records on the dispatcher.
+    pub fn meditationDue(self: Store, now: i64) Error!bool {
+        if (try self.kvGetInt("meditation.auto") != 1 or try self.kvGetInt("meditation.paused") == 1) return false;
+        const cursor = try self.kvGetInt("meditation.cursor");
+        const threshold = try self.kvGetInt("meditation.count");
+        const hours = try self.kvGetInt("meditation.hours");
+        const limit = if (threshold > 0) @min(threshold, 100) else 50;
+        const stmt = try self.prepare(
+            \\SELECT count(*),min(ts) FROM (SELECT b.ts FROM meditation_inputs m JOIN blocks b ON b.id=m.block_id
+            \\ WHERE m.seq>? ORDER BY m.seq LIMIT ?)
+        );
+        defer finalize(stmt);
+        bindInt(stmt, 1, cursor);
+        bindInt(stmt, 2, limit);
+        if (c.sqlite3_step(stmt) != c.SQLITE_ROW) return error.SqliteStep;
+        const count = c.sqlite3_column_int64(stmt, 0);
+        const interval = if (hours > 0) @min(hours, 720) else 24;
+        return count >= limit or (count > 0 and now -| c.sqlite3_column_int64(stmt, 1) >= interval * std.time.ms_per_hour);
+    }
+
+    pub fn meditationBatch(self: Store, a: std.mem.Allocator) Error![]const MeditationInput {
+        const stmt = try self.prepare(
+            \\SELECT m.seq,b.session_id,b.turn_id,m.scope,CASE WHEN r.decision IS NULL THEN
+            \\ coalesce(json_extract(b.body_json,'$.user_msg.text'),json_extract(b.body_json,'$.steer.text')) ELSE '' END
+            \\FROM meditation_inputs m JOIN blocks b ON b.id=m.block_id
+            \\LEFT JOIN profile_evidence e ON e.block_id=m.block_id
+            \\LEFT JOIN profile_reviews r ON r.scope=e.scope AND r.digest=e.digest
+            \\WHERE m.seq>? ORDER BY m.seq LIMIT 100
+        );
+        defer finalize(stmt);
+        bindInt(stmt, 1, try self.kvGetInt("meditation.cursor"));
+        var rows: std.ArrayList(MeditationInput) = .empty;
+        var bytes: usize = 0;
+        while (true) switch (c.sqlite3_step(stmt)) {
+            c.SQLITE_DONE => break,
+            c.SQLITE_ROW => {
+                const text = columnText(stmt, 4);
+                bytes += text.len;
+                if (bytes > 48 * 1024) break;
+                try rows.append(a, .{
+                    .seq = c.sqlite3_column_int64(stmt, 0),
+                    .sid = @bitCast(c.sqlite3_column_int64(stmt, 1)),
+                    .turn = @bitCast(c.sqlite3_column_int64(stmt, 2)),
+                    .scope = try a.dupe(u8, columnText(stmt, 3)),
+                    .text = try a.dupe(u8, text),
+                });
+            },
+            else => return error.SqliteStep,
+        };
+        return rows.toOwnedSlice(a);
+    }
+
+    pub const MeditationSource = struct { seq: i64, rule: []const u8 };
+
+    pub fn finishMeditation(self: Store, through: i64, sources: []const MeditationSource) Error!void {
+        const mutex = c.sqlite3_db_mutex(self.db);
+        c.sqlite3_mutex_enter(mutex);
+        defer c.sqlite3_mutex_leave(mutex);
+        try self.execAll("BEGIN IMMEDIATE;");
+        errdefer self.execAll("ROLLBACK;") catch {};
+        const stmt = try self.prepare("INSERT OR IGNORE INTO meditation_sources(rule,seq) VALUES(?,?)");
+        defer finalize(stmt);
+        for (sources) |source| {
+            defer resetStatement(stmt);
+            bindText(stmt, 1, source.rule);
+            bindInt(stmt, 2, source.seq);
+            try stepDone(stmt);
+        }
+        try self.kvSetInt("meditation.cursor", through);
+        try self.execAll("COMMIT;");
+    }
+
+    pub fn meditationWhy(self: Store, a: std.mem.Allocator, filter: []const u8) Error![]const u8 {
+        const stmt = try self.prepare(
+            \\SELECT m.scope,s.rule,b.session_id,b.seq FROM meditation_sources s JOIN meditation_inputs m ON m.seq=s.seq
+            \\JOIN blocks b ON b.id=m.block_id WHERE instr(lower(s.rule),lower(?))>0 ORDER BY m.seq DESC,s.rule LIMIT 20
+        );
+        defer finalize(stmt);
+        bindText(stmt, 1, filter);
+        var out: std.ArrayList(u8) = .empty;
+        while (true) switch (c.sqlite3_step(stmt)) {
+            c.SQLITE_DONE => return out.toOwnedSlice(a),
+            c.SQLITE_ROW => {
+                const handle = @import("../core/session_handle.zig").full(@bitCast(c.sqlite3_column_int64(stmt, 2)));
+                try out.print(a, "{s} · learned from {s} #{d}\n{s}\n", .{ columnText(stmt, 0), handle[0..8], c.sqlite3_column_int64(stmt, 3), columnText(stmt, 1) });
+            },
+            else => return error.SqliteStep,
+        };
     }
 
     pub const Preference = struct {
@@ -2187,10 +2301,11 @@ pub const Store = struct {
         // The single max() selects the newest supporting block in each group.
         const stmt = try self.prepare(
             \\SELECT e.scope,e.digest,coalesce(json_extract(b.body_json,'$.user_msg.text'),json_extract(b.body_json,'$.steer.text')) AS rule,
-            \\count(*),b.session_id,b.seq,coalesce(r.decision,'pending'),max(b.ts)
+            \\count(*),b.session_id,b.seq,coalesce(r.decision,CASE WHEN m.seq<=CAST((SELECT value FROM kv WHERE key='meditation.cursor') AS INTEGER) THEN 'processed' ELSE 'pending' END),max(b.ts)
             \\FROM profile_evidence e JOIN blocks b ON b.id=e.block_id
             \\LEFT JOIN profile_reviews r USING(scope,digest)
-            \\WHERE (? OR r.decision IS NULL) AND instr(lower(rule),lower(?))>0
+            \\LEFT JOIN meditation_inputs m ON m.block_id=b.id
+            \\WHERE (? OR (r.decision IS NULL AND (m.seq IS NULL OR m.seq>CAST(coalesce((SELECT value FROM kv WHERE key='meditation.cursor'),0) AS INTEGER)))) AND instr(lower(rule),lower(?))>0
             \\GROUP BY e.scope,e.digest ORDER BY count(*) DESC,max(b.ts) DESC,e.scope,e.digest LIMIT 20
         );
         defer finalize(stmt);

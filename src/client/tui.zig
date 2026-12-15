@@ -822,6 +822,7 @@ pub const App = struct {
     presence_last_sent_ms: i64 = 0,
     presence_last_activity_ms: i64 = 0,
     recaps_supported: bool = false,
+    meditating: bool = false,
     presence_reported_active: bool = false,
     web_view: bool = false,
     web_available: bool = false,
@@ -3167,7 +3168,7 @@ pub const App = struct {
     }
 
     pub fn needsAnimationTick(self: *const App) bool {
-        return self.view.state == .running or
+        return self.meditating or self.view.state == .running or
             self.view.state == .awaiting_approval or
             self.top_view != null or
             self.voice_rt.download != null or
@@ -5487,6 +5488,8 @@ fn adoptReconnectedConn(app: *App, loop: *vaxis.Loop(Event), lines: *DaemonLines
     app.git_next_poll_ms = 0;
     app.git_label.clearRetainingCapacity();
     app.recaps_supported = new_conn.session_recaps;
+    app.meditating = new_conn.meditating;
+    app.syncAnimationTicker();
     // A rebooted daemon may now hold dictation (or no longer): ask again.
     // Mid-recording, keep what is running.
     if (app.voice_rt.phase == .idle) {
@@ -6184,6 +6187,7 @@ pub const Host = struct {
             .pause_supported = conn.pause_resume,
             .daemon_hostname = conn.hostname(),
             .recaps_supported = conn.session_recaps,
+            .meditating = conn.meditating,
             .view = .{
                 .sid = sid,
                 .editor = Editor.init(gpa),

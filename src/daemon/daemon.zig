@@ -233,7 +233,7 @@ pub const Event = union(enum) {
     /// A kept guest turn stopped being followed: it runs on for the next
     /// daemon, which replays its journal (handover).
     turn_detached: struct { sid: u64 },
-    profile_done: struct { client_id: u64, line: ?[]u8 },
+    profile_done: struct { client_id: u64, line: ?[]u8, failed: bool, changed: bool },
     /// A cost report for this client, encoded (or an error line).
     cost_report_done: struct { client_id: u64, line: []u8 },
     /// Parent turn thread → dispatcher. All strings are gpa-owned; `future`
@@ -802,6 +802,10 @@ pub const Daemon = struct {
     /// The running `diagnostics --cost` scan; one at a time.
     cost_thread: ?std.Thread = null,
     profile_thread: ?std.Thread = null,
+    meditating: bool = false,
+    meditation_due_check: bool = false,
+    meditation_retry_ms: i64 = 0,
+    meditation_cancel: std.atomic.Value(bool) = .init(false),
     plugin_thread: ?std.Thread = null,
     mcp_logins: std.ArrayList(*mcp_login.Job) = .empty,
     plugin_cancel: std.atomic.Value(bool) = .init(false),
@@ -2144,11 +2148,16 @@ pub const Daemon = struct {
             .profile_done => |done| {
                 if (self.profile_thread) |thread| thread.join();
                 self.profile_thread = null;
+                if (self.meditating) {
+                    self.meditation_retry_ms = if (done.failed) nowMs(self.io) + std.time.ms_per_hour else 0;
+                    self.setMeditating(false, done.client_id == 0 and done.changed, done.client_id == 0 and done.failed);
+                }
                 if (done.line) |line| {
                     defer self.gpa.free(line);
                     if (self.lookupClient(done.client_id)) |c| self.sendLine(c, line);
                 }
                 self.maybeFinishReboot();
+                if (self.meditation_due_check) self.maybeMeditate();
             },
             .cost_report_done => |done| {
                 defer self.gpa.free(done.line);
@@ -2366,6 +2375,7 @@ pub const Daemon = struct {
                 if (continued) return;
                 // A pending /reboot proceeds once the last turn drains.
                 self.maybeFinishReboot();
+                self.maybeMeditate();
                 // Task children are one-shot workers. Their durable transcript
                 // remains attachable, but keeping every completed child's
                 // mutexes, queues, model and cwd resident makes fan-out grow
@@ -2687,6 +2697,30 @@ pub const Daemon = struct {
         }
     }
 
+    fn setMeditating(self: *Daemon, running: bool, updated: bool, failed: bool) void {
+        self.meditating = running;
+        const line = proto.encode(self.gpa, proto.DaemonMsg{ .meditation_status = .{ .running = running, .updated = updated, .failed = failed } }) catch return;
+        defer self.gpa.free(line);
+        self.forEachClient(NoticeCtx{ .self = self, .line = line }, struct {
+            fn send(ctx: NoticeCtx, c: *Client) void {
+                if (c.said_hello and c.role == .full and c.lifecycle_events) ctx.self.sendLine(c, ctx.line);
+            }
+        }.send);
+    }
+
+    // Only reconsider at a turn boundary. No timer, polling or foreground model.
+    fn maybeMeditate(self: *Daemon) void {
+        self.meditation_due_check = false;
+        if (self.outgoing != null or self.pending_reboot != null or !self.running.load(.acquire) or self.anySessionActive()) return;
+        if (self.profile_thread != null) {
+            self.meditation_due_check = true;
+            return;
+        }
+        const now = nowMs(self.io);
+        if (now < self.meditation_retry_ms or !(self.store.meditationDue(now) catch false)) return;
+        self.launchProfile(0, .{ .sid = 0, .args = "reflect" }) catch |err| std.log.warn("could not start meditation: {t}", .{err});
+    }
+
     const ProfileJob = struct {
         arena: std.heap.ArenaAllocator,
         env: std.process.Environ.Map,
@@ -2694,38 +2728,55 @@ pub const Daemon = struct {
     };
 
     pub fn startProfile(self: *Daemon, client: *Client, req: proto.ProfileRequest) !void {
-        if (self.profile_thread != null) return self.sendTo(client, .{ .err = .{ .code = "busy", .msg = "profile review already running" } });
+        if (self.profile_thread != null) {
+            if (self.meditating and std.mem.eql(u8, req.args, "auto off")) {
+                try self.store.kvSetInt("meditation.auto", 0);
+                self.meditation_cancel.store(true, .release);
+                return self.sendTo(client, .{ .driver_profile_result = .{ .sid = req.sid, .text = "Automatic meditation off. Stopping the guest." } });
+            }
+            return self.sendTo(client, .{ .err = .{ .code = "busy", .msg = "profile review already running" } });
+        }
+        try self.launchProfile(client.id, req);
+    }
+
+    fn launchProfile(self: *Daemon, client_id: u64, req: proto.ProfileRequest) !void {
         const job = try self.gpa.create(ProfileJob);
         errdefer self.gpa.destroy(job);
         job.arena = .init(self.gpa);
         errdefer job.arena.deinit();
         const a = job.arena.allocator();
         job.env = .init(a);
-        for ([_][]const u8{ "PATH", "HOME", "XDG_CONFIG_HOME" }) |key| {
+        for ([_][]const u8{ "PATH", "HOME", "XDG_CONFIG_HOME", "TMPDIR", "CLAUDE_CONFIG_DIR", claude_code.binary_env }) |key| {
             if (self.environ.get(key)) |value| try job.env.put(key, value);
         }
         job.req = req;
         job.req.args = try a.dupe(u8, req.args);
-        self.profile_thread = try std.Thread.spawn(.{}, profileMain, .{ self, client.id, job });
+        self.meditation_cancel.store(false, .release);
+        self.profile_thread = try std.Thread.spawn(.{}, profileMain, .{ self, client_id, job });
+        if (std.mem.eql(u8, std.mem.trim(u8, req.args, " \t"), "reflect")) self.setMeditating(true, false, false);
     }
 
     fn profileMain(self: *Daemon, client_id: u64, job: *ProfileJob) void {
         defer self.gpa.destroy(job);
         defer job.arena.deinit();
         const a = job.arena.allocator();
-        const response: proto.DaemonMsg = if (@import("brain.zig").run(a, self.io, &job.env, self.store, job.req)) |report|
+        const response: proto.DaemonMsg = if (@import("brain.zig").runCancellable(a, self.io, &job.env, self.store, job.req, &self.meditation_cancel)) |report|
             .{ .driver_profile_result = report }
         else |err|
             .{ .err = .{ .code = "profile", .msg = switch (err) {
-                error.StaleReview, error.ReflectFirst => "Run /profile reflect to review the current suggestion first.",
+                error.StaleReview, error.ReflectFirst => "Run /profile review to see the current suggestion first.",
+                error.MeditationGuestFailed => "Meditation failed. Check Claude Code login and /profile model. Inputs kept.",
+                error.InvalidMeditation => "Unusable meditation response. Inputs kept for retry.",
+                error.MeditationTimedOut => "Meditation timed out. Inputs kept for retry.",
                 error.ProfileChanged => "The brain changed outside Marlin. Inspect main and use /profile on to load it.",
                 error.ExportFailed => "Committed, but the live profile could not be updated. Retry with /profile on.",
                 error.DirtyBrain => "Commit or restore edits in the brain repository first.",
                 error.CheckOutBrainMain => "Switch the brain repository to main first.",
                 else => std.fmt.allocPrint(a, "profile failed ({t})", .{err}) catch "profile failed",
             } } };
-        const line = proto.encode(self.gpa, response) catch null;
-        self.events.push(self.io, .{ .profile_done = .{ .client_id = client_id, .line = line } }) catch {
+        if (response == .err and std.mem.eql(u8, job.req.args, "reflect")) self.store.kvSetText("meditation.last", response.err.msg) catch {};
+        const line = if (client_id == 0) null else proto.encode(self.gpa, response) catch null;
+        self.events.push(self.io, .{ .profile_done = .{ .client_id = client_id, .line = line, .failed = response == .err, .changed = response == .driver_profile_result and response.driver_profile_result.changed } }) catch {
             if (line) |l| self.gpa.free(l);
         };
     }
@@ -5137,6 +5188,7 @@ pub const Daemon = struct {
     fn handoverQuiesce(self: *Daemon) void {
         const out = self.outgoing orelse return;
         out.phase = .quiescing;
+        self.meditation_cancel.store(true, .release);
         self.handoverNotice("restarting Marlin…", false);
         // Kept guest turns run on and the successor follows them; the rest
         // are paused with restart intent, so the successor resumes them.
@@ -5845,6 +5897,7 @@ pub const Daemon = struct {
         self.catalog_cancel.store(true, .release);
         if (self.catalog_thread) |thread| thread.join();
         self.catalog_thread = null;
+        self.meditation_cancel.store(true, .release);
         if (self.profile_thread) |thread| thread.join();
         self.profile_thread = null;
         if (self.cost_thread) |thread| thread.join();

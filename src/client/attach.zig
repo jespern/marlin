@@ -61,6 +61,7 @@ pub const Conn = struct {
     /// Daemon capabilities from hello_ok; populated by connect().
     sandbox_available: bool = false,
     session_recaps: bool = false,
+    meditating: bool = false,
     git_status: bool = false,
     /// Experimental: the daemon serves the `!!` shell tab.
     remote_shell: bool = false,
@@ -438,6 +439,7 @@ pub fn handshakeWithTokens(
     conn.hostname_len = @min(hello.hostname.len, conn.hostname_buf.len);
     @memcpy(conn.hostname_buf[0..conn.hostname_len], hello.hostname[0..conn.hostname_len]);
     conn.session_recaps = hello.session_recaps;
+    conn.meditating = hello.meditating;
     conn.git_status = hello.git_status;
     conn.remote_shell = hello.remote_shell;
     conn.standalone_shells = hello.standalone_shells;

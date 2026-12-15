@@ -1428,12 +1428,17 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
     else
         "";
 
-    var status_segments: [41]vaxis.Segment = undefined;
+    var status_segments: [42]vaxis.Segment = undefined;
     var status_n: usize = 0;
     status_segments[status_n] = .{ .text = " ", .style = Palette.status_bar };
     status_n += 1;
     status_segments[status_n] = .{ .text = state_txt, .style = state_style };
     status_n += 1;
+    if (app.meditating) {
+        const frames = [_][]const u8{ " z  ", " zZ ", " zZz", " zZ " };
+        status_segments[status_n] = .{ .text = frames[(app.view.spinner_frame / 4) % frames.len], .style = Palette.status_sep };
+        status_n += 1;
+    }
     // A shell has no model and no context: show where it is, not the agent's.
     const agent_segments = !shell_tab.active(app);
     if (agent_segments) {
