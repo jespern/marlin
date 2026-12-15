@@ -6125,7 +6125,7 @@ const shell_transcript_max_bytes: usize = 1024 * 1024;
 /// A running shell's saved state is rewritten as it goes, so it keeps less.
 const live_shell_max_bytes: usize = 256 * 1024;
 const shell_command_max_bytes: usize = 200;
-const max_attachment_bytes: usize = 10 * 1024 * 1024;
+const max_attachment_bytes = loop.max_attachment_bytes;
 const max_message_attachment_bytes: usize = 20 * 1024 * 1024;
 
 fn detectImageMime(bytes: []const u8) ?[]const u8 {

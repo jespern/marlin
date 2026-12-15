@@ -59,15 +59,40 @@ shell text as proof of what a command can write.
   Without a usable vendor sandbox, default mode retains approvals; a saved
   project profile requires the sandbox (`failIfUnavailable`). Full access and
   read-only child/plan sessions keep their separate vendor modes.
-- Codex default root threads use `workspace-write` / `on-request` until the
-  owner saves a project grant. Then Marlin selects an invocation-local named
-  permission profile extending `:workspace`, with only those additional write
-  roots and the protected credential-root denials. Explicit `.git` grants can
-  override its default Git metadata protection. The profile and required
-  `experimentalApi` capability are supplied on fresh and resumed threads.
-  Full access remains `danger-full-access` / `never`; read-only children and
-  plan threads never inherit project grants. One-off permission requests are
-  approved for the current turn only and do not become saved project grants.
+- Codex uses `workspace-write` and `on-request` by default. In a Git
+  checkout or a project with saved grants it selects a named profile extending
+  `:workspace` with the paths below and protected credential-root denials.
+  Fresh and resumed threads receive the profile and `experimentalApi`.
+  Full access retains `danger-full-access` and `never`. Plan and read-only
+  sessions receive no extra roots. One-off Codex grants expire after the turn.
+- Antigravity starts default interactive turns with `agy acp --sandbox` and
+  selects [Auto](https://antigravity.google/docs/ide/extensions/acp/) when the
+  session offers it. Antigravity decides which commands and edits it can run.
+  Remaining requests reach Marlin. If Auto is unavailable the guest keeps
+  asking. Plan, child, full-access and explicit deny policies skip this
+  selection. Full access continues to answer through Marlin.
+- When Antigravity or Muse asks to read a single uploaded image, Marlin can
+  answer once if the file belongs to an input or steering message in this
+  session. The private directory, regular file and SHA-256 digest must match.
+  A changed file, a symlink, an ambiguous request or an upload from a different
+  session gets the usual approval policy. Other guest read policies still apply.
+
+### Git metadata in default mode
+
+For Codex and Claude Code, Marlin derives a sandbox write root from the
+checkout’s real `.git` directory. A linked checkout must have a matching
+backlink in the main repository. An arbitrary pointer or symlink cannot add
+a write root. Marlin keeps `config`, `config.worktree`, their lock files,
+`hooks`, `info` and `modules` read-only under that root. An explicit saved grant
+for the whole directory or an ancestor takes precedence over these defaults.
+Vendor restrictions still apply.
+
+This allows Git to update objects, refs, the index and fetch state. It also
+allows changes to history and refs. The sandbox cannot distinguish a routine
+commit from a destructive local Git operation. A custom hooks directory in
+the working tree has the permissions of that directory. The destination of a
+new worktree needs its own write access if outside the sandbox. Claude Code
+can still ask to create a worktree even when the destination is writable.
 
 These are filesystem scopes, not a policy against every external effect a
 program can cause. Networking stays available as before (Claude uses its own
@@ -144,7 +169,6 @@ Use the existing command; paths are resolved on the daemon host, including
 `~` over a remote connection:
 
 ```text
-/permissions allow .git
 /permissions allow ~/Library/Caches/go-build
 /permissions allow ../my-project-worktrees
 /permissions list

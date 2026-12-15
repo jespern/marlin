@@ -140,8 +140,41 @@ test "a linked worktree shares grants only with a matching backlink in the main 
     try Io.Dir.cwd().createDirPath(io, cache);
     _ = try project_permissions.update(arena, io, &db, main, .allow, cache, try protectedRoots(arena, base));
     try std.testing.expect(try project_permissions.load(arena, io, &db, linked) != null);
+    const git = try std.fs.path.join(arena, &.{ main, ".git" });
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(arena, &.{ git, "HEAD" }), .data = "ref: refs/heads/main\n" });
+    const guarded = try protectedRoots(arena, base);
+    const profile = (try project_permissions.loadGuest(arena, io, &db, linked, guarded)).?;
+    try std.testing.expectEqualStrings(git, profile.git_dir.?);
+    try std.testing.expectEqual(@as(usize, 1), profile.write_roots.len);
+    const settings = try project_permissions.claudeSettings(arena, profile, guarded);
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, arena, settings, .{});
+    const fs = parsed.object.get("sandbox").?.object.get("filesystem").?.object;
+    const writable = fs.get("allowWrite").?.array.items;
+    try std.testing.expectEqualStrings(cache, writable[0].string);
+    try std.testing.expectEqualStrings(git, writable[1].string);
+    var hooks = false;
+    var config = false;
+    var ssh = false;
+    for (fs.get("denyWrite").?.array.items) |rule| {
+        if (std.mem.endsWith(u8, rule.string, "/.git/config")) config = true;
+        if (std.mem.endsWith(u8, rule.string, "/.git/hooks")) hooks = true;
+        if (std.mem.eql(u8, rule.string, guarded.ssh)) ssh = true;
+    }
+    try std.testing.expect(hooks and config and ssh);
+    var edit_config = false;
+    for (parsed.object.get("permissions").?.object.get("deny").?.array.items) |rule| {
+        if (std.mem.endsWith(u8, rule.string, "/.git/config)")) {
+            try std.testing.expect(!std.mem.startsWith(u8, rule.string, "Read("));
+            if (std.mem.startsWith(u8, rule.string, "Edit(")) edit_config = true;
+        }
+    }
+    try std.testing.expect(edit_config);
+    try std.testing.expectEqual(@as(usize, 1), parsed.object.get("permissions").?.object.get("additionalDirectories").?.array.items.len);
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = back, .data = "some-other-worktree/.git\n" });
     try std.testing.expect(try project_permissions.load(arena, io, &db, linked) == null);
+    try std.testing.expect(try project_permissions.loadGuest(arena, io, &db, linked, guarded) == null);
+    _ = try project_permissions.update(arena, io, &db, main, .allow, git, guarded);
+    try std.testing.expect((try project_permissions.loadGuest(arena, io, &db, main, guarded)).?.git_dir == null);
 }
 
 test "protected ancestors and a symlink substituted after a grant stay denied" {
@@ -175,4 +208,7 @@ test "protected ancestors and a symlink substituted after a grant stay denied" {
     try std.testing.expectError(error.ProjectPermissionPathChanged, project_permissions.load(arena, io, &db, checkout));
     _ = try project_permissions.update(arena, io, &db, checkout, .revoke, cache, protected);
     try std.testing.expect(try project_permissions.load(arena, io, &db, checkout) == null);
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(arena, &.{ other, "HEAD" }), .data = "ref: refs/heads/main\n" });
+    try Io.Dir.cwd().symLink(io, other, try std.fs.path.join(arena, &.{ checkout, ".git" }), .{});
+    try std.testing.expect(try project_permissions.loadGuest(arena, io, &db, checkout, protected) == null);
 }

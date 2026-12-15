@@ -576,11 +576,55 @@ pub fn materializeGuestAttachments(
     return text.toOwnedSlice(gpa);
 }
 
+pub fn allowAttachmentRead(io: Io, store: *Store, opts: RunOpts, path: []const u8) bool {
+    return opts.tool_profile == .full and opts.cfg.readonly_tools_policy == .auto and opts.cfg.mutating_tools_policy != .deny and
+        isGuestAttachment(io, store, opts.session_id, opts.tool_environ, path);
+}
+
+/// Only a materialized upload belonging to this session can skip a read
+/// prompt. A filename in the shared temp directory is not sufficient.
+pub fn isGuestAttachment(io: Io, store: *Store, sid: u64, environ: ?*const std.process.Environ.Map, path: []const u8) bool {
+    if (!std.fs.path.isAbsolute(path)) return false;
+    const name = std.fs.path.basename(path);
+    const hash_len = std.crypto.hash.sha2.Sha256.digest_length * 2;
+    if (name.len <= hash_len or name[hash_len] != '.') return false;
+    const ext = name[hash_len + 1 ..];
+    for (attachment_types) |item| {
+        if (std.mem.eql(u8, ext, item.ext)) break;
+    } else if (!std.mem.eql(u8, ext, "img")) return false;
+    const hash = name[0..hash_len];
+    if (!(store.hasUserAttachment(sid, hash) catch false)) return false;
+    const tmp = if (environ) |env| env.get("TMPDIR") orelse "/tmp" else "/tmp";
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = std.fmt.bufPrintSentinel(&buf, "{s}/marlin-{d}/marlin-attachments", .{ std.mem.trimEnd(u8, tmp, "/"), std.c.getuid() }, 0) catch return false;
+    verifyPrivateDir(dir) catch return false;
+    var parent_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var real_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const parent_len = Io.Dir.cwd().realPathFile(io, dir, &parent_buf) catch return false;
+    const real_len = Io.Dir.cwd().realPathFile(io, path, &real_buf) catch return false;
+    const real = real_buf[0..real_len];
+    if (!std.mem.eql(u8, std.fs.path.dirname(real) orelse return false, parent_buf[0..parent_len]) or
+        !std.mem.eql(u8, std.fs.path.basename(real), name)) return false;
+    const stat = Io.Dir.cwd().statFile(io, path, .{ .follow_symlinks = false }) catch return false;
+    if (stat.kind != .file) return false;
+    const bytes = Io.Dir.cwd().readFileAlloc(io, path, store.gpa, .limited(max_attachment_bytes)) catch return false;
+    defer store.gpa.free(bytes);
+    const digest = Store.blobHashAlloc(store.gpa, bytes) catch return false;
+    defer store.gpa.free(digest);
+    return std.mem.eql(u8, digest, hash);
+}
+
+pub const max_attachment_bytes = 10 * 1024 * 1024;
+
+const attachment_types = [_]struct { mime: []const u8, ext: []const u8 }{
+    .{ .mime = "image/png", .ext = "png" },
+    .{ .mime = "image/jpeg", .ext = "jpg" },
+    .{ .mime = "image/gif", .ext = "gif" },
+    .{ .mime = "image/webp", .ext = "webp" },
+};
+
 fn extensionForMime(mime: []const u8) []const u8 {
-    if (std.ascii.eqlIgnoreCase(mime, "image/png")) return "png";
-    if (std.ascii.eqlIgnoreCase(mime, "image/jpeg")) return "jpg";
-    if (std.ascii.eqlIgnoreCase(mime, "image/gif")) return "gif";
-    if (std.ascii.eqlIgnoreCase(mime, "image/webp")) return "webp";
+    for (attachment_types) |item| if (std.ascii.eqlIgnoreCase(mime, item.mime)) return item.ext;
     return "img";
 }
 
@@ -658,7 +702,12 @@ pub fn runTurn(
         true;
     if (opts.tool_profile == .full and uses_project_permissions) {
         if (opts.project_permissions == null and opts.guest_attach == null) {
-            opts.project_permissions = project_permissions.load(permission_memory.allocator(), io, store, opts.cwd) catch |err| switch (err) {
+            const arena = permission_memory.allocator();
+            const loaded = if (guestBackend(opts.endpoint) != null)
+                project_permissions.loadGuest(arena, io, store, opts.cwd, opts.sandbox_options.protected)
+            else
+                project_permissions.load(arena, io, store, opts.cwd);
+            opts.project_permissions = loaded catch |err| switch (err) {
                 error.FileNotFound, error.NotDir => null,
                 else => return err,
             };

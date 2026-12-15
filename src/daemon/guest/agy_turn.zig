@@ -2,8 +2,8 @@
 //! Google sign-in offers). Speaks the Agent Client Protocol over stdio under
 //! the user's own sign-in: one agy conversation per Marlin session, resumed
 //! each turn without replay; Marlin's own tools passed per session; every
-//! permission prompt answered by Marlin's approval policy (agy stays in its
-//! asking mode, so Marlin is the one gate). Same wall as codex_turn.zig:
+//! remaining permission prompt answered by Marlin's approval policy after
+//! agy's sandbox checks. Same wall as codex_turn.zig:
 //! loop.zig is the native agent turn; this file hosts a vendor agent.
 //!
 //! Like Codex's app-server, each turn's `agy acp` runs under a keeper
@@ -669,7 +669,10 @@ pub fn runAgyTurn(
         if (bridge != null) guest_auth.interactive_instructions else guest_auth.progress_instructions,
         profile.load(arena, io, opts.tool_environ, opts.cwd) orelse "",
     );
-    const argv = try arena.dupe([]const u8, &.{ agy.binaryPath(opts.tool_environ), "acp" });
+    const sandboxed = opts.tool_profile == .full and loop.effectiveApprovalMode(opts) == .default and
+        opts.cfg.mutating_tools_policy != .deny;
+    const binary = agy.binaryPath(opts.tool_environ);
+    const argv: []const []const u8 = if (sandboxed) &.{ binary, "acp", "--sandbox" } else &.{ binary, "acp" };
     var guest_environ: ?std.process.Environ.Map = if (opts.tool_environ) |source|
         try permissions.toolEnvironment(gpa, source)
     else
@@ -856,13 +859,26 @@ pub fn runAgyTurn(
             }
         }
     }
-    // Marlin answers every permission prompt; a conversation left in one of
-    // agy's self-approving modes would go around it.
-    if (agy.currentValue(config_options, "mode")) |mode| if (!std.mem.eql(u8, mode, "default")) {
-        const set_id = try wire.request(arena, "session/set_config_option", .{ .sessionId = session_id, .configId = "mode", .value = "default" });
-        const set = try markServerExit(&server_exited, waitResponse(arena, reader, set_id));
-        if (rpcError(arena, set)) |message| return failWith(ap, message);
-    };
+    // Only the vendor can decide which commands its terminal sandbox covers.
+    // Preserve the request numbering of journals made before Auto support:
+    // an extra switch from default uses id zero, ignored during replay.
+    if (agy.currentValue(config_options, "mode")) |mode| {
+        const was_default = std.mem.eql(u8, mode, "default");
+        const use_auto = sandboxed and agy.offers(config_options, "mode", "auto");
+        const target: []const u8 = if (use_auto) "auto" else "default";
+        if (!was_default or (use_auto and !replaying)) {
+            const params = .{ .sessionId = session_id, .configId = "mode", .value = target };
+            const set_id = if (was_default) blk: {
+                try wire.value(arena, .{ .jsonrpc = "2.0", .id = 0, .method = "session/set_config_option", .params = params });
+                break :blk @as(i64, 0);
+            } else try wire.request(arena, "session/set_config_option", params);
+            const set = try markServerExit(&server_exited, waitResponse(arena, reader, set_id));
+            if (rpcError(arena, set)) |message| {
+                if (!was_default) return failWith(ap, message);
+                _ = try ap.append(.{ .system_note = .{ .text = try std.fmt.allocPrint(arena, "Antigravity kept its default approvals ({s})", .{message}) } });
+            }
+        }
+    }
     // The models this sign-in offers, for the model picker.
     if (!replaying) {
         const models = try agy.modelList(arena, config_options);
@@ -1121,9 +1137,17 @@ pub fn runAgyTurn(
                     const tool_call = agy.field(params, "toolCall") orelse .null;
                     const call_id = agy.strField(tool_call, "toolCallId") orelse request.id_json;
                     const args = try agy.toolArgs(line_arena, tool_call);
-                    const verdict = try resolveGuestApproval(gpa, io, opts, ap, call_id, agy.toolName(tool_call), args);
+                    const options = agy.field(params, "options");
+                    const option = blk: {
+                        if (agy.singleReadPath(tool_call)) |path| {
+                            if (loop.allowAttachmentRead(io, store, opts, path)) {
+                                if (agy.optionByKind(options, "allow_once")) |once| break :blk once;
+                            }
+                        }
+                        const verdict = try resolveGuestApproval(gpa, io, opts, ap, call_id, agy.toolName(tool_call), args);
+                        break :blk agy.permissionOption(options, verdict == .approved);
+                    };
                     const Outcome = struct { outcome: []const u8, optionId: ?[]const u8 = null };
-                    const option = agy.permissionOption(agy.field(params, "options"), verdict == .approved);
                     try wire.respond(line_arena, request.id_json, .{ .outcome = if (option) |id|
                         Outcome{ .outcome = "selected", .optionId = id }
                     else

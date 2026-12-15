@@ -160,7 +160,7 @@ test "codex permission modes reach new and resumed threads" {
     }
 }
 
-test "saved project roots select the vendor sandbox on fresh and resumed Codex threads only" {
+test "Git defaults and saved project roots select the vendor sandbox on fresh and resumed Codex threads only" {
     const loop = @import("../loop.zig");
     const gpa = std.testing.allocator;
     var threaded: Io.Threaded = .init(gpa, .{});
@@ -194,7 +194,11 @@ test "saved project roots select the vendor sandbox on fresh and resumed Codex t
         \\            assert config["default_permissions"] == "marlin_project"
         \\            policy = config["permissions"]["marlin_project"]
         \\            assert policy["extends"] == ":workspace" and policy["network"]["enabled"]
-        \\            assert policy["filesystem"] == {expected["cache"]: "write"}
+        \\            fs = policy["filesystem"]
+        \\            git = expected["git"]
+        \\            assert fs[git] == "write"
+        \\            assert all(fs[git + "/" + k] == "read" for k in ("hooks", "config", "config.lock", "config.worktree"))
+        \\            assert fs.get(expected["cache"]) == ("write" if expected["saved"] else None)
         \\        else:
         \\            assert params["permissions"] is None and params["config"] is None
         \\            assert params["sandbox"] == expected["sandbox"]
@@ -219,6 +223,9 @@ test "saved project roots select the vendor sandbox on fresh and resumed Codex t
     try env.put("PATH", "/usr/bin:/bin");
     var store = try Store.open(gpa, null);
     defer store.close();
+    const git = try std.fs.path.join(arena, &.{ temp.path, ".git" });
+    try Io.Dir.cwd().createDirPath(io, git);
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(arena, &.{ git, "HEAD" }), .data = "ref: refs/heads/main\n" });
     const project = try @import("../project_permissions.zig").projectRoot(arena, io, temp.path);
     for ([_]loop.ToolProfile{ .full, .read_only, .plan }, 1..) |tool_profile, sid| {
         try store.createSession(sid, 0, temp.path, "codex/default", .auto);
@@ -230,11 +237,13 @@ test "saved project roots select the vendor sandbox on fresh and resumed Codex t
                 .approval = if (tool_profile != .full or mode == .auto) "never" else "on-request",
                 .sandbox = if (tool_profile != .full) "read-only" else if (mode == .auto) "danger-full-access" else "workspace-write",
                 .cache = cache,
+                .git = try Io.Dir.realPathFileAbsoluteAlloc(io, git, arena),
+                .saved = turn != 0,
             }, .{});
             try Io.Dir.cwd().writeFile(io, .{ .sub_path = expected_path, .data = expected });
             // Full access and read-only profiles remain usable even if a
             // saved project record is corrupt; neither consumes that grant.
-            try store.setProjectPermissions(project, if (scoped)
+            try store.setProjectPermissions(project, if (scoped and turn == 0) null else if (scoped)
                 try std.json.Stringify.valueAlloc(arena, .{ .write_roots = [_][]const u8{cache} }, .{})
             else
                 "invalid fixture record");

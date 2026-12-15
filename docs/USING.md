@@ -100,6 +100,8 @@ is unavailable.
   Attach from another terminal or use the optional phone client to answer a
   parked request. Native and guest permissions have different owners; the
   interface reports that distinction.
+  Codex and Claude Code get [Git metadata access](PERMISSIONS.md#git-metadata-in-default-mode)
+  for routine Git operations. Antigravity uses sandboxed Auto when offered.
   `/permissions allow <directory>` remembers a specific write directory for
   this project, including new sessions and verified linked worktrees.
   `/permissions list`, `revoke <directory>` and `clear` inspect or remove those

@@ -231,3 +231,22 @@ test "promptUsage saturates on extreme guest token counts without overflow" {
     try std.testing.expectEqual(std.math.maxInt(u64), usage.input);
     try std.testing.expectEqual(@as(u64, 42), usage.output);
 }
+
+test "an attachment exception must be a single read with a one-off option" {
+    var memory = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer memory.deinit();
+    const arena = memory.allocator();
+    const path = "/tmp/example.png";
+    const good = try parse(arena, try std.json.Stringify.valueAlloc(arena, .{ .kind = "read", .rawInput = .{ .Path = path, .StartLine = 1, .EndLine = 100 } }, .{}));
+    try std.testing.expectEqualStrings(path, agy.singleReadPath(good).?);
+    inline for (.{
+        .{ .name = "Read", .kind = "execute", .rawInput = .{ .Path = path } },
+        .{ .kind = "read", .rawInput = .{ .Path = path, .path = "/other" } },
+        .{ .kind = "read", .rawInput = .{ .Path = path, .CommandLine = "ls" } },
+        .{ .kind = "read", .rawInput = .{ .Path = path }, .locations = .{.{ .path = "/other" }} },
+    }) |bad| {
+        try std.testing.expect(agy.singleReadPath(try parse(arena, try std.json.Stringify.valueAlloc(arena, bad, .{}))) == null);
+    }
+    const options = try parse(arena, try std.json.Stringify.valueAlloc(arena, .{.{ .kind = "allow_always", .optionId = "all" }}, .{}));
+    try std.testing.expect(agy.optionByKind(options, "allow_once") == null);
+}

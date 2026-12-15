@@ -790,12 +790,23 @@ fn decideApproval(
 ) !void {
     const approval_id = muse.strField(params, "approvalId") orelse return;
     const requirement = muse.field(params, "currentRequirementId") orelse return;
-    const tool = muse.toolName(muse.strField(params, "toolName") orelse "tool");
+    const name = muse.strField(params, "toolName") orelse "tool";
+    const tool = muse.toolName(name);
     const call_id = muse.strField(params, "toolCallId") orelse approval_id;
     const args = muse.strField(params, "rawArgs") orelse "{}";
-    const verdict = try resolveGuestApproval(gpa, io, opts, ap, call_id, tool, args);
     const choices = muse.field(params, "availableChoices") orelse return;
-    const choice = pickChoice(choices, verdict == .approved) orelse return;
+    const choice = blk: {
+        if (std.mem.eql(u8, name, "read_file")) {
+            const read = std.json.parseFromSliceLeaky(struct { path: []const u8 }, arena, args, .{}) catch null;
+            if (read) |file| {
+                if (loop.allowAttachmentRead(io, ap.store, opts, file.path)) {
+                    if (pickChoice(choices, true)) |once| break :blk once;
+                }
+            }
+        }
+        const verdict = try resolveGuestApproval(gpa, io, opts, ap, call_id, tool, args);
+        break :blk pickChoice(choices, verdict == .approved) orelse return;
+    };
     _ = try wire.request(arena, "approval/decide", .{
         .commandId = try wire.commandId(arena),
         .sessionId = session_id,

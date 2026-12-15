@@ -474,3 +474,83 @@ test "Antigravity offloaded show_image resources are loaded as inline image atta
     const failed = try agy_turn.resultImagesWithOffload(arena, io, parsed.value, body, dir, false);
     try std.testing.expectEqual(@as(usize, 0), failed.len);
 }
+
+test "Antigravity uses available sandboxed auto on fresh and resumed default turns only" {
+    const gpa = std.testing.allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
+    defer gpa.free(root);
+    const script =
+        \\#!/usr/bin/env python3
+        \\import json, os, sys
+        \\want, offered, current, sandbox = os.environ["EXPECT"].split()
+        \\assert ("--sandbox" in sys.argv) == (sandbox == "yes")
+        \\assert "--dangerously-skip-permissions" not in sys.argv
+        \\for line in sys.stdin:
+        \\    r = json.loads(line)
+        \\    m = r["method"]
+        \\    result = {}
+        \\    if m in ("session/new", "session/resume"):
+        \\        values = ["default"] + (["auto"] if offered == "yes" else [])
+        \\        result = dict(sessionId="session", configOptions=[dict(id="mode", currentValue=current, options=[dict(value=v) for v in values])])
+        \\    elif m == "session/set_config_option":
+        \\        assert r["params"]["configId"] == "mode"
+        \\        current = r["params"]["value"]
+        \\    elif m == "session/prompt":
+        \\        assert current == want
+        \\        if os.environ.get("CHECK_UPLOAD"):
+        \\            text = r["params"]["prompt"][0]["text"]
+        \\            path = next(x.strip().split()[0] for x in text.splitlines() if "/marlin-attachments/" in x)
+        \\            for i, target in enumerate([path, path + ".other"]):
+        \\                call = dict(kind="read", rawInput=dict(Path=target), toolCallId=str(i))
+        \\                options = [dict(kind="allow_once", optionId="once"), dict(kind="reject_once", optionId="no")]
+        \\                print(json.dumps(dict(jsonrpc="2.0", method="session/request_permission", id=51+i, params=dict(toolCall=call, options=options))), flush=True)
+        \\                answer = json.loads(next(sys.stdin))
+        \\                assert answer["result"]["outcome"]["optionId"] == ("once" if i == 0 else "no")
+        \\        print(json.dumps(dict(jsonrpc="2.0",method="session/update",params=dict(sessionId="session",update=dict(sessionUpdate="agent_message_chunk",content=dict(type="text",text="OK"))))),flush=True)
+        \\        result = dict(stopReason="end_turn")
+        \\    print(json.dumps(dict(jsonrpc="2.0",id=r["id"],result=result)),flush=True)
+    ;
+    const path = try std.fs.path.joinZ(gpa, &.{ root, "fake-agy" });
+    defer gpa.free(path);
+    try tmp.dir.writeFile(io, .{ .sub_path = "fake-agy", .data = script });
+    _ = std.c.chmod(path, 0o755);
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    try env.put(agy.binary_env, path);
+    try env.put("HOME", root);
+    try env.put("PATH", "/usr/bin:/bin");
+    var store = try Store.open(gpa, null);
+    defer store.close();
+    try store.createSession(1, 0, root, "agy/default", .auto);
+    try env.put("TMPDIR", root);
+    const bytes = "image bytes";
+    const hash = try store.putBlob(bytes, 10);
+    defer gpa.free(hash);
+    const refs = [_]@import("../../core/block.zig").MediaRef{.{ .hash = hash, .mime = "image/png", .name = "upload.png", .byte_len = bytes.len }};
+    var gate = @import("../approval.zig").Gate{};
+    for ([_][]const u8{ "auto yes default yes", "auto yes default yes", "default no default yes", "default yes auto no", "default yes auto no", "default yes auto no" }, 0..) |expected, i| {
+        try env.put("EXPECT", expected);
+        try env.put("CHECK_UPLOAD", if (i == 0) "1" else "");
+        const result = try loop.runTurn(gpa, io, &store, .{
+            .session_id = 1,
+            .cwd = root,
+            .endpoint = .{ .url = "", .bearer = null, .model = "default", .backend = .{ .guest = .agy } },
+            .cfg = .{ .guest_max_runtime_ms = 10_000 },
+            .tool_environ = &env,
+            .gate = &gate,
+            .approval_mode = if (i == 3) .auto else .default,
+            .tool_profile = switch (i) {
+                4 => .read_only,
+                5 => .plan,
+                else => .full,
+            },
+        }, "test", if (i == 0) &refs else &.{});
+        defer gpa.free(result.text);
+        try std.testing.expectEqualStrings("OK", result.text);
+    }
+}

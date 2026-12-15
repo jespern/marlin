@@ -1335,7 +1335,20 @@ test "guest attachments materialize as content-addressed files the prompt points
     defer gpa.free(again);
     try std.testing.expect(std.mem.indexOf(u8, again, path) != null);
 
-    Io.Dir.cwd().deleteFile(io, path) catch {};
+    try store.createSession(1, 0, temp.path, "agy/default", .auto);
+    try store.createSession(2, 0, temp.path, "agy/default", .auto);
+    try std.testing.expect(!loop.isGuestAttachment(io, &store, 1, &env, path));
+    try store.appendBlock(.{ .id = 10, .session_id = 1, .turn_id = 10, .seq = 1, .ts = 10, .body = .{ .steer = .{ .text = "check", .attachments = &refs } } });
+    try std.testing.expect(loop.isGuestAttachment(io, &store, 1, &env, path));
+    try std.testing.expect(!loop.isGuestAttachment(io, &store, 2, &env, path));
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "changed" });
+    try std.testing.expect(!loop.isGuestAttachment(io, &store, 1, &env, path));
+    try Io.Dir.cwd().deleteFile(io, path);
+    const other = try std.fs.path.join(gpa, &.{ temp.path, "elsewhere" });
+    defer gpa.free(other);
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = other, .data = payload });
+    try Io.Dir.cwd().symLink(io, other, path, .{});
+    try std.testing.expect(!loop.isGuestAttachment(io, &store, 1, &env, path));
 }
 
 test "history buffer survives forced growth, compaction, pruning and overlapping sessions" {

@@ -437,6 +437,16 @@ and resumed named-profile configuration, the required capability, and exclusion
 from full-access/plan/read-only modes. Claude's argv tests retain its permission
 bridge; its sandbox policy is supplied as invocation-local JSON.
 
+Default permissions checks on macOS, 2026-12-15. In disposable repositories,
+Codex 0.177.3 sandboxed fetch, stage, commit and worktree add/remove succeeded.
+Claude Code 2.1.337 used a loopback fake Messages endpoint and isolated HOME.
+Stage, commit and fetch succeeded in both main and linked checkouts. Creating
+a new worktree failed on writes under `.git/worktrees`, including with an
+explicit path grant. Both sandboxes blocked writes to config and hooks.
+Antigravity 1.5.25 advertised and accepted Auto via ACP with `--sandbox`.
+No model prompt was sent to Antigravity. Its fixture covers fresh and resumed
+sessions, mode fallback, an actual materialized image and a neighboring path.
+
 Offline manual evidence on 2026-11-23: installed Codex 0.169.0 accepted the named
 profile over app-server and its real sandbox allowed Git/cache writes while
 blocking a sibling write and a synthetic protected-root read. Claude Code

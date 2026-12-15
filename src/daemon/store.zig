@@ -3191,6 +3191,21 @@ pub const Store = struct {
         try stepDone(stmt);
     }
 
+    pub fn hasUserAttachment(self: Store, sid: u64, hash: []const u8) Error!bool {
+        const stmt = try self.prepare(
+            \\SELECT 1 FROM blob_refs r JOIN blocks b ON b.id=r.block_id
+            \\WHERE r.hash=? AND b.session_id=? AND b.kind IN ('user_msg','steer') LIMIT 1
+        );
+        defer finalize(stmt);
+        bindText(stmt, 1, hash);
+        bindInt(stmt, 2, @bitCast(sid));
+        return switch (c.sqlite3_step(stmt)) {
+            c.SQLITE_ROW => true,
+            c.SQLITE_DONE => false,
+            else => error.SqliteStep,
+        };
+    }
+
     pub fn getBlob(self: Store, hash: []const u8) Error![]const u8 {
         return self.getBlobAlloc(self.gpa, hash);
     }

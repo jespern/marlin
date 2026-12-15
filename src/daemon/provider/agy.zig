@@ -153,15 +153,41 @@ pub fn appendModelIds(arena: std.mem.Allocator, list: *std.ArrayList([]const u8)
 /// falling back to the remembered kind when that is all the agent offers.
 /// Null when it offers neither, which answers as cancelled.
 pub fn permissionOption(options: ?std.json.Value, approve: bool) ?[]const u8 {
+    const wanted: []const []const u8 = if (approve) &.{ "allow_once", "allow_always" } else &.{ "reject_once", "reject_always" };
+    for (wanted) |kind| if (optionByKind(options, kind)) |id| return id;
+    return null;
+}
+
+pub fn optionByKind(options: ?std.json.Value, kind: []const u8) ?[]const u8 {
     const list = options orelse return null;
     if (list != .array) return null;
-    const wanted: []const []const u8 = if (approve) &.{ "allow_once", "allow_always" } else &.{ "reject_once", "reject_always" };
-    for (wanted) |kind| {
-        for (list.array.items) |option| {
-            if (std.mem.eql(u8, strField(option, "kind") orelse "", kind)) return strField(option, "optionId");
-        }
+    for (list.array.items) |option| {
+        if (std.mem.eql(u8, strField(option, "kind") orelse "", kind)) return strField(option, "optionId");
     }
     return null;
+}
+
+/// A one-off approval for a single file read. Only trust the actual input,
+/// never a display title, tool name, or a location alone.
+pub fn singleReadPath(call: std.json.Value) ?[]const u8 {
+    if (!std.mem.eql(u8, strField(call, "kind") orelse return null, "read")) return null;
+    const input = field(call, "rawInput") orelse return null;
+    if (input != .object) return null;
+    var path: ?[]const u8 = null;
+    var it = input.object.iterator();
+    while (it.next()) |entry| {
+        const key = entry.key_ptr.*;
+        if (std.ascii.eqlIgnoreCase(key, "path")) {
+            if (path != null or entry.value_ptr.* != .string) return null;
+            path = entry.value_ptr.string;
+        } else if (!std.mem.eql(u8, key, "StartLine") and !std.mem.eql(u8, key, "EndLine") and !std.mem.eql(u8, key, "toolSummary")) return null;
+    }
+    const target = path orelse return null;
+    if (field(call, "locations")) |locations| {
+        if (locations != .array) return null;
+        for (locations.array.items) |loc| if (!std.mem.eql(u8, strField(loc, "path") orelse return null, target)) return null;
+    }
+    return target;
 }
 
 /// Marlin's name for an ACP tool call, from its kind, so it renders and

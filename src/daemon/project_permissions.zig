@@ -8,7 +8,11 @@ const sandbox = @import("sandbox.zig");
 
 pub const Profile = struct {
     write_roots: []const []const u8 = &.{},
+    // Derived for sandboxed guests only. Never a general file-edit grant.
+    git_dir: ?[]const u8 = null,
 };
+
+const git_read_only = [_][]const u8{ "config", "config.lock", "config.worktree", "config.worktree.lock", "hooks", "info", "modules" };
 pub const Action = enum { allow, revoke, clear };
 
 /// Use the nearest checkout root. Linked worktrees share the main checkout
@@ -68,13 +72,36 @@ pub fn canonicalPath(arena: std.mem.Allocator, io: Io, cwd: []const u8, requeste
 pub fn read(arena: std.mem.Allocator, store: *Store, project: []const u8) !?Profile {
     const bytes = (try store.getProjectPermissions(project)) orelse return null;
     defer store.gpa.free(bytes);
-    return try std.json.parseFromSliceLeaky(Profile, arena, bytes, .{ .allocate = .alloc_always });
+    const saved = try std.json.parseFromSliceLeaky(struct { write_roots: []const []const u8 = &.{} }, arena, bytes, .{ .allocate = .alloc_always });
+    return .{ .write_roots = saved.write_roots };
 }
 
 /// A remembered path that was replaced by a symlink fails closed. The owner
 /// can still revoke it: read/update deliberately do not resolve old roots.
 pub fn load(arena: std.mem.Allocator, io: Io, store: *Store, cwd: []const u8) !?Profile {
     const project = try projectRoot(arena, io, cwd);
+    return loadSaved(arena, io, store, project);
+}
+
+/// Use the main checkout metadata for a verified linked worktree. A symlink
+/// or an unverified gitdir file can never grant access to another directory.
+pub fn loadGuest(arena: std.mem.Allocator, io: Io, store: *Store, cwd: []const u8, protected: ?sandbox.ProtectedRoots) !?Profile {
+    const project = try projectRoot(arena, io, cwd);
+    const saved = try loadSaved(arena, io, store, project);
+    const git = try std.fs.path.join(arena, &.{ project, ".git" });
+    if (permissions.isProtectedPath(git)) return saved;
+    if (protected) |roots| validateGrant(git, roots) catch return saved;
+    const metadata = Io.Dir.cwd().statFile(io, git, .{ .follow_symlinks = false }) catch return saved;
+    if (metadata.kind != .directory) return saved;
+    const head = Io.Dir.cwd().statFile(io, try std.fs.path.join(arena, &.{ git, "HEAD" }), .{ .follow_symlinks = false }) catch return saved;
+    if (head.kind != .file) return saved;
+    var result = saved orelse Profile{};
+    for (result.write_roots) |root| if (permissions.isWithin(root, git)) return saved;
+    result.git_dir = git;
+    return result;
+}
+
+fn loadSaved(arena: std.mem.Allocator, io: Io, store: *Store, project: []const u8) !?Profile {
     const saved = (try read(arena, store, project)) orelse return null;
     for (saved.write_roots) |root| {
         if (root.len <= 1 or !std.fs.path.isAbsolute(root) or permissions.isProtectedPath(root)) return error.InvalidProjectPermissions;
@@ -122,7 +149,7 @@ pub fn update(arena: std.mem.Allocator, io: Io, store: *Store, cwd: []const u8, 
     }
     if (action == .allow) try roots.append(arena, root);
     const result: Profile = .{ .write_roots = roots.items };
-    const bytes = if (roots.items.len > 0) try std.json.Stringify.valueAlloc(arena, result, .{}) else null;
+    const bytes = if (roots.items.len > 0) try std.json.Stringify.valueAlloc(arena, .{ .write_roots = result.write_roots }, .{}) else null;
     try store.setProjectPermissions(project, bytes);
     return result;
 }
@@ -159,6 +186,10 @@ pub fn protectedPathList(arena: std.mem.Allocator, protected: ?sandbox.Protected
 
 pub fn codexConfig(arena: std.mem.Allocator, saved: Profile, protected: ?sandbox.ProtectedRoots) !std.json.Value {
     var filesystem: std.json.ObjectMap = .empty;
+    if (saved.git_dir) |git| {
+        try filesystem.put(arena, git, .{ .string = "write" });
+        for (git_read_only) |name| try filesystem.put(arena, try std.fs.path.join(arena, &.{ git, name }), .{ .string = "read" });
+    }
     for (saved.write_roots) |root| try filesystem.put(arena, root, .{ .string = "write" });
     for (try protectedPathList(arena, protected)) |root| try filesystem.put(arena, root, .{ .string = "deny" });
     var network: std.json.ObjectMap = .empty;
@@ -179,10 +210,19 @@ pub fn codexConfig(arena: std.mem.Allocator, saved: Profile, protected: ?sandbox
 /// reaches the bridge and must be approved, never guessed from shell text.
 pub fn claudeSettings(arena: std.mem.Allocator, saved: ?Profile, protected: ?sandbox.ProtectedRoots) ![]const u8 {
     const roots = if (saved) |value| value.write_roots else &.{};
+    var writable: std.ArrayList([]const u8) = .empty;
+    try writable.appendSlice(arena, roots);
+    var read_only: std.ArrayList([]const u8) = .empty;
+    if (saved) |profile| if (profile.git_dir) |git| {
+        try writable.append(arena, git);
+        for (git_read_only) |name| try read_only.append(arena, try std.fs.path.join(arena, &.{ git, name }));
+    };
     const secrets = try protectedPathList(arena, protected);
+    try read_only.appendSlice(arena, secrets);
     var deny: std.ArrayList([]const u8) = .empty;
-    for (secrets) |root| {
-        for ([_][]const u8{ "Read", "Edit", "Write" }) |tool| {
+    for ([_][]const u8{ "Read", "Edit", "Write" }) |tool| {
+        const denied = if (std.mem.eql(u8, tool, "Read")) secrets else read_only.items;
+        for (denied) |root| {
             try deny.append(arena, try std.fmt.allocPrint(arena, "{s}(/{s})", .{ tool, root }));
             try deny.append(arena, try std.fmt.allocPrint(arena, "{s}(/{s}/**)", .{ tool, root }));
         }
@@ -194,8 +234,8 @@ pub fn claudeSettings(arena: std.mem.Allocator, saved: ?Profile, protected: ?san
             .allowUnsandboxedCommands = true,
             // If the vendor cannot sandbox, default permissions and Marlin's
             // bridge retain the approval rather than silently auto-running.
-            .failIfUnavailable = saved != null,
-            .filesystem = .{ .allowWrite = roots, .denyRead = secrets, .denyWrite = secrets },
+            .failIfUnavailable = roots.len != 0,
+            .filesystem = .{ .allowWrite = writable.items, .denyWrite = read_only.items, .denyRead = secrets },
             // Match the existing guest's open networking; deny arbitrary Unix
             // sockets so sandboxed guest shells cannot talk to daemon.sock.
             .network = .{ .allowedDomains = [_][]const u8{"*"}, .allowLocalBinding = true, .allowAllUnixSockets = false },
