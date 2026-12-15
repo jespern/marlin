@@ -309,6 +309,42 @@ test "manners: notices expire, the plan offer is not a modal, a background appro
     try std.testing.expectEqual(@as(usize, 0), app.help_scroll);
 }
 
+test "approval card keeps the command and reason after long guest metadata" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var app = App{ .gpa = gpa, .io = threaded.io(), .conn = undefined, .view = .{ .sid = 1, .editor = Editor.init(gpa) } };
+    defer app.deinit();
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const args = try std.json.Stringify.valueAlloc(arena, .{
+        .metadata = @as([]const u8, &@as([512]u8, @splat('x'))),
+        .reason = "The sandbox blocked writing .git/FETCH_HEAD.",
+        .command = "/bin/zsh -lc 'git fetch origin main'",
+    }, .{});
+    app.handleDaemonLine(try proto.encode(gpa, proto.DaemonMsg{ .approval_request = .{
+        .sid = 1,
+        .approval_id = "7",
+        .call_id = "c",
+        .tool = "Bash",
+        .args_json = args,
+    } }));
+    const lines = try layoutLines(arena, &app, 80);
+    var saw_reason = false;
+    var saw_command = false;
+    var saw_keys = false;
+    for (lines.items) |line| {
+        if (std.mem.indexOf(u8, line.text, "The sandbox blocked writing .git/FETCH_HEAD.") != null) saw_reason = true;
+        if (std.mem.indexOf(u8, line.text, "git fetch origin main") != null) saw_command = true;
+        if (std.mem.indexOf(u8, line.text, "[y]es / [n]o") != null) saw_keys = true;
+    }
+    try std.testing.expect(saw_reason);
+    try std.testing.expect(saw_command);
+    try std.testing.expect(saw_keys);
+}
+
 test "composer WORD motions, %, i<, and vim's cw special case" {
     const gpa = std.testing.allocator;
     var threaded: std.Io.Threaded = .init(gpa, .{});

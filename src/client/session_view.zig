@@ -13,15 +13,18 @@ const RenderBlock = layout.RenderBlock;
 const LayoutCache = layout.LayoutCache;
 const TailLayoutCache = layout.TailLayoutCache;
 const StreamLayoutCache = layout.StreamLayoutCache;
-const SelectionPoint = @import("render.zig").SelectionPoint;
+const render = @import("render.zig");
+const SelectionPoint = render.SelectionPoint;
 
 pub const PendingApproval = struct {
     id_buf: [32]u8 = undefined,
     id_len: usize = 0,
     tool_buf: [64]u8 = undefined,
     tool_len: usize = 0,
-    args_buf: [256]u8 = undefined,
-    args_len: usize = 0,
+    arg_buf: [1024]u8 = undefined,
+    arg_len: usize = 0,
+    reason_buf: [1024]u8 = undefined,
+    reason_len: usize = 0,
 
     pub fn id(self: *const PendingApproval) []const u8 {
         return self.id_buf[0..self.id_len];
@@ -29,8 +32,39 @@ pub const PendingApproval = struct {
     pub fn tool(self: *const PendingApproval) []const u8 {
         return self.tool_buf[0..self.tool_len];
     }
-    pub fn args(self: *const PendingApproval) []const u8 {
-        return self.args_buf[0..self.args_len];
+    pub fn view(self: *const PendingApproval) layout.ApprovalView {
+        return .{ .tool = self.tool(), .arg = self.arg_buf[0..self.arg_len], .reason = self.reason_buf[0..self.reason_len] };
+    }
+
+    // Decode before clipping. Guest metadata alone can exceed the preview budget.
+    pub fn setPreview(self: *PendingApproval, arena: std.mem.Allocator, json: []const u8, cwd: []const u8) void {
+        const Fields = struct {
+            reason: ?[]const u8 = null,
+            description: ?[]const u8 = null,
+            command: ?[]const u8 = null,
+            input: ?struct { toolSummary: ?[]const u8 = null } = null,
+        };
+        const fields = std.json.parseFromSliceLeaky(Fields, arena, json, .{ .ignore_unknown_fields = true }) catch Fields{};
+        const bash = std.ascii.eqlIgnoreCase(self.tool(), "bash");
+        const arg = if (bash and fields.command != null)
+            render.shellDisplayCommand(fields.command.?)
+        else
+            (layout.toolDisplayArgDecoded(arena, self.tool(), json, cwd) catch null) orelse "";
+        self.arg_len = copyPreview(&self.arg_buf, arg);
+        var reason = std.mem.trim(u8, fields.reason orelse "", " \t\r\n");
+        if (reason.len == 0 and bash) reason = std.mem.trim(u8, fields.description orelse "", " \t\r\n");
+        if (reason.len == 0) {
+            if (fields.input) |input| reason = std.mem.trim(u8, input.toolSummary orelse "", " \t\r\n");
+        }
+        self.reason_len = if (std.mem.eql(u8, reason, arg)) 0 else copyPreview(&self.reason_buf, reason);
+    }
+
+    fn copyPreview(buf: []u8, text: []const u8) usize {
+        const suffix: []const u8 = if (text.len > buf.len) "…" else "";
+        const end = render.utf8Floor(text, buf.len - suffix.len);
+        @memcpy(buf[0..end], text[0..end]);
+        @memcpy(buf[end..][0..suffix.len], suffix);
+        return end + suffix.len;
     }
 };
 

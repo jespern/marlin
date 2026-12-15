@@ -24,3 +24,33 @@ test "settling one view releases provisional text and preserves another view" {
     try std.testing.expect(views.hasUnfinishedPlan(first.plan.items));
     try std.testing.expectEqualStrings("still streaming", second.delta.items);
 }
+
+test "approval previews use guest descriptions and clip decoded UTF-8 independently" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var pending = views.PendingApproval{};
+    @memcpy(pending.tool_buf[0..4], "Bash");
+    pending.tool_len = 4;
+    const prefix: [1023]u8 = @splat('x');
+    const long = try std.mem.concat(arena, u8, &.{ &prefix, "🔍" });
+    pending.setPreview(arena, try std.json.Stringify.valueAlloc(arena, .{
+        .command = long,
+        .description = "Inspect the checkout",
+    }, .{}), "");
+    try std.testing.expectEqualStrings("Inspect the checkout", pending.view().reason);
+    try std.testing.expect(std.mem.endsWith(u8, pending.view().arg, "…"));
+    try std.testing.expect(std.unicode.utf8ValidateSlice(pending.view().arg));
+
+    pending.setPreview(arena, try std.json.Stringify.valueAlloc(arena, .{
+        .command = "git status",
+        .input = .{ .toolSummary = "Check changes" },
+    }, .{}), "");
+    try std.testing.expectEqualStrings("Check changes", pending.view().reason);
+    pending.setPreview(arena, try std.json.Stringify.valueAlloc(arena, .{
+        .command = "git status",
+        .reason = "  ",
+    }, .{}), "");
+    try std.testing.expectEqualStrings("", pending.view().reason);
+    try std.testing.expectEqualStrings("git status", pending.view().arg);
+}

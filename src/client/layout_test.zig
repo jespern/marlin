@@ -2441,7 +2441,7 @@ test "layoutView matches materialized lines and copyRange across all segments" {
         .stream_bytes = 0,
         .stream_quiet_ms = 0,
         .stream_status_at_ms = 0,
-        .approval = .{ .tool = "bash", .args = "{\"command\":\"ls\"}" },
+        .approval = .{ .tool = "bash", .arg = "ls" },
         .extra_lines = &extra,
         .layout_cache = &cache,
         .tail_layout_cache = &tail,

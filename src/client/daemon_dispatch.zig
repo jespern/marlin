@@ -338,8 +338,8 @@ pub fn handle(self: *App, line: []u8) void {
             @memcpy(p.id_buf[0..p.id_len], ar.approval_id[0..p.id_len]);
             p.tool_len = @min(ar.tool.len, p.tool_buf.len);
             @memcpy(p.tool_buf[0..p.tool_len], ar.tool[0..p.tool_len]);
-            p.args_len = @min(ar.args_json.len, p.args_buf.len);
-            @memcpy(p.args_buf[0..p.args_len], ar.args_json[0..p.args_len]);
+            const cwd = if (self.liveView(ar.sid)) |view| view.cwd.items else if (self.sessionSummary(ar.sid)) |s| s.cwd else "";
+            p.setPreview(arena_state.allocator(), ar.args_json, cwd);
             if (self.liveView(ar.sid)) |view| {
                 view.pending = p;
                 if (!self.terminal_focused)

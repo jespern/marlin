@@ -2145,7 +2145,8 @@ pub const LineRange = struct {
 
 pub const ApprovalView = struct {
     tool: []const u8,
-    args: []const u8,
+    arg: []const u8,
+    reason: []const u8 = "",
 };
 
 /// A parked ask_user question for the picker card. Option slices point into
@@ -3209,7 +3210,9 @@ pub fn layoutView(
         const first = ephemeral.items.len;
         defer stampOutputLines(ephemeral.items[first..], live_timestamp);
         try blankLineAfter(arena, prefix_last, &ephemeral);
-        const arg = (try toolDisplayArgDecoded(arena, approval.tool, approval.args, transcript.cwd)) orelse "";
+        if (approval.reason.len > 0)
+            try wrapPrefixed(arena, &ephemeral, "", approval.reason, Palette.approval_card, w);
+        const arg = approval.arg;
         const card = try std.fmt.allocPrint(arena, "⚠ approve {s}{s}{s} ?  [y]es / [n]o", .{
             toolDisplayName(approval.tool),
             if (arg.len > 0) " " else "",

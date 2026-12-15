@@ -4884,10 +4884,7 @@ pub fn transcriptView(app: *App) Transcript {
         .sessions = app.session_refs.items,
         .guest = proto.isGuestModel(app.view.model.items),
         .guest_activity = app.view.guest_activity,
-        .approval = if (app.view.pending) |*pending| .{
-            .tool = pending.tool(),
-            .args = pending.args(),
-        } else null,
+        .approval = if (app.view.pending) |*pending| pending.view() else null,
         .question = if (app.view.question) |*question| blk: {
             var qv = layout_mod.QuestionView{ .question = question.question() };
             qv.count = question.options_count;

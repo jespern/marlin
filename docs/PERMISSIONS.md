@@ -83,6 +83,12 @@ operation and scope being granted. A grant is either for one operation or the
 current session. Owner-selected project write roots are durable; there are no
 durable global command-prefix grants.
 
+The terminal approval card shows the guest's reason above the action and
+the existing yes/no keys. If the reason is blank, it uses a Bash description
+or Antigravity's tool summary when available. The client decodes the complete
+request before limiting the reason and action previews to 1 KiB each. An
+ellipsis marks clipping. The preview has no effect on the approval decision.
+
 The initial capability vocabulary is deliberately small:
 
 | Capability | Default | Example scope |
