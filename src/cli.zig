@@ -289,11 +289,11 @@ const help_text =
     \\marlin — a fast, simple AI agent harness
     \\
     \\usage:
-    \\  marlin                 attach: the session rooted in this directory,
-    \\                         or a new one here (over --remote: the newest)
+    \\  marlin                 resume a session here or start a new one
+    \\                         (--remote resumes the last focused tab)
     \\  marlin attach [handle] [--session-file <path>]
-    \\                         attach to an existing session (newest if omitted);
-    \\                         never creates one
+    \\                         attach by handle or resume the last focused tab
+    \\                         (falls back to newest, never creates one)
     \\  marlin run [--continue] [--model <m>] [--image <path>] [--quiet] [--ask] "task"
     \\  marlin daemon          run the daemon in the foreground
     \\  marlin ls [--all]      list sessions

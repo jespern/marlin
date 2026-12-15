@@ -605,6 +605,9 @@ fn scenarioTabsNavigationAndReattach(ctx: *const Context) !void {
         try term.sendKey(.escape, .{});
         try term.waitForText("reply-for-tab-two", default_timeout_ms);
 
+        // A non-newest selection distinguishes restored focus from creation order.
+        try term.sendKey(.digit_1, .{ .alt = true });
+        try term.waitForText("reply-for-tab-one", default_timeout_ms);
         try detachCleanly(term);
     }
 
@@ -614,11 +617,18 @@ fn scenarioTabsNavigationAndReattach(ctx: *const Context) !void {
         defer reattached.destroy();
         try reattached.waitForAltScreen(true, default_timeout_ms);
         try reattached.waitForRowContains(0, "alpha-work", default_timeout_ms);
-        try reattached.sendKey(.digit_1, .{ .alt = true });
         try reattached.waitForText("reply-for-tab-one", default_timeout_ms);
         try reattached.sendKey(.digit_2, .{ .alt = true });
         try reattached.waitForText("reply-for-tab-two", default_timeout_ms);
+        try reattached.sendKey(.digit_1, .{ .alt = true });
+        try reattached.waitForText("reply-for-tab-one", default_timeout_ms);
         try detachCleanly(reattached);
+    }
+    {
+        const bare = try sb.spawnMarlin(&.{}, default_cols, default_rows);
+        defer bare.destroy();
+        try bare.waitForText("reply-for-tab-one", default_timeout_ms);
+        try detachCleanly(bare);
     }
 
     try sb.prov.?.waitAndExpectSuccess(default_timeout_ms);
@@ -858,15 +868,14 @@ fn scenarioLocalShellTabs(ctx: *const Context) !void {
         try term.waitForText("SECOND-empty", default_timeout_ms);
         try term.sendKey(.arrow_left, .{ .alt = true });
         try term.waitForText("FIRST-eleven", default_timeout_ms);
-        try term.sendKey(.digit_1, .{ .alt = true });
-        try term.waitForText("testing", default_timeout_ms);
-        try detachCleanly(term);
+        try term.sendKey(.key_b, .{ .ctrl = true });
+        try term.sendText("q");
+        if ((try term.waitForExit(default_timeout_ms)).code != 0) return error.UnexpectedExitCode;
     }
     try std.testing.expectEqual(@as(usize, 1), try countSessions(&sb));
     const term = try sb.spawnMarlin(&.{"attach"}, default_cols, default_rows);
     defer term.destroy();
     try term.waitForRowContains(0, "$ ⌂3 ", default_timeout_ms);
-    try term.sendKey(.digit_2, .{ .alt = true });
     try term.waitForText("FIRST-eleven", default_timeout_ms);
     try term.sendText("echo RESTORED-$kept\r");
     try term.waitForText("RESTORED-eleven", default_timeout_ms);

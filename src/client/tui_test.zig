@@ -6640,12 +6640,12 @@ test "web status view preserves the session draft and Escape returns to it" {
     const gpa = std.testing.allocator;
     var threaded: Io.Threaded = .init(gpa, .{});
     defer threaded.deinit();
-    var app = App{ .gpa = gpa, .io = threaded.io(), .conn = undefined, .view = .{ .sid = 7, .editor = Editor.init(gpa) }, .web_view = true };
+    var app = App{ .gpa = gpa, .io = threaded.io(), .conn = undefined, .view = .{ .sid = 7, .editor = Editor.init(gpa) }, .saved_web = true };
     defer app.deinit();
     app.view.editor.insertSlice("unfinished draft");
     const line = try proto.encode(gpa, proto.DaemonMsg{ .web_status_result = .{ .enabled = true, .state = "running", .url = "https://phone.example/", .logs = &.{"GET /events"} } });
     app.handleDaemonLine(line);
-    try std.testing.expect(app.web_available);
+    try std.testing.expect(app.web_available and app.web_view and !app.saved_web);
     try std.testing.expect(std.mem.indexOf(u8, app.web_text.items, "https://phone.example/") != null);
     try handleKey(&app, .{ .codepoint = vaxis.Key.escape });
     try std.testing.expect(!app.web_view);

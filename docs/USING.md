@@ -49,6 +49,14 @@ opens the session switcher, and `/detach` closes the client while work
 continues. `marlin --remote <host>` attaches through SSH, and `marlin discover` lists
 the marlins on your LAN over Bonjour with the `--remote` target for each.
 
+`marlin attach` returns to the last tab you focused on this machine for
+that destination, including a surviving local shell or the web tab.
+Use `marlin attach <handle>` to choose a specific session. If the saved
+session is gone or archived, `attach` falls back to the newest live root
+session and never creates one. Plain `marlin` resumes a root session in
+the current directory, preferring the last focused one, or starts one
+there. With `--remote`, the local directory doesn't limit the selection.
+
 Marlin reads standing preferences from `~/.config/marlin/profile.md` each
 turn. Automatic meditation is on by default. It sends eligible user messages
 across this host's sessions to the selected model and applies supported

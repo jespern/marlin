@@ -1,10 +1,20 @@
-//! Which session a bare `marlin` (no handle) lands in. The shell's directory
-//! is the intent: the newest live root session already rooted there, else
-//! none — and the caller creates one there. Over `--remote` the client's
-//! directory says nothing about the daemon host, so the newest live session
-//! wins as before.
+//! Initial selection for a handle-free TUI. A bare local launch stays in
+//! the current project. Explicit attach and SSH can resume any live session.
 const std = @import("std");
 const proto = @import("../core/proto.zig");
+
+/// A stored session ID survives tab reordering. Never resurrect an archived
+/// session, or let a local project launch jump to an unrelated directory.
+pub fn remembered(sessions: []const proto.SessionInfo, sid: u64, local_cwd: ?[]const u8) ?usize {
+    for (sessions, 0..) |session, i| {
+        if (session.sid != sid or session.archived) continue;
+        if (local_cwd) |cwd| {
+            if (session.kind != .root or !std.mem.eql(u8, trimSlash(session.cwd), trimSlash(cwd))) return null;
+        }
+        return i;
+    }
+    return null;
+}
 
 /// Index into `sessions` (daemon order: newest tree first), or null when a
 /// fresh session in `cwd` is the right answer.

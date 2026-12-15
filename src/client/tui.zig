@@ -981,6 +981,7 @@ pub const App = struct {
     /// to cli.zig, which coordinates scoped builds and reattachment.
     reboot_request: RebootRequest = .{},
     saved_shell: ?workspace_file.Shell = null,
+    saved_web: bool = false,
     restore_positions: std.AutoHashMapUnmanaged(u64, workspace_file.Position) = .empty,
     /// Host owns this App and all of its connections for the TUI lifetime.
     host: ?*Host = null,
@@ -1001,6 +1002,12 @@ pub const App = struct {
         const saved = self.restore_positions.fetchRemove(self.view.sid) orelse return;
         self.view.scroll_up = saved.value.rows;
         self.view.last_total_lines = 0;
+    }
+
+    // A delayed shell catalog or web status must not take focus after input.
+    fn cancelTabRestore(self: *App) void {
+        self.saved_shell = null;
+        self.saved_web = false;
     }
 
     pub fn restoreShell(self: *App) void {
@@ -5761,6 +5768,7 @@ fn collectPastedKey(app: *App, gpa: std.mem.Allocator, key: vaxis.Key) void {
 /// Pasted text, to a live shell (as a paste the program can tell apart
 /// from typing) or the composer; takes ownership of `text` (gpa).
 fn pasteText(app: *App, gpa: std.mem.Allocator, text: []const u8) void {
+    app.cancelTabRestore();
     defer gpa.free(@constCast(text));
     app.hover_mouse = null;
     if (app.local.state != null) {
@@ -5785,7 +5793,6 @@ pub fn dispatchEvent(
     switch (event) {
         .key_press => |key| {
             if (app.host) |h| h.workspace.requested = null;
-            app.saved_shell = null;
             if (app.paste_collect != null) return collectPastedKey(app, gpa, key);
             // A lone modifier press is not intent: cmd-tab away from the
             // terminal reports the cmd press itself (kitty protocol), and
@@ -5793,6 +5800,7 @@ pub fn dispatchEvent(
             if (key.codepoint == vaxis.Key.left_super or key.codepoint == vaxis.Key.right_super)
                 app.link_super_held = true;
             if (key.isModifier()) return;
+            app.cancelTabRestore();
             app.hover_mouse = null;
             app.recordUserActivity();
             if (screenshot.isKey(key)) return screenshot.request(app, .full);
@@ -5814,6 +5822,7 @@ pub fn dispatchEvent(
         .mouse => |m| {
             app.presence_last_activity_ms = nowWallMs(app.io);
             if (app.screensaver_active) return;
+            if (m.type == .press) app.cancelTabRestore();
             if (m.type == .press or m.type == .drag) app.pressed_file_link.clearRetainingCapacity();
             if (m.row < app.tabBarRows() and m.button == .left) return handleMouse(app, m);
             if (app.local.state != null) return app.local.mouse(app, m);
@@ -5880,6 +5889,7 @@ pub fn dispatchEvent(
         },
         .paste => |text| pasteText(app, gpa, text),
         .paste_start => {
+            app.cancelTabRestore();
             if (app.paste_collect == null) app.paste_collect = .empty;
             app.paste_after_cr = false;
         },
@@ -6040,6 +6050,7 @@ pub const Host = struct {
     mark_buf: [32]u8 = undefined,
     tab_mark: []const u8 = "",
     preferred_sid: ?u64 = null,
+    last_focus: ?workspace_file.Focus = null,
     search_target: ?*App = null,
     search_id: u64 = 0,
     setup_lock: Io.Mutex = .init,
@@ -6060,6 +6071,23 @@ pub const Host = struct {
     pub fn name(h: *const Host) []const u8 {
         const remote = h.env.get(attach.remote_env) orelse return "local";
         return if (std.mem.eql(u8, remote, "local")) "ssh:local" else remote;
+    }
+
+    // Called after painting the foreground tab. Only a change of focus
+    // writes to disk, so a background client cannot keep reclaiming focus.
+    fn rememberFocus(h: *Host) void {
+        const app = &h.app;
+        if (!app.terminal_focused) {
+            h.last_focus = null;
+            return;
+        }
+        if (app.saved_shell != null or app.saved_web) return;
+        const now = workspace_file.Focus.current(app);
+        if (h.last_focus) |last| if (std.meta.eql(last, now)) return;
+        h.last_focus = now;
+        now.save(app.gpa, app.io, &h.env, h.name()) catch |err| {
+            app.setNotice("could not save tab focus ({t})", .{err});
+        };
     }
 
     fn create(ws: *Workspace, destination: []const u8) !*Host {
@@ -6201,6 +6229,7 @@ pub const Host = struct {
         defer if (!initial_ids_transferred) initial_known_ids.deinit(gpa);
 
         var sid: u64 = 0;
+        var restore: ?workspace_file.Focus = null;
         {
             var arena_state = std.heap.ArenaAllocator.init(gpa);
             defer arena_state.deinit();
@@ -6232,26 +6261,23 @@ pub const Host = struct {
                     }
                 }
             } else {
-                if (allow_create) {
-                    // Bare `marlin`: the shell's directory is the intent. Land in the
-                    // newest live root session rooted here, or fall through and
-                    // create one here. Remote clients keep the newest live session.
-                    var here_buf: [4096]u8 = undefined;
-                    const here = here_buf[0..try std.process.currentPath(io, &here_buf)];
-                    if (h.preferred_sid) |preferred| {
-                        for (list.sessions, 0..) |session, i| {
-                            if (session.sid == preferred and !session.archived) {
-                                selected = i;
-                                break;
-                            }
-                        }
-                    }
-                    if (selected == null) selected = initial_session.pick(list.sessions, here, environ.get(attach.remote_env) != null);
-                } else {
-                    // Explicit `marlin attach`: attach to an existing live session
-                    // without creating a new one.
-                    selected = initial_session.pickAttach(list.sessions);
+                var here_buf: [4096]u8 = undefined;
+                const remote = environ.get(attach.remote_env) != null;
+                const here: ?[]const u8 = if (allow_create and !remote)
+                    here_buf[0..try std.process.currentPath(io, &here_buf)]
+                else
+                    null;
+                if (h.preferred_sid) |preferred| {
+                    // A named workspace explicitly selects the session.
+                    selected = initial_session.remembered(list.sessions, preferred, null);
+                } else if (workspace_file.Focus.load(arena, io, environ, h.name())) |saved| {
+                    selected = initial_session.remembered(list.sessions, saved.sid, here);
+                    if (selected != null and ws.loop == null) restore = saved;
                 }
+                if (selected == null) selected = if (allow_create)
+                    initial_session.pick(list.sessions, here orelse "", remote)
+                else
+                    initial_session.pickAttach(list.sessions);
                 if (selected) |i| sid = list.sessions[i].sid;
             }
 
@@ -6325,6 +6351,8 @@ pub const Host = struct {
         const app = &h.app;
         app.* = .{
             .host = h,
+            .saved_shell = if (restore) |saved| saved.shell else null,
+            .saved_web = if (restore) |saved| saved.web else false,
             .gpa = gpa,
             .io = io,
             .conn = conn,
@@ -6527,6 +6555,7 @@ pub const Workspace = struct {
         std.mem.swap(shell_images.Display, &previous.image_display, &next.image_display);
         next.terminal_theme = previous.terminal_theme;
         next.terminal_focused = previous.terminal_focused;
+        h.last_focus = null;
         previous.terminal_focused = false;
         previous.sendPresence(true);
         previous.local.leave(previous);
@@ -6683,6 +6712,7 @@ pub fn run(
                 try writer.writeAll("\x07");
             }
             try writer.flush();
+            first.rememberFocus();
         }
 
         // -- main event loop --
@@ -6811,6 +6841,7 @@ pub fn run(
                 try writer.writeAll("\x07");
             }
             try writer.flush();
+            app.host.?.rememberFocus();
         }
 
         for (ws.hosts.items) |h| if (!h.app.reconnecting) h.app.syncAllDrafts();

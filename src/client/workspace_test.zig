@@ -61,3 +61,27 @@ test "compact host marks reserve home for local and stay distinct during paralle
     try eq("v", first.tab_mark);
     try eq("@1·", ws.tabMark("10.0.0.1", &buf));
 }
+
+test "focus survives a fresh client and stays separate across local sockets and SSH hosts" {
+    const gpa = std.testing.allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var temp = try @import("../testing/temp_dir.zig").Dir.initFromProcess(gpa, io, "marlin-focus");
+    defer temp.deinit();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env: std.process.Environ.Map = .init(a);
+    try env.put("XDG_STATE_HOME", temp.path);
+    const local = workspace.Focus{ .sid = 9, .shell = .{ .id = 4, .created_at_ms = 80 } };
+    const remote = workspace.Focus{ .sid = 12_345_678_901_234_567_890, .web = true };
+    try expect(workspace.Focus.load(a, io, &env, "local") == null);
+    try local.save(gpa, io, &env, "local");
+    try remote.save(gpa, io, &env, "user@work");
+    try std.testing.expectEqualDeep(local, workspace.Focus.load(a, io, &env, "local").?);
+    try expect(workspace.Focus.load(a, io, &env, "other") == null);
+    try env.put("MARLIN_SOCKET", "/tmp/other.sock");
+    try expect(workspace.Focus.load(a, io, &env, "local") == null);
+    try std.testing.expectEqualDeep(remote, workspace.Focus.load(a, io, &env, "user@work").?);
+}

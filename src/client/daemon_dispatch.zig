@@ -653,6 +653,10 @@ pub fn handle(self: *App, line: []u8) void {
         },
         .web_status_result => |status| {
             self.web_available = status.enabled;
+            if (self.saved_web) {
+                self.saved_web = false;
+                self.web_view = status.enabled;
+            }
             self.web_text.clearRetainingCapacity();
             tui.writeWebStatus(&self.web_text, self.gpa, status, render.nowWallMs(self.io)) catch {};
         },

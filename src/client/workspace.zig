@@ -1,4 +1,4 @@
-//! Named client layouts. The daemon owns transcripts, drafts and tab order.
+//! Last focused tabs and named client layouts. The daemon owns transcripts, drafts and tab order.
 //! The client owns host order, selection and the scroll position of each view.
 const std = @import("std");
 const tui = @import("tui.zig");
@@ -24,15 +24,23 @@ pub fn path(a: Allocator, env: *const std.process.Environ.Map, name: []const u8)
     for (name) |c| if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_') return error.InvalidWorkspace;
     const filename = try std.fmt.allocPrint(a, "{s}.json", .{name});
     defer a.free(filename);
+    return statePath(a, env, "workspaces", filename);
+}
+
+fn statePath(a: Allocator, env: *const std.process.Environ.Map, dir: []const u8, filename: []const u8) ![]u8 {
     if (env.get("XDG_STATE_HOME")) |root| if (std.fs.path.isAbsolute(root))
-        return std.fs.path.join(a, &.{ root, "marlin", "workspaces", filename });
+        return std.fs.path.join(a, &.{ root, "marlin", dir, filename });
     const home = env.get("HOME") orelse return error.NoHome;
     if (!std.fs.path.isAbsolute(home)) return error.NoHome;
-    return std.fs.path.join(a, &.{ home, ".local", "state", "marlin", "workspaces", filename });
+    return std.fs.path.join(a, &.{ home, ".local", "state", "marlin", dir, filename });
 }
 
 pub fn write(a: Allocator, io: Io, file: []const u8, layout: Layout) !void {
-    const data = try std.json.Stringify.valueAlloc(a, layout, .{});
+    try writeState(a, io, file, layout, true);
+}
+
+fn writeState(a: Allocator, io: Io, file: []const u8, value: anytype, sync: bool) !void {
+    const data = try std.json.Stringify.valueAlloc(a, value, .{});
     defer a.free(data);
     var atomic = try Io.Dir.cwd().createFileAtomic(io, file, .{
         .permissions = .fromMode(0o600),
@@ -41,7 +49,7 @@ pub fn write(a: Allocator, io: Io, file: []const u8, layout: Layout) !void {
     });
     defer atomic.deinit(io);
     try atomic.file.writeStreamingAll(io, data);
-    try atomic.file.sync(io);
+    if (sync) try atomic.file.sync(io);
     try atomic.replace(io);
 }
 
@@ -58,6 +66,46 @@ pub fn read(arena: Allocator, io: Io, file: []const u8) !Layout {
     if (!seen.contains(layout.active)) return error.InvalidWorkspace;
     return layout;
 }
+
+fn focusedShell(app: *const tui.App) ?Shell {
+    const state = app.local.state orelse return null;
+    const id = state.shell_id orelse return null;
+    for (app.local.catalog) |s| if (id == s.shell_id)
+        return .{ .id = id, .created_at_ms = s.created_at_ms };
+    return null;
+}
+
+/// One small, atomic hint per destination. Separate files let simultaneous
+/// clients update unrelated hosts without overwriting each other's choices.
+pub const Focus = struct {
+    sid: u64,
+    shell: ?Shell = null,
+    web: bool = false,
+
+    pub fn current(app: *const tui.App) Focus {
+        return .{ .sid = app.view.sid, .shell = focusedShell(app), .web = app.web_view };
+    }
+
+    fn filename(a: Allocator, env: *const std.process.Environ.Map, host: []const u8) ![]u8 {
+        const socket = if (std.mem.eql(u8, host, "local")) env.get("MARLIN_SOCKET") orelse "" else "";
+        const key = std.hash.Wyhash.hash(std.hash.Wyhash.hash(0, host), socket);
+        var buf: [32]u8 = undefined;
+        return statePath(a, env, "focus", try std.fmt.bufPrint(&buf, "{x}.json", .{key}));
+    }
+
+    pub fn load(arena: Allocator, io: Io, env: *const std.process.Environ.Map, host: []const u8) ?Focus {
+        const file = filename(arena, env, host) catch return null;
+        const data = Io.Dir.cwd().readFileAlloc(io, file, arena, .limited(4096)) catch return null;
+        return std.json.parseFromSliceLeaky(Focus, arena, data, .{}) catch null;
+    }
+
+    pub fn save(self: Focus, a: Allocator, io: Io, env: *const std.process.Environ.Map, host: []const u8) !void {
+        const file = try filename(a, env, host);
+        defer a.free(file);
+        // Keep tab switching off the synchronous disk flush path.
+        try writeState(a, io, file, self, false);
+    }
+};
 
 pub const Saved = struct {
     filename: ?[]u8 = null,
@@ -101,14 +149,7 @@ pub const Saved = struct {
             while (views.next()) |view| try note(a, &positions, view.*);
             entry.* = .{ .name = h.name(), .sid = app.view.sid, .positions = positions.items };
         }
-        var shell: ?Shell = null;
-        if (active.local.state) |state| {
-            for (active.local.catalog) |s| if (state.shell_id == s.shell_id) {
-                shell = .{ .id = s.shell_id, .created_at_ms = s.created_at_ms };
-                break;
-            };
-        }
-        try write(a, ws.io, file, .{ .hosts = hosts, .active = active.host.?.name(), .shell = shell });
+        try write(a, ws.io, file, .{ .hosts = hosts, .active = active.host.?.name(), .shell = focusedShell(active) });
     }
 
     fn note(a: Allocator, positions: *std.ArrayList(Position), view: anytype) !void {

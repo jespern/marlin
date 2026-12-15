@@ -78,3 +78,20 @@ test "explicit marlin attach picks the newest live session regardless of cwd and
     try std.testing.expectEqual(@as(?usize, null), initial_session.pickAttach(&all_archived));
     try std.testing.expectEqual(@as(?usize, null), initial_session.pickAttach(&.{}));
 }
+
+test "remembered focus follows the session across reorders and respects project launches" {
+    const sessions = [_]proto.SessionInfo{
+        session(5, "/work", false, .root),
+        session(4, "/old", true, .root),
+        session(3, "/work", false, .task_child),
+        session(2, "/other", false, .root),
+        session(1, "/work", false, .root),
+    };
+    try std.testing.expectEqual(4, initial_session.remembered(&sessions, 1, "/work/").?);
+    try std.testing.expectEqual(3, initial_session.remembered(&sessions, 2, null).?);
+    try std.testing.expectEqual(2, initial_session.remembered(&sessions, 3, null).?);
+    try std.testing.expect(initial_session.remembered(&sessions, 3, "/work") == null);
+    try std.testing.expect(initial_session.remembered(&sessions, 2, "/work") == null);
+    try std.testing.expect(initial_session.remembered(&sessions, 4, null) == null);
+    try std.testing.expect(initial_session.remembered(&sessions, 99, null) == null);
+}
