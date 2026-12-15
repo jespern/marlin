@@ -56,7 +56,7 @@ The small gauges on the right show **account usage**. Hover for the exact
 percentage, reset time when known, and age of the reading. Codex reports
 changes as you work. Claude uses a separate, unsaved `/usage` query on the
 first regular Claude turn with a TUI attached. The daemon shares that reading
-across sessions and refreshes on the next such turn after an hour or a
+across sessions and refreshes on the next such turn after five minutes or a
 reported reset, whichever comes first. Claude's unnamed session duration
 appears as `sess`. Only account-wide limits appear. Missing or expired windows
 and gauges that would crowd the row stay hidden.

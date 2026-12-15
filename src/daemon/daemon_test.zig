@@ -2131,7 +2131,7 @@ test "model display names for scrollback notes take the id's last segment" {
     try std.testing.expectEqualStrings("local", daemon_mod.Daemon.modelDisplayName("local"));
 }
 
-test "Claude usage runs once for interested clients and a second watcher gets the cached report" {
+test "Claude usage is shared across watchers and refreshes on the first turn after five minutes" {
     const r = try ShellRig.create();
     defer r.destroy();
     const d = &r.daemon;
@@ -2157,10 +2157,10 @@ test "Claude usage runs once for interested clients and a second watcher gets th
     try r.environ.put("MARLIN_CLAUDE_CODE_BIN", path);
     try r.environ.put("ANTHROPIC_API_KEY", "never-export");
     try r.environ.put("REPORT", report);
-    d.maybeReadClaudeUsage();
+    d.maybeReadClaudeUsage(1000);
     try std.testing.expect(d.claude_usage_thread == null);
     r.clients[0].watches_quota = true;
-    d.maybeReadClaudeUsage();
+    d.maybeReadClaudeUsage(1000);
     const thread = d.claude_usage_thread orelse return error.MissingUsageThread;
     thread.join();
     d.claude_usage_thread = null;
@@ -2169,9 +2169,11 @@ test "Claude usage runs once for interested clients and a second watcher gets th
     try std.testing.expectEqual(1, sent.len);
     try std.testing.expectEqual(42, sent[0].guest_quota.windows[1].?.used_percent);
     try std.testing.expectEqual(0, (try r.drain(2)).len);
-    d.maybeReadClaudeUsage();
+    d.maybeReadClaudeUsage(1299);
     defer if (d.claude_usage_thread) |extra| extra.join();
     try std.testing.expect(d.claude_usage_thread == null);
+    d.maybeReadClaudeUsage(1300);
+    try std.testing.expect(d.claude_usage_thread != null);
     const watch = try proto.encode(r.gpa, proto.ClientMsg{ .session_watch = .{ .guest_quota = true } });
     try d.handleEvent(.{ .client_msg = .{ .client_id = 2, .msg_line = watch } });
     for (try r.drain(2)) |msg| {

@@ -3452,7 +3452,7 @@ pub const Daemon = struct {
         };
         session.turn_thread = thread;
         if (session.kind == .root and !guest_compact and attach == null and proto.guestBackend(session.model) == .claude_code)
-            self.maybeReadClaudeUsage();
+            self.maybeReadClaudeUsage(@divFloor(nowMs(self.io), 1000));
         self.store.setSessionStatus(session.id, "running") catch {};
         self.broadcastStatus(session.id, .running);
     }
@@ -3469,10 +3469,9 @@ pub const Daemon = struct {
 
     // Only a new foreground turn can trigger a read. Share the result and
     // the retry budget across all Claude sessions, including on failure.
-    pub fn maybeReadClaudeUsage(self: *Daemon) void {
-        const now = @divFloor(nowMs(self.io), 1000);
+    pub fn maybeReadClaudeUsage(self: *Daemon, now: i64) void {
         if (self.claude_usage_thread != null or now < self.claude_usage_due or !self.hasQuotaWatcher()) return;
-        self.claude_usage_due = now + 3600;
+        self.claude_usage_due = now + 5 * 60;
         self.claude_usage_thread = std.Thread.spawn(.{}, claudeUsageMain, .{self}) catch null;
     }
 

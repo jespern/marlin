@@ -1501,7 +1501,8 @@ regular root Claude turn with an interested client starts a bounded, separate
 stream-JSON `/usage` query. It uses the scrubbed guest environment, disables
 hooks, tools, MCP and session persistence, and only reads the structured
 `usage_report`. No timer starts a process. A subsequent turn may refresh
-after an hour or a reported reset, including an hour's backoff on failure.
+after five minutes or a reported reset. A failed query also waits five
+minutes before another turn can retry.
 Model-scoped rows never replace an account-wide weekly meter.
 
 A split pane identifies its session with a compact pane label.
