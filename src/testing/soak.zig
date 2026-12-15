@@ -176,7 +176,9 @@ pub fn cpuTimeNs(io: Io, pid: Pid) !u64 {
         for (3..14) |_| _ = fields.next() orelse return error.CpuTimeUnavailable;
         const user = try std.fmt.parseInt(u64, fields.next() orelse return error.CpuTimeUnavailable, 10);
         const system = try std.fmt.parseInt(u64, fields.next() orelse return error.CpuTimeUnavailable, 10);
-        const hz = linux.getauxval(std.elf.AT.CLKTCK);
+        // The runner links libc, so libc startup owns the auxiliary vector.
+        // Zig's internal linux.getauxval sees no entries in this build.
+        const hz = std.c.getauxval(std.elf.AT.CLKTCK);
         if (hz == 0) return error.CpuTimeUnavailable;
         return @intCast(@as(u128, user + system) * std.time.ns_per_s / hz);
     }
