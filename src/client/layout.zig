@@ -2718,6 +2718,15 @@ pub fn layoutBlockRange(
                     try flushRanSummary(alloc, lines, &pending_ran, pending_timestamp);
                     try blankLine(alloc, lines);
                     try wrapPrefixed(alloc, lines, "  ⚿ ", rb.text, if (rb.status == .ok) Palette.note else Palette.tool_err, w);
+                } else if (std.mem.eql(u8, rb.label, "profile")) {
+                    try flushRanSummary(alloc, lines, &pending_ran, pending_timestamp);
+                    try blankLine(alloc, lines);
+                    if (std.mem.startsWith(u8, rb.text, "# ")) {
+                        try wrapMarkdown(alloc, transcript.cwd, lines, rb.text, w);
+                    } else {
+                        const note = try std.fmt.allocPrint(alloc, "[{s}]", .{rb.text});
+                        try wrapPrefixed(alloc, lines, "  ", note, Palette.note, w);
+                    }
                 } else if (std.mem.eql(u8, rb.label, "diagnostics")) {
                     try flushRanSummary(alloc, lines, &pending_ran, pending_timestamp);
                     try blankLine(alloc, lines);

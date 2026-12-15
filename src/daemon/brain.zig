@@ -20,11 +20,18 @@ fn reply(sid: u64, text: []const u8) proto.ProfileResult {
 }
 
 const usage =
-    \\ /meditate · /profile reflect · auto on|off · model [provider/id] · every <messages> <hours>
+    \\ /meditate · /profile show · reflect · auto on|off · model [provider/id] · every <messages> <hours>
     \\ /profile pending · review · accept · reject · why [text] · history · undo · on · off
 ;
 const disabled = "\n";
 const prefix = "Review preferences for ";
+
+fn readProfile(a: std.mem.Allocator, io: Io, path: []const u8) ![]const u8 {
+    return Io.Dir.cwd().readFileAlloc(io, path, a, .limited(profile.max_bytes)) catch |err| switch (err) {
+        error.FileNotFound => "",
+        else => return err,
+    };
+}
 
 fn write(io: Io, path: []const u8, bytes: []const u8) !void {
     var file = try Io.Dir.cwd().createFileAtomic(io, path, .{
@@ -178,11 +185,23 @@ pub fn runCancellable(a: std.mem.Allocator, io: Io, env: *const std.process.Envi
         try store.kvSetInt("meditation.paused", 1);
         return reply(sid, "Learned preferences off. History and handwritten preferences are unchanged.");
     }
-    const current = Io.Dir.cwd().readFileAlloc(io, active, a, .limited(profile.max_bytes)) catch |err| switch (err) {
-        error.FileNotFound => "",
-        else => return err,
-    };
+    const current = try readProfile(a, io, active);
     const off = eql(current, disabled);
+    if (eql(args, "show")) {
+        const session = try store.getSession(sid);
+        defer store.freeSession(session);
+        const manual = try readProfile(a, io, try std.fs.path.join(a, &.{ dir, profile.file_name }));
+        const handwritten = std.mem.trim(u8, try profile.select(a, manual, session.cwd), " \t\r\n");
+        const learned = std.mem.trim(u8, try profile.select(a, current, session.cwd), " \t\r\n");
+        return .{
+            .sid = sid,
+            .ticket = req.ticket,
+            .text = try std.fmt.allocPrint(a, "# Handwritten preferences\n\n{s}\n\n# Learned preferences\n\n{s}", .{
+                if (handwritten.len == 0) "No handwritten preferences for this project." else handwritten,
+                if (off) "Learned preferences are off." else if (learned.len == 0) "No learned preferences for this project." else learned,
+            }),
+        };
+    }
     if (args.len == 0) {
         const auto = try store.meditationEnabled();
         const count = try store.kvGetInt("meditation.count");
@@ -208,11 +227,7 @@ pub fn runCancellable(a: std.mem.Allocator, io: Io, env: *const std.process.Envi
         if (batch.len == 0) return reply(sid, "No new messages to meditate on.");
         const before = if (head) |base| try repo.content(base) else "";
         if (!eql(current, before)) return error.ProfileChanged;
-        const manual_path = try std.fs.path.join(a, &.{ dir, profile.file_name });
-        const handwritten = Io.Dir.cwd().readFileAlloc(io, manual_path, a, .limited(profile.max_bytes)) catch |err| switch (err) {
-            error.FileNotFound => "",
-            else => return err,
-        };
+        const handwritten = try readProfile(a, io, try std.fs.path.join(a, &.{ dir, profile.file_name }));
         const plan = try meditation.reflect(a, io, env, try meditation.model(a, store), batch, before, handwritten, cancel, native);
         if (cancel) |flag| if (flag.load(.acquire)) return error.Cancelled;
         if (!eql(before, plan.snapshot)) {

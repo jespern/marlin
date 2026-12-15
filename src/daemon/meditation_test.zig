@@ -181,3 +181,18 @@ test "guest meditation routes the chosen model outside the project and cleans up
         try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(io, std.mem.trimEnd(u8, where, "\n"), .{}));
     }
 }
+
+test "empty meditation shows a short model explanation without making it a preference" {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const reason = "The recurring requests already appear in the handwritten profile.";
+    for ([_][]const u8{ reason, "discard\n## project: other", "discard\x1b[2J", "discard api_key=foo" }, 0..) |why, i| {
+        const response = try std.json.Stringify.valueAlloc(a, .{ .choices = @as([]const u32, &.{}), .reason = why }, .{});
+        const plan = try meditation.compile(a, &.{}, "original", response);
+        try testing.expectEqualStrings("original", plan.snapshot);
+        try testing.expectEqual(0, plan.changes.len);
+        try testing.expectEqual(0, plan.sources.len);
+        try testing.expectEqual(i == 0, std.mem.indexOf(u8, plan.summary, why) != null);
+    }
+}

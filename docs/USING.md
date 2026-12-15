@@ -64,6 +64,8 @@ and matching project sections from the handwritten and learned profiles.
 It writes new preferences in its own words. Marlin checks the source
 references and commits supported changes to the
 [portable profile](SKILLS.md#reviewed-preferences).
+Use `/profile show` to read the handwritten and learned preferences that apply
+to this tab. `/profile` shows the schedule and last meditation result.
 Use `/profile model` to choose a model independently of the session,
 `/meditate` to run now, `/profile auto off` to stop automatic runs and
 `/profile undo` to reverse the latest change. Your handwritten rules win.

@@ -227,3 +227,47 @@ test "first discovery reconsiders an empty legacy profile once, sends scoped con
     try testing.expect(!contains(f.loaded("/work/sail"), rule));
     try testing.expect(contains((try f.cmd("reflect", null)).text, "No new messages"));
 }
+
+test "profile show follows the session cwd and active files without starting a repository" {
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var tmp = try TempDir.initFromProcess(gpa, io, "marlin-show-profile");
+    defer tmp.deinit();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env = std.process.Environ.Map.init(a);
+    try env.put("XDG_CONFIG_HOME", tmp.path);
+    var db = try Store.open(gpa, null);
+    defer db.close();
+    try db.createSession(1, 1, "/work/sail/src", "local/testing", .auto);
+    const f = Fixture{ .a = a, .io = io, .env = &env, .db = db };
+    const empty = try f.cmd("show", null);
+    try testing.expect(contains(empty.text, "No handwritten preferences"));
+    try testing.expect(contains(empty.text, "No learned preferences"));
+    const cwd = std.Io.Dir.cwd();
+    const root = try std.fs.path.join(a, &.{ tmp.path, "marlin" });
+    try cwd.createDirPath(io, root);
+    try cwd.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ root, profile.file_name }), .data = "Global.\n## project: sail, boat\nIn sail.\n## project: other\nIn other." });
+    try cwd.writeFile(io, .{ .sub_path = try std.fs.path.join(a, &.{ root, profile.snapshot }), .data = "## project: sail\n- Learned sail.\n## project: other\n- Learned other." });
+    const ticket: [32]u8 = @splat(1);
+    const shown = try f.cmd("show", ticket);
+    try testing.expect(!shown.changed);
+    try testing.expectEqual(ticket, shown.ticket.?);
+    try testing.expect(contains(shown.text, "Global."));
+    try testing.expect(contains(shown.text, "In sail."));
+    try testing.expect(contains(shown.text, "Learned sail."));
+    try testing.expect(!contains(shown.text, "other"));
+    try db.setSessionCwd(1, "/work/other");
+    const moved = try f.cmd("show", null);
+    try testing.expect(!contains(moved.text, "sail"));
+    try testing.expect(contains(moved.text, "In other."));
+    try testing.expect(contains(moved.text, "Learned other."));
+    _ = try f.cmd("off", null);
+    const off = try f.cmd("show", null);
+    try testing.expect(contains(off.text, "In other."));
+    try testing.expect(contains(off.text, "Learned preferences are off"));
+    try testing.expect(!contains(off.text, "Learned other."));
+    try testing.expectError(error.FileNotFound, cwd.access(io, try std.fs.path.join(a, &.{ root, "brain" }), .{}));
+}

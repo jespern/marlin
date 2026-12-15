@@ -1011,6 +1011,8 @@ fn scenarioDriverProfile(ctx: *const Context) !void {
     try term.waitForText("/profile reject", default_timeout_ms);
     try term.sendText("/profile accept\r");
     try term.waitForText("Accepted.", default_timeout_ms);
+    try term.sendText("/profile show\r");
+    try term.waitForAll(&.{ "Handwritten preferences", "Learned preferences", rule }, default_timeout_ms);
     try term.sendText("next request\r");
     try sb.prov.?.waitAndExpectSuccess(default_timeout_ms);
     try detachCleanly(term);

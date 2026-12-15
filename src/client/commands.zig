@@ -52,7 +52,7 @@ pub const composer_commands = [_]ComposerCommand{
     .{ .name = "/host", .usage = " <ssh-host|local>", .description = "open or focus another machine in this window", .accepts_args = true },
     .{ .name = "/search", .usage = " [--all] [query]", .description = "search across durable transcripts", .accepts_args = true },
     .{ .name = "/meditate", .description = "reflect with the meditation model and update the learned profile" },
-    .{ .name = "/profile", .usage = " [reflect|auto|model|every|pending|review|accept|reject|why|history|undo|on|off]", .description = "review and version learned preferences", .accepts_args = true },
+    .{ .name = "/profile", .usage = " [show|reflect|auto|model|every|pending|review|accept|reject|why|history|undo|on|off]", .description = "show this project’s profile and manage learned preferences", .accepts_args = true },
     .{ .name = "/diagnostics", .description = "inspect recent turn, provider, and tool timing" },
     .{ .name = "/animate", .usage = " <" ++ effects.usage_list ++ ">", .description = "play a transient screen effect", .accepts_args = true },
     .{ .name = "/screensaver", .usage = " [" ++ effects.usage_list ++ "]", .description = "start a continuous full-screen effect", .accepts_args = true },

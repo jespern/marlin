@@ -2612,3 +2612,13 @@ test "Antigravity input-wrapped MCP tool calls render question, options, session
         (try toolDisplayArgDecoded(arena, "mcp_marlin_task", agy_task, "/repo")).?,
     );
 }
+
+test "profile show wraps the entire profile beyond the ordinary system note limit" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const body = try std.mem.concat(a, u8, &.{ "# Handwritten preferences\n\n", &@as([600]u8, @splat('x')), "\n\n# Learned preferences\n\n- Use muted blue." });
+    const rendered = try questionTranscriptText(a, &.{.{ .kind = .system_note, .turn_id = 1, .label = @constCast("profile"), .text = body }}, true);
+    try std.testing.expect(std.mem.indexOf(u8, rendered, "Handwritten preferences") != null);
+    try std.testing.expect(std.mem.indexOf(u8, rendered, "Use muted blue.") != null);
+}

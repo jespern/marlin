@@ -161,14 +161,18 @@ upgrades. Use `/profile auto on` to resume. At an idle turn boundary Marlin
 checks for 50 new inputs or an oldest unprocessed input aged 24 hours. No timer wakes an
 idle daemon. One worker reviews up to 100 inputs or 48 KiB of message
 text per pass. The status bar animates `z`, `zZ`, `zZz` while it runs.
-A successful pass consumes its batch, including skipped and inconclusive
-messages. Messages arriving during a pass remain available for the next
-one. Failed model calls preserve the batch for retry. Automatic retries
-wait at least an hour and another idle turn boundary.
+When the model returns no suggestions, Marlin asks for a brief reason in
+the same response. If supplied, it appears in the result and in `/profile`
+without being added to the learned rules. A successful pass consumes its
+batch, including skipped and inconclusive messages. Messages arriving
+during a pass remain available for the next one. Failed model calls preserve
+the batch for retry. Automatic retries wait at least an hour and another
+idle turn boundary.
 
 | Command | Effect |
 |---|---|
 | `/profile` | Show the host's model, schedule, repository and last result. |
+| `/profile show` | Read the handwritten and active learned rules for this session's directory, including global rules. Works before the first Git commit and makes no model call. |
 | `/profile model [provider/id]` | Open the meditation model picker or set a guest or native model directly. |
 | `/profile every 50 24` | Set the trigger count (1–100 messages) and age (1–720 hours). |
 | `/profile auto off` | Disable automatic calls and interrupt an active meditation. |

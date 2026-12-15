@@ -24,7 +24,7 @@ pub fn model(a: Allocator, store: Store) ![]const u8 {
 
 const Example = struct { id: usize, project: []const u8, message: []const u8 };
 const Choice = struct { rule: []const u8, evidence: []const usize, replaces: ?[]const u8 = null };
-const Decision = struct { choices: []const Choice };
+const Decision = struct { choices: []const Choice, reason: ?[]const u8 = null };
 pub const Plan = struct {
     snapshot: []const u8,
     sources: []const Store.MeditationSource,
@@ -42,7 +42,9 @@ const system =
     \\Compare with handwritten and learned preferences. Handwritten rules take precedence. Omit duplicates and uncertain conclusions.
     \\If a later correction supersedes a learned rule, include its exact previous text without the bullet in replaces.
     \\Return only a JSON object with a choices array. Each choice has rule (plain text, one line, up to 320 UTF-8 bytes),
-    \\evidence (array of message ids from one project), and optionally replaces (string). Use an empty array if nothing qualifies.
+    \\evidence (array of message ids from one project), and optionally replaces (string).
+    \\When nothing qualifies, return empty choices and a top-level reason. Summarize the main reason in one short sentence
+    \\(up to 320 UTF-8 bytes), without quoting messages, personal details or profile text.
 ;
 
 pub fn eligible(text: []const u8) bool {
@@ -149,9 +151,11 @@ fn compileWithProfile(a: Allocator, batch: []const Input, before: []const u8, ha
     }
     const summary: []const u8 = if (changes.items.len > 0)
         changes.items
-    else if (decision.choices.len == 0)
-        "No new preferences found."
-    else if (supported_count == 0)
+    else if (decision.choices.len == 0) blk: {
+        const reason = std.mem.trim(u8, decision.reason orelse "", " ");
+        if (!validRule(reason)) break :blk "No new preferences found.";
+        break :blk try std.mem.concat(a, u8, &.{ "No new preferences found. ", reason });
+    } else if (supported_count == 0)
         "No suggestions had a standing directive or evidence from two separate turns."
     else
         "The profile already covers the supported preferences.";
