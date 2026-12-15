@@ -233,6 +233,7 @@ pub const Event = union(enum) {
     /// A kept guest turn stopped being followed: it runs on for the next
     /// daemon, which replays its journal (handover).
     turn_detached: struct { sid: u64 },
+    profile_done: struct { client_id: u64, line: ?[]u8 },
     /// A cost report for this client, encoded (or an error line).
     cost_report_done: struct { client_id: u64, line: []u8 },
     /// Parent turn thread → dispatcher. All strings are gpa-owned; `future`
@@ -800,6 +801,7 @@ pub const Daemon = struct {
     catalog_thread: ?std.Thread = null,
     /// The running `diagnostics --cost` scan; one at a time.
     cost_thread: ?std.Thread = null,
+    profile_thread: ?std.Thread = null,
     plugin_thread: ?std.Thread = null,
     mcp_logins: std.ArrayList(*mcp_login.Job) = .empty,
     plugin_cancel: std.atomic.Value(bool) = .init(false),
@@ -2139,6 +2141,15 @@ pub const Daemon = struct {
                 if (self.recap_cache.items.len >= 64) self.gpa.free(self.recap_cache.orderedRemove(0).text);
                 self.recap_cache.append(self.gpa, result) catch self.gpa.free(result.text);
             },
+            .profile_done => |done| {
+                if (self.profile_thread) |thread| thread.join();
+                self.profile_thread = null;
+                if (done.line) |line| {
+                    defer self.gpa.free(line);
+                    if (self.lookupClient(done.client_id)) |c| self.sendLine(c, line);
+                }
+                self.maybeFinishReboot();
+            },
             .cost_report_done => |done| {
                 defer self.gpa.free(done.line);
                 if (self.cost_thread) |thread| {
@@ -2157,7 +2168,7 @@ pub const Daemon = struct {
                 // steering it has not taken yet goes along with it.
                 session.handed_over = true;
                 self.handOverQueuedInputs(session);
-                if (self.outgoing) |out| if (out.phase == .quiescing and !self.anySessionActive()) self.handoverQuiesced();
+                self.maybeFinishReboot();
             },
             .turn_done => |td| {
                 defer if (td.err_text) |t| self.gpa.free(t);
@@ -2674,6 +2685,49 @@ pub const Daemon = struct {
         while (it.next()) |sp| {
             if (sp.*.parent_sid == root.id) try self.pauseOne(sp.*, false, force);
         }
+    }
+
+    const ProfileJob = struct {
+        arena: std.heap.ArenaAllocator,
+        env: std.process.Environ.Map,
+        req: proto.ProfileRequest,
+    };
+
+    pub fn startProfile(self: *Daemon, client: *Client, req: proto.ProfileRequest) !void {
+        if (self.profile_thread != null) return self.sendTo(client, .{ .err = .{ .code = "busy", .msg = "profile review already running" } });
+        const job = try self.gpa.create(ProfileJob);
+        errdefer self.gpa.destroy(job);
+        job.arena = .init(self.gpa);
+        errdefer job.arena.deinit();
+        const a = job.arena.allocator();
+        job.env = .init(a);
+        for ([_][]const u8{ "PATH", "HOME", "XDG_CONFIG_HOME" }) |key| {
+            if (self.environ.get(key)) |value| try job.env.put(key, value);
+        }
+        job.req = req;
+        job.req.args = try a.dupe(u8, req.args);
+        self.profile_thread = try std.Thread.spawn(.{}, profileMain, .{ self, client.id, job });
+    }
+
+    fn profileMain(self: *Daemon, client_id: u64, job: *ProfileJob) void {
+        defer self.gpa.destroy(job);
+        defer job.arena.deinit();
+        const a = job.arena.allocator();
+        const response: proto.DaemonMsg = if (@import("brain.zig").run(a, self.io, &job.env, self.store, job.req)) |report|
+            .{ .driver_profile_result = report }
+        else |err|
+            .{ .err = .{ .code = "profile", .msg = switch (err) {
+                error.StaleReview, error.ReflectFirst => "Run /profile reflect to review the current suggestion first.",
+                error.ProfileChanged => "The brain changed outside Marlin. Inspect main and use /profile on to load it.",
+                error.ExportFailed => "Committed, but the live profile could not be updated. Retry with /profile on.",
+                error.DirtyBrain => "Commit or restore edits in the brain repository first.",
+                error.CheckOutBrainMain => "Switch the brain repository to main first.",
+                else => std.fmt.allocPrint(a, "profile failed ({t})", .{err}) catch "profile failed",
+            } } };
+        const line = proto.encode(self.gpa, response) catch null;
+        self.events.push(self.io, .{ .profile_done = .{ .client_id = client_id, .line = line } }) catch {
+            if (line) |l| self.gpa.free(l);
+        };
     }
 
     const CostJob = struct {
@@ -5439,6 +5493,8 @@ pub const Daemon = struct {
     }
 
     pub fn maybeFinishReboot(self: *Daemon) void {
+        // Finish the local Git, export and SQLite writes before transferring ownership.
+        if (self.profile_thread != null) return;
         if (self.outgoing) |out| {
             if (out.phase == .quiescing and !self.anySessionActive()) self.handoverQuiesced();
             return;
@@ -5789,6 +5845,8 @@ pub const Daemon = struct {
         self.catalog_cancel.store(true, .release);
         if (self.catalog_thread) |thread| thread.join();
         self.catalog_thread = null;
+        if (self.profile_thread) |thread| thread.join();
+        self.profile_thread = null;
         if (self.cost_thread) |thread| thread.join();
         self.cost_thread = null;
         self.catalog_fetching = false;
@@ -5901,6 +5959,7 @@ pub const Daemon = struct {
         switch (event) {
             .client_msg => |value| self.gpa.free(value.msg_line),
             .client_gone, .turn_resumed, .turn_usage_credits, .turn_guest_pid, .turn_phase, .turn_detached, .shell_exited, .shell_settled, .shell_foreground, .queue_changed, .shutdown => {},
+            .profile_done => |value| if (value.line) |line| self.gpa.free(line),
             .cost_report_done => |value| self.gpa.free(value.line),
             .handover_snapshot, .handover_closed, .handover_deadline, .handover_command => {},
             .handover_built => |value| if (value.msg) |msg| self.gpa.free(msg),

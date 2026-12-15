@@ -82,6 +82,7 @@ pub fn handle(self: *Daemon, client: *Client, msg: proto.ClientMsg) !void {
         return;
     };
     switch (msg) {
+        .driver_profile => |req| try self.startProfile(client, req),
         .web_status, .web_pair, .mcp_token_create, .mcp_token_list, .mcp_token_revoke, .web_unpair, .web_control, .presence => try handleWebAndTokens(self, client, msg),
         .shell_open, .shell_attach, .shell_theme, .shell_detach, .shell_list, .shell_input, .shell_resize, .shell_ack, .shell_close => try handleShell(self, client, msg),
         .otel_configure, .otel_enable, .otel_status, .otel_content => try handleOtel(self, client, msg),

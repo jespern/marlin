@@ -105,6 +105,52 @@ the first nonempty readable file in the session cwd in this order:
 
 Standing user preferences in `~/.config/marlin/profile.md` (or
 `$XDG_CONFIG_HOME/marlin/profile.md`) are read fresh on every turn and injected
-into both native sessions and guest sessions. `## project: <names>` sections
+into native, Codex, Claude Code and Antigravity turns. Muse does not yet
+use this profile. `## project: <names>` sections
 apply only when a path component of the session's directory matches one of the
 listed names.
+
+### Reviewed preferences
+
+Say `Always use the fixture tests.` in a project. Run `/profile reflect`
+to see the proposed addition and its project heading. Check that the
+wording is safe to keep verbatim and the scope is right. Accept or reject
+in the same tab. Reflection is local and manual. It makes no model calls.
+
+| Command | Effect |
+|---|---|
+| `/profile` | Show status and the daemon host's repository location. |
+| `/profile pending` | List up to 20 suggestions, most repeated first, then most recent. |
+| `/profile reflect` | Preview the top pending rule. Nothing changes in Git. |
+| `/profile accept` | Commit the reviewed rule locally. Review again if the suggestion or Git base changed. |
+| `/profile reject` | Dismiss this wording for this project, including future exact repeats. |
+| `/profile why [text]` | Show up to 20 local matches, their review decisions, counts and latest supporting session and message number. A past acceptance can since have been undone. |
+| `/profile history` | Show the last 20 commits. |
+| `/profile undo` | Reverse the latest Marlin preference commit with a new commit. Keeps the review decision. |
+| `/profile off` | Stop supplying reviewed rules to agents. Keeps the repository, local evidence and handwritten profile. |
+| `/profile on` | Load the current committed profile from a clean main branch. |
+
+The initial detector indexes new, single-line user messages and steering
+starting with “Always”, “Never”, “I prefer” or “From now on”. It skips
+questions, attachments, skill expansions, synthetic and agent messages,
+child sessions, control characters and lines over 320 bytes. It records
+a reference to the original block in local SQLite. No old messages are
+backfilled since a session's current directory can change. Matching uses
+the directory's final component at message time (up to 128 ASCII letters,
+digits, dots, underscores or hyphens). Just like handwritten project
+sections, the approved rule applies anywhere that component occurs.
+Check for shared names like `src` before accepting.
+
+The first acceptance creates a private local Git repository at
+`~/.config/marlin/brain` (respects `XDG_CONFIG_HOME`). Only the approved
+`profile.md` is tracked. Rejected suggestions, evidence links and session
+metadata stay local. Keep this repo private. Undo preserves the old text
+in history. Marlin never syncs it. To move it, clone your trusted repo
+into that location on the new host, inspect main, then run `/profile on`.
+Use the same command after committing edits by hand or pulling updates.
+Keep main checked out with only `profile.md` tracked (48 KiB maximum).
+
+Marlin publishes a local `brain-active.md` alongside the handwritten file.
+It reads that snapshot on each turn without invoking Git. The handwritten
+file wins if rules conflict. Off leaves indexing and review available.
+An acceptance while off stays inactive until you turn it back on.

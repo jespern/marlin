@@ -250,7 +250,20 @@ pub const SkillInfo = struct { name: []const u8, description: []const u8 };
 
 pub const ProjectPermissionAction = enum { show, allow, revoke, clear };
 
+pub const ProfileRequest = struct {
+    sid: u64,
+    args: []const u8 = "",
+    ticket: ?[32]u8 = null,
+};
+
+pub const ProfileResult = struct {
+    sid: u64,
+    text: []const u8,
+    ticket: ?[32]u8 = null,
+};
+
 pub const ClientMsg = union(enum) {
+    driver_profile: ProfileRequest,
     web_status: struct {},
     /// /web enable|disable: start or stop the companion now. Durability is
     /// the client's job (it writes `[web] enabled` to config.toml itself).
@@ -680,6 +693,7 @@ pub const McpTokenInfo = struct { id: u32, name: []const u8, scopes: []const u8,
 
 /// Daemon → client.
 pub const DaemonMsg = union(enum) {
+    driver_profile_result: ProfileResult,
     web_status_result: WebStatus,
     /// A phone was unpaired. Sent to session watchers so the web bridge's
     /// open event streams re-check their device and close if it is gone.

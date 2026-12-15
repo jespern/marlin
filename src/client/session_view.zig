@@ -86,6 +86,7 @@ pub fn deinitPlan(gpa: std.mem.Allocator, items: *std.ArrayList(PlanItemOwned)) 
 /// Anything that is per-session belongs here, never on App, so that a switch
 /// moves one value and a new field cannot leak across sessions by omission.
 pub const SessionView = struct {
+    profile_ticket: ?[32]u8 = null,
     sid: u64,
     editor: Editor,
     /// Images staged for this session's draft. They belong to the draft, not

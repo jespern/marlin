@@ -40,8 +40,13 @@ opens the session switcher, and `/detach` closes the client while work
 continues. `marlin --remote <host>` attaches through SSH, and `marlin discover` lists
 the marlins on your LAN over Bonjour with the `--remote` target for each.
 
-Standing preferences in `~/.config/marlin/profile.md` reach every agent (native
-or guest) fresh each turn. Clicking the status bar's `ctx %` gauge triggers
+Marlin reads standing preferences from `~/.config/marlin/profile.md` each
+turn. Use `/profile pending` to see explicit preferences you've expressed
+and `/profile reflect` to review one. Only `/profile accept` adds a rule to
+the [portable profile](SKILLS.md#reviewed-preferences). Your handwritten
+file takes precedence and Marlin never edits it.
+
+Clicking the status bar's `ctx %` gauge triggers
 `/compact`. Agents can also display PNG/JPEG files inline in the transcript via
 `show_image`; clicking an inline image (or tapping it on the phone) opens it
 full size.

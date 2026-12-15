@@ -57,6 +57,7 @@ policy that failed open. Both default false when decoding an older daemon.
 | session_list | include_archived?, lookup?, brief? | session_list_result{sessions}; archived omitted by default |
 | input_history | sid?, limit? | input_history_result{sid,entries}; newest authored user/steer text within sid (up to 200); sid=0 explicitly requests global history (up to 1024) |
 | search | query, sid?, limit?, request_id? | search_result{query,sid,hits,request_id}. sid=0 searches all sessions on this daemon, capped at 200 results |
+| driver_profile | sid, args?, ticket? | driver_profile_result, requester only. Full clients can review the host profile. Accept and reject must echo the preview ticket. |
 | diagnostics | sid, turn_limit? | diagnostics_result; bounded provider/TTFT and local-preparation summary plus the latest turn waterfall |
 | cost_report | since_days? (default 7) | cost_report_result; compares Marlin guest spend against standalone vendor CLI logs on the daemon host |
 | session_recap | sid, seq | session_recap{sid,seq,text,generated,retry}; idle turn recap for scrollback |
@@ -242,6 +243,7 @@ flag is read at export time, so it covers everything still in the outbox.
 | queued {sid,items} | the session's whole input queue, oldest first, each `{id, input}`: steers waiting for the running turn, then input a pause holds until /resume. Sent after `sub`'s status when non-empty, and to every subscriber after each change (an empty list clears it). When a turn takes an entry, its durable steer block comes first, then the shorter queue. Clients show the queue from this, not from their own sends, so every device agrees |
 | voice_status_result {enabled,engine,mode,host,ffmpeg,engines} / voice_setup_progress {done,total} / voice_setup_result {ok,msg} / voice_transcript {request_id,text,err} | replies to the voice_* requests above; progress arrives as the model downloads, one message per percent |
 | search_result {query,sid,hits,request_id?} | echoes the request ID for matching delayed replies. Each hit carries session/block identity, kind, location, timestamp, and an FTS-highlighted snippet |
+| driver_profile_result | sid, text and optional 32-byte review ticket covering the Git base and proposed snapshot. Local display only. |
 | diagnostics_result | reply to diagnostics; aggregate provider/TTFT, measured local-preparation, and legacy pre-provider percentiles/outliers; latest provider/tool waterfall includes setup, context-load/SQLite-wait rows/bytes/VM steps, assembly, and body serialization; contains no prompt or tool content |
 | cost_report_result | reply to cost_report; per-model guest usage/cache/cost breakdown plus costliest Marlin Claude Code sessions |
 | session_recap {sid,seq,text,generated,retry} | reply to session_recap |

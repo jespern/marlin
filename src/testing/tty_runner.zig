@@ -45,6 +45,7 @@ const scenarios = [_]Scenario{
     .{ .name = "10_history_recall_fuzzy_search_and_commands", .func = scenarioHistoryRecallAndCommands },
     .{ .name = "11_local_shell_tabs", .func = scenarioLocalShellTabs },
     .{ .name = "12_remote_local_shells", .func = scenarioRemoteLocalShells },
+    .{ .name = "13_driver_profile", .func = scenarioDriverProfile },
 };
 
 pub fn main(init: std.process.Init) !u8 {
@@ -971,4 +972,36 @@ fn scenarioRemoteLocalShells(ctx: *const Context) !void {
     try again.sendKey(.digit_1, .{ .alt = true });
     try again.waitForText("SESSION_HOST", default_timeout_ms);
     try detachCleanly(again);
+}
+
+/// Approval must cross the actual TUI/daemon boundary before the rule
+/// appears in the next provider request. No extra inference on reflection.
+fn scenarioDriverProfile(ctx: *const Context) !void {
+    var arena = std.heap.ArenaAllocator.init(ctx.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const rule = "Always run the fixture tests.";
+    const response = try std.json.Stringify.valueAlloc(a, .{
+        .choices = .{.{ .delta = .{ .role = "assistant", .content = "Fixture response" }, .finish_reason = "stop" }},
+        .usage = .{ .prompt_tokens = 10, .completion_tokens = 5 },
+    }, .{});
+    const json = try std.json.Stringify.valueAlloc(a, .{ .steps = .{
+        .{ .expect_contains = .{rule}, .sse = .{ response, "[DONE]" } },
+        .{ .expect_contains = .{ "Reviewed preferences", "## project: work", "- " ++ rule, "next request" }, .sse = .{ response, "[DONE]" } },
+    } }, .{});
+    var sb = try Sandbox.create(ctx.gpa, ctx.io, ctx.marlin_bin, ctx.fakeprov_bin, "13", .{ .scenario_json = json });
+    defer sb.deinit();
+    const term = try sb.spawnMarlin(&.{}, default_cols, default_rows);
+    defer term.destroy();
+    try term.waitForAltScreen(true, default_timeout_ms);
+    try term.waitForText("testing", default_timeout_ms);
+    try term.sendText(rule ++ "\r");
+    try term.waitForText("Fixture response", default_timeout_ms);
+    try term.sendText("/profile reflect\r");
+    try term.waitForText("/profile reject", default_timeout_ms);
+    try term.sendText("/profile accept\r");
+    try term.waitForText("Accepted.", default_timeout_ms);
+    try term.sendText("next request\r");
+    try sb.prov.?.waitAndExpectSuccess(default_timeout_ms);
+    try detachCleanly(term);
 }

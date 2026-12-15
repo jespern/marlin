@@ -101,6 +101,15 @@ const schema_sql =
     \\  covers_to_seq INTEGER,
     \\  UNIQUE(session_id, seq)
     \\);
+    \\CREATE TABLE IF NOT EXISTS profile_evidence(
+    \\  block_id INTEGER PRIMARY KEY REFERENCES blocks(id) ON DELETE CASCADE,
+    \\  scope TEXT NOT NULL, digest TEXT NOT NULL
+    \\);
+    \\CREATE INDEX IF NOT EXISTS profile_sources ON profile_evidence(scope,digest);
+    \\CREATE TABLE IF NOT EXISTS profile_reviews(
+    \\  scope TEXT NOT NULL, digest TEXT NOT NULL, decision TEXT NOT NULL,
+    \\  PRIMARY KEY(scope,digest)
+    \\) WITHOUT ROWID;
     \\CREATE TABLE IF NOT EXISTS blobs(
     \\  hash TEXT PRIMARY KEY,
     \\  bytes BLOB NOT NULL,
@@ -2133,6 +2142,85 @@ pub const Store = struct {
 
     // ------------------------------------------------------------ blocks --
 
+    // Called inside the block transaction. Only index explicit, authored
+    // directives. Snapshot scope here since a session can later change cwd.
+    fn indexPreference(self: Store, blk: block.Block) Error!void {
+        const text = switch (blk.body) {
+            .user_msg => |m| if (m.synthetic or m.from != null or m.display_text != null or m.attachments.len != 0) return else m.text,
+            .steer => |m| if (m.from != null or m.display_text != null or m.attachments.len != 0) return else m.text,
+            else => return,
+        };
+        const rule = @import("profile.zig").directive(text) orelse return;
+        const session = try self.prepare("SELECT cwd FROM sessions WHERE id=? AND kind='root' AND parent_sid IS NULL");
+        defer finalize(session);
+        bindInt(session, 1, @bitCast(blk.session_id));
+        switch (c.sqlite3_step(session)) {
+            c.SQLITE_DONE => return,
+            c.SQLITE_ROW => {},
+            else => return error.SqliteStep,
+        }
+        const scope = std.fs.path.basename(columnText(session, 0));
+        if (scope.len == 0 or scope.len > 128 or std.mem.eql(u8, scope, ".") or std.mem.eql(u8, scope, "..")) return;
+        for (scope) |ch| if (!std.ascii.isAlphanumeric(ch) and std.mem.indexOfScalar(u8, "._-", ch) == null) return;
+        var digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(rule, &digest, .{});
+        const key = std.fmt.bytesToHex(digest, .lower);
+        const insert = try self.prepare("INSERT INTO profile_evidence(block_id,scope,digest) VALUES(?,?,?)");
+        defer finalize(insert);
+        bindInt(insert, 1, @bitCast(blk.id));
+        bindText(insert, 2, scope);
+        bindText(insert, 3, &key);
+        try stepDone(insert);
+    }
+
+    pub const Preference = struct {
+        scope: []const u8,
+        digest: []const u8,
+        rule: []const u8,
+        count: i64,
+        sid: u64,
+        seq: i64,
+        decision: []const u8,
+    };
+
+    pub fn preferences(self: Store, arena: std.mem.Allocator, include_reviewed: bool, filter: []const u8) Error![]const Preference {
+        // The single max() selects the newest supporting block in each group.
+        const stmt = try self.prepare(
+            \\SELECT e.scope,e.digest,coalesce(json_extract(b.body_json,'$.user_msg.text'),json_extract(b.body_json,'$.steer.text')) AS rule,
+            \\count(*),b.session_id,b.seq,coalesce(r.decision,'pending'),max(b.ts)
+            \\FROM profile_evidence e JOIN blocks b ON b.id=e.block_id
+            \\LEFT JOIN profile_reviews r USING(scope,digest)
+            \\WHERE (? OR r.decision IS NULL) AND instr(lower(rule),lower(?))>0
+            \\GROUP BY e.scope,e.digest ORDER BY count(*) DESC,max(b.ts) DESC,e.scope,e.digest LIMIT 20
+        );
+        defer finalize(stmt);
+        bindInt(stmt, 1, @intFromBool(include_reviewed));
+        bindText(stmt, 2, filter);
+        var list: std.ArrayList(Preference) = .empty;
+        while (true) switch (c.sqlite3_step(stmt)) {
+            c.SQLITE_DONE => return list.toOwnedSlice(arena),
+            c.SQLITE_ROW => try list.append(arena, .{
+                .scope = try arena.dupe(u8, columnText(stmt, 0)),
+                .digest = try arena.dupe(u8, columnText(stmt, 1)),
+                .rule = try arena.dupe(u8, std.mem.trim(u8, columnText(stmt, 2), " \t\r\n")),
+                .count = c.sqlite3_column_int64(stmt, 3),
+                .sid = @bitCast(c.sqlite3_column_int64(stmt, 4)),
+                .seq = c.sqlite3_column_int64(stmt, 5),
+                .decision = try arena.dupe(u8, columnText(stmt, 6)),
+            }),
+            else => return error.SqliteStep,
+        };
+    }
+
+    pub fn reviewPreference(self: Store, item: Preference, decision: []const u8) Error!void {
+        const stmt = try self.prepare("INSERT INTO profile_reviews(scope,digest,decision) VALUES(?,?,?)");
+        defer finalize(stmt);
+        bindText(stmt, 1, item.scope);
+        bindText(stmt, 2, item.digest);
+        bindText(stmt, 3, decision);
+        try stepDone(stmt);
+    }
+
     fn insertSearchDocLocked(self: Store, blk: block.Block, text: ?[]const u8) Error!void {
         const searchable = text orelse return;
         const doc_stmt = try self.cachedStatement(
@@ -2190,6 +2278,7 @@ pub const Store = struct {
         bindOptionalInt(stmt, 8, compactionCoversToSeq(blk.body));
         try stepDone(stmt);
         try self.insertSearchDocLocked(blk, search_text);
+        try self.indexPreference(blk);
         if (blk.body == .steer) {
             try self.appendPausedSteer(blk.session_id, blk.body.steer.text);
             const pending = try self.prepare("DELETE FROM paused_inputs WHERE id=? AND session_id=?");
@@ -2273,6 +2362,7 @@ pub const Store = struct {
             try stepDone(stmt);
         }
         try self.insertSearchDocLocked(blk, search_text);
+        try self.indexPreference(blk);
         for (blobs) |blob_value| {
             const stmt = try self.prepare("INSERT OR IGNORE INTO blob_refs(hash, block_id) VALUES(?,?)");
             defer finalize(stmt);

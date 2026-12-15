@@ -127,6 +127,7 @@ test {
     _ = @import("daemon/skills_test.zig");
     _ = @import("daemon/plugins_test.zig");
     _ = @import("daemon/profile_test.zig");
+    _ = @import("daemon/brain_test.zig");
     _ = @import("daemon/project_permissions_test.zig");
     _ = @import("daemon/tools/registry_test.zig");
     _ = @import("daemon/tools/bash_test.zig");

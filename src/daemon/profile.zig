@@ -28,11 +28,38 @@ pub fn load(gpa: std.mem.Allocator, io: Io, environ: ?*const std.process.Environ
     const env = environ orelse return null;
     const dir = credentials.configDir(gpa, env) catch return null;
     defer gpa.free(dir);
-    const path = std.fs.path.join(gpa, &.{ dir, file_name }) catch return null;
+    const manual = read(gpa, io, dir, file_name);
+    defer if (manual) |m| gpa.free(m);
+    const learned = read(gpa, io, dir, snapshot);
+    defer if (learned) |l| gpa.free(l);
+    const base = if (manual) |m| render(gpa, m, cwd) catch null else null;
+    const scoped = select(gpa, learned orelse return base, cwd) catch return base;
+    defer gpa.free(scoped);
+    const extra = std.mem.trim(u8, scoped, " \t\r\n");
+    if (extra.len == 0) return base;
+    const combined = std.mem.concat(gpa, u8, &.{ base orelse header, "\n\nReviewed preferences (the handwritten profile above takes precedence)\n", extra }) catch return base;
+    if (base) |b| gpa.free(b);
+    return combined;
+}
+
+pub const snapshot = "brain-active.md";
+
+/// A deliberately narrow first pass. Do not mine code blocks, questions,
+/// pasted transcripts or multiline prompts for standing instructions.
+pub fn directive(text: []const u8) ?[]const u8 {
+    const line = std.mem.trim(u8, text, " \t\r\n");
+    if (line.len == 0 or line.len > 320 or std.mem.indexOfScalar(u8, line, '?') != null) return null;
+    for (line) |ch| if (std.ascii.isControl(ch)) return null;
+    for ([_][]const u8{ "always ", "never ", "i prefer ", "from now on ", "from now on, " }) |prefix| {
+        if (std.ascii.startsWithIgnoreCase(line, prefix) and line.len > prefix.len) return line;
+    }
+    return null;
+}
+
+fn read(gpa: std.mem.Allocator, io: Io, dir: []const u8, name: []const u8) ?[]u8 {
+    const path = std.fs.path.join(gpa, &.{ dir, name }) catch return null;
     defer gpa.free(path);
-    const bytes = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(max_bytes)) catch return null;
-    defer gpa.free(bytes);
-    return render(gpa, bytes, cwd) catch null;
+    return Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(max_bytes)) catch null;
 }
 
 /// `header` plus the scoped text, or null when nothing applies.

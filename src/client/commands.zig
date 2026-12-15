@@ -51,6 +51,7 @@ pub const composer_commands = [_]ComposerCommand{
     .{ .name = "/go", .usage = " [filter]", .description = "find a project, host, session, shell or command", .accepts_args = true },
     .{ .name = "/host", .usage = " <ssh-host|local>", .description = "open or focus another machine in this window", .accepts_args = true },
     .{ .name = "/search", .usage = " [--all] [query]", .description = "search across durable transcripts", .accepts_args = true },
+    .{ .name = "/profile", .usage = " [pending|reflect|accept|reject|why|history|undo|on|off]", .description = "review and version learned preferences", .accepts_args = true },
     .{ .name = "/diagnostics", .description = "inspect recent turn, provider, and tool timing" },
     .{ .name = "/animate", .usage = " <" ++ effects.usage_list ++ ">", .description = "play a transient screen effect", .accepts_args = true },
     .{ .name = "/screensaver", .usage = " [" ++ effects.usage_list ++ "]", .description = "start a continuous full-screen effect", .accepts_args = true },
@@ -536,6 +537,10 @@ pub fn runCommand(self: *App, cmd: []const u8) void {
             return;
         };
         self.applyEffort(selected);
+    } else if (std.mem.eql(u8, head, "/profile")) {
+        self.conn.send(.{ .driver_profile = .{ .sid = self.view.sid, .args = it.rest(), .ticket = self.view.profile_ticket } }) catch {
+            self.setNotice("could not request profile", .{});
+        };
     } else if (std.mem.eql(u8, head, "/workspace")) {
         const usage = "usage: /workspace save <name>, open <name> or off";
         const action = it.next() orelse return self.setNotice(usage, .{});

@@ -393,6 +393,11 @@ pub fn handle(self: *App, line: []u8) void {
         .voice_setup_result => |r| self.remoteVoiceSetupDone(r.ok, r.msg),
         .voice_transcript => |t| self.remoteVoiceTranscript(t.request_id, t.text, t.err),
         .search_result => |result| self.replaceSearchHits(result),
+        .driver_profile_result => |report| {
+            if (report.sid != self.view.sid) return;
+            self.view.profile_ticket = report.ticket;
+            self.pushBlock(.system_note, report.text, "profile", .ok);
+        },
         .diagnostics_result => |report| {
             if (self.liveView(report.sid) == null) return;
             const rendered = tui.formatDiagnostics(self.gpa, report) catch {
