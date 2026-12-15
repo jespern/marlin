@@ -38,6 +38,13 @@ pub const PendingApproval = struct {
 
     // Decode before clipping. Guest metadata alone can exceed the preview budget.
     pub fn setPreview(self: *PendingApproval, arena: std.mem.Allocator, json: []const u8, cwd: []const u8) void {
+        // MCP arguments are tool-defined. Show the actual request even when
+        // none of its keys match the standard shell or file previews.
+        if (std.mem.startsWith(u8, self.tool(), "MCP ")) {
+            self.arg_len = if (std.mem.eql(u8, json, "{}")) 0 else copyPreview(&self.arg_buf, json);
+            self.reason_len = 0;
+            return;
+        }
         const Fields = struct {
             reason: ?[]const u8 = null,
             description: ?[]const u8 = null,

@@ -961,9 +961,9 @@ test "codex guest persists app-server items and resumes its durable thread" {
         \\      echo '{"id":1,"result":{"userAgent":"fake"}}' ;;
         \\    *'"method":"account/read"'*)
         \\      echo '{"id":2,"result":{"account":{"type":"chatgpt","email":"test@example.com","planType":"plus"},"requiresOpenaiAuth":true}}' ;;
-        \\    *'"method":"thread/start"'*)
+        \\    *'"method":"thread/start"'*) action=accept; content='{}'
         \\      echo '{"id":3,"result":{"thread":{"id":"thread_marlin_test"}}}' ;;
-        \\    *'"method":"thread/resume"'*)
+        \\    *'"method":"thread/resume"'*) action=decline; content=null
         \\      echo '{"id":3,"result":{"thread":{"id":"thread_marlin_test"}}}' ;;
         \\    *'"method":"turn/start"'*)
         \\      echo '{"id":4,"result":{"turn":{"id":"turn_test","items":[],"status":"inProgress"}}}'
@@ -972,6 +972,12 @@ test "codex guest persists app-server items and resumes its durable thread" {
         \\      echo '{"id":"approval-1","method":"item/commandExecution/requestApproval","params":{"threadId":"thread_marlin_test","turnId":"turn_test","itemId":"cmd_1","command":"pwd","cwd":"/tmp","startedAtMs":2}}'
         \\      IFS= read -r approval
         \\      case "$approval" in *'"decision":"accept"'*) ;; *) exit 8 ;; esac
+        \\      echo '{"method":"mcpServer/elicitation/request","id":0,"params":{"threadId":"thread_marlin_test","turnId":"turn_test","serverName":"marlin","mode":"form","_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"ask_user","tool_params":{"question":"test"}},"message":"Allow the marlin MCP server to run tool \"ask_user\"?","requestedSchema":{"type":"object","properties":{}}}}'
+        \\      IFS= read -r approval
+        \\      case "$approval" in *'"id":0'*'"action":"'"$action"'","content":'"$content"*) ;; *) exit 10 ;; esac
+        \\      echo '{"id":1,"method":"mcpServer/elicitation/request","params":{"mode":"form","serverName":"other","message":"Enter a name","requestedSchema":{"type":"object","properties":{"name":{"type":"string"}}}}}'
+        \\      IFS= read -r form
+        \\      case "$form" in *'"id":1'*'"action":"cancel"'*) ;; *) exit 11 ;; esac
         \\      echo '{"method":"item/completed","params":{"threadId":"thread_marlin_test","turnId":"turn_test","completedAtMs":3,"item":{"id":"cmd_1","type":"commandExecution","command":"pwd","commandActions":[],"cwd":"/tmp","status":"completed","aggregatedOutput":"/tmp\\n","exitCode":0}}}'
         \\      echo '{"method":"item/started","params":{"threadId":"thread_marlin_test","turnId":"turn_test","item":{"id":"spawn_1","type":"subAgentActivity","kind":"started","agentThreadId":"child_thread","agentPath":"/root/scout"}}}'
         \\      echo '{"method":"item/started","params":{"threadId":"child_thread","turnId":"child_turn","item":{"id":"child_cmd","type":"commandExecution","command":"sleep 1","cwd":"/tmp","status":"inProgress"}}}'
@@ -1004,10 +1010,22 @@ test "codex guest persists app-server items and resumes its durable thread" {
     try store.createSession(1, 0, temp.path, "codex/default", .auto);
 
     const ActivityProbe = struct {
+        io: Io,
+        gate: approval.Gate = .{},
+        mcp_requests: usize = 0,
+
         saw_nested_process: bool = false,
         saw_command_detail: bool = false,
         saw_command_output: bool = false,
         saw_agent_output: bool = false,
+
+        fn decide(ctx: ?*anyopaque, id: u64, _: []const u8, tool: []const u8, args: []const u8) bool {
+            const self: *@This() = @ptrCast(@alignCast(ctx.?));
+            if (std.mem.eql(u8, tool, "Bash")) return self.gate.resolve(self.io, id, .approved);
+            if (!std.mem.eql(u8, tool, "MCP marlin/ask_user") or std.mem.indexOf(u8, args, "question") == null) return false;
+            self.mcp_requests += 1;
+            return self.gate.resolve(self.io, id, if (self.mcp_requests == 1) .approved else .denied);
+        }
 
         fn publish(ctx: ?*anyopaque, items: []const proto.GuestActivity) void {
             const self: *@This() = @ptrCast(@alignCast(ctx.?));
@@ -1028,7 +1046,7 @@ test "codex guest persists app-server items and resumes its durable thread" {
             self.saw_nested_process = self.saw_nested_process or (agent and process);
         }
     };
-    var activity_probe = ActivityProbe{};
+    var activity_probe = ActivityProbe{ .io = io };
     const opts = RunOpts{
         .session_id = 1,
         .cwd = temp.path,
@@ -1036,6 +1054,8 @@ test "codex guest persists app-server items and resumes its durable thread" {
         .cfg = config.defaults(),
         .tool_environ = &env,
         .approval_mode = .default,
+        .gate = &activity_probe.gate,
+        .on_approval_needed = ActivityProbe.decide,
         .on_guest_activity = ActivityProbe.publish,
         .on_delta_ctx = &activity_probe,
     };
@@ -1062,14 +1082,17 @@ test "codex guest persists app-server items and resumes its durable thread" {
         gpa.free(loaded);
     }
     const expected = [_]block.BlockKind{
-        .user_msg, .reasoning, .tool_call, .approval, .tool_result, .assistant_msg,
-        .user_msg, .reasoning, .tool_call, .approval, .tool_result, .assistant_msg,
+        .user_msg, .reasoning, .tool_call, .approval, .approval, .tool_result, .assistant_msg,
+        .user_msg, .reasoning, .tool_call, .approval, .approval, .tool_result, .assistant_msg,
     };
     try std.testing.expectEqual(expected.len, loaded.len);
     for (expected, loaded) |kind, item| try std.testing.expectEqual(kind, item.blk.kind());
     try std.testing.expect(loaded[1].blk.body.reasoning.commentary);
+    try std.testing.expectEqual(@as(usize, 2), activity_probe.mcp_requests);
+    try std.testing.expectEqual(.granted, loaded[4].blk.body.approval.decision);
+    try std.testing.expectEqual(.denied, loaded[11].blk.body.approval.decision);
     try std.testing.expectEqualStrings("Bash", loaded[2].blk.body.tool_call.name);
-    try std.testing.expectEqualStrings("/tmp\n", loaded[4].blk.body.tool_result.inline_body);
+    try std.testing.expectEqualStrings("/tmp\n", loaded[5].blk.body.tool_result.inline_body);
 }
 
 test "tool-free responses consume steering and close the final-poll race" {

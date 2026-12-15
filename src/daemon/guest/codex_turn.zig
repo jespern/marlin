@@ -322,10 +322,15 @@ pub fn codexToolBody(arena: std.mem.Allocator, item: std.json.Value) ![]const u8
         }
         return if (joined.items.len > 0) joined.items else "file change completed";
     }
-    if (codex.field(item, "result")) |result| return codex.stringify(arena, result);
+    if (codex.field(item, "result")) |result| {
+        if (result != .null) return codex.stringify(arena, result);
+    }
     if (codex.field(item, "error")) |err_value| {
+        if (codex.strField(err_value, "message")) |message| return message;
+        if (err_value == .string) return err_value.string;
         if (err_value != .null) return codex.stringify(arena, err_value);
     }
+    if (codex.field(item, "result") != null) return "";
     return codex.stringify(arena, item);
 }
 
@@ -506,6 +511,23 @@ fn codexApprovalPolicy(opts: RunOpts) []const u8 {
 fn codexPermissions(opts: RunOpts) ?[]const u8 {
     if (opts.tool_profile != .full or effectiveApprovalMode(opts) == .auto or opts.project_permissions == null) return null;
     return project_permissions.codex_profile_name;
+}
+
+// Codex also uses elicitation for arbitrary input forms and URL flows.
+// Only its marked, zero-field tool confirmations are yes/no approvals.
+fn mcpToolApproval(arena: std.mem.Allocator, params: std.json.Value) !?struct { tool: []const u8, args: []const u8 } {
+    if (!std.mem.eql(u8, codex.strField(params, "mode") orelse "", "form")) return null;
+    const meta = codex.field(params, "_meta") orelse return null;
+    if (!std.mem.eql(u8, codex.strField(meta, "codex_approval_kind") orelse "", "mcp_tool_call")) return null;
+    const schema = codex.field(params, "requestedSchema") orelse return null;
+    const fields = codex.field(schema, "properties") orelse return null;
+    if (fields != .object or fields.object.count() != 0) return null;
+    const server = codex.strField(params, "serverName") orelse return null;
+    const tool = codex.strField(meta, "tool_name") orelse return null;
+    return .{
+        .tool = try std.fmt.allocPrint(arena, "MCP {s}/{s}", .{ server, tool }),
+        .args = try codex.stringify(arena, codex.field(meta, "tool_params") orelse .{ .object = .empty }),
+    };
 }
 
 pub fn permissionGrant(arena: std.mem.Allocator, requested: std.json.Value, approved: bool) !std.json.Value {
@@ -989,7 +1011,17 @@ pub fn runCodexTurn(
                 const is_file = std.mem.eql(u8, request.method, "item/fileChange/requestApproval");
                 const is_permissions = std.mem.eql(u8, request.method, "item/permissions/requestApproval");
                 const request_id = try std.json.parseFromSliceLeaky(std.json.Value, line_arena, request.id_json, .{});
-                if (is_permissions) {
+                if (std.mem.eql(u8, request.method, "mcpServer/elicitation/request")) {
+                    const verdict: ?approval.Verdict = if (try mcpToolApproval(line_arena, request.params)) |call| blk: {
+                        const args = (try permissions.redactSecrets(line_arena, opts.secrets, call.args)) orelse call.args;
+                        break :blk try resolveGuestApproval(gpa, io, opts, ap, request.id_json, call.tool, args);
+                    } else null;
+                    try codexWriteValue(line_arena, writer, .{ .id = request_id, .result = .{
+                        .action = if (verdict == null) "cancel" else if (verdict == .approved) "accept" else "decline",
+                        .content = if (verdict == .approved) @as(?struct {}, .{}) else null,
+                        ._meta = null,
+                    } });
+                } else if (is_permissions) {
                     const requested = codex.field(request.params, "permissions") orelse return error.BadCodexPermissionRequest;
                     const args = try std.json.Stringify.valueAlloc(line_arena, .{
                         .permissions = requested,

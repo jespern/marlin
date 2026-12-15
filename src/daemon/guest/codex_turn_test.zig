@@ -653,3 +653,17 @@ test "an MCP tool's image is lifted out of a Codex result and its text kept" {
     , .{});
     try std.testing.expectEqual(@as(usize, 0), (try codex_turn.mcpResultImages(arena, shell)).len);
 }
+
+test "failed Codex MCP call shows the error message when result is null" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const message = "user rejected MCP tool call";
+    const encoded = try std.json.Stringify.valueAlloc(arena, .{
+        .type = "mcpToolCall",
+        .result = null,
+        .@"error" = .{ .message = message },
+    }, .{});
+    const item = try std.json.parseFromSliceLeaky(std.json.Value, arena, encoded, .{});
+    try std.testing.expectEqualStrings(message, try codex_turn.codexToolBody(arena, item));
+}

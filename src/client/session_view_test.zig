@@ -54,3 +54,16 @@ test "approval previews use guest descriptions and clip decoded UTF-8 independen
     try std.testing.expectEqualStrings("", pending.view().reason);
     try std.testing.expectEqualStrings("git status", pending.view().arg);
 }
+
+test "MCP approval preview shows tool-defined parameters" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var pending = views.PendingApproval{};
+    const name = "MCP marlin/ask_user";
+    @memcpy(pending.tool_buf[0..name.len], name);
+    pending.tool_len = name.len;
+    const args = try std.json.Stringify.valueAlloc(arena, .{ .question = "Which branch?" }, .{});
+    pending.setPreview(arena, args, "");
+    try std.testing.expectEqualStrings(args, pending.view().arg);
+}
