@@ -1109,7 +1109,7 @@ fn printInspect(io: Io, result: InspectResult, plan_only: bool) !void {
         try print(io, "session {s}  {s}\n", .{ result.handle, title });
         try print(io, "state   {s}", .{@tagName(result.status)});
         if (result.phase) |phase| try print(io, " ({s})", .{@tagName(phase)});
-        try print(io, "\nmodel   {s} · effort {s}\n", .{ result.session.model, @tagName(result.session.effort) });
+        try print(io, "\nmodel   {s} · effort {s}\n", .{ result.session.model, result.session.effort.name() });
         try print(io, "cwd     {s}\n", .{result.session.cwd});
         try print(io, "kind    {s} · created {d} · archived {s} · plan mode {s}\n", .{
             @tagName(result.session.kind),

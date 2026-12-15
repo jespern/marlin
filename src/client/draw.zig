@@ -1487,9 +1487,9 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
         status_segments[status_n] = .{ .text = try statusModel(arena, app.view.model.items), .style = Palette.status_model };
         status_n += 1;
     }
-    if (agent_segments and app.view.effort != .auto) {
+    if (agent_segments and app.view.effort.standard() != .auto) {
         status_segments[status_n] = .{
-            .text = try std.fmt.allocPrint(arena, " {s}", .{@tagName(app.view.effort)}),
+            .text = try std.fmt.allocPrint(arena, " {s}", .{app.view.effort.name()}),
             .style = Palette.status_effort,
         };
         status_n += 1;
@@ -1687,7 +1687,7 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
         const loading_text: []const u8 = if (loading_catalog)
             try std.fmt.allocPrint(arena, "{s} {s}", .{
                 spinner_frames[app.view.spinner_frame % spinner_frames.len],
-                if (showing_favorites) "loading models…" else "refreshing…",
+                if (app.picker_kind == .effort) "loading levels…" else if (showing_favorites) "loading models…" else "refreshing…",
             })
         else
             "";
@@ -1732,7 +1732,7 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
             var row_width = displayWidth(displayed);
             if (app.picker_kind == .setup_provider) row_width += displayWidth(app.setupProviderNote(f));
             if (app.picker_kind == .council and !std.mem.eql(u8, f, council_done_item)) row_width += 2;
-            if (app.picker_kind.usesCatalog()) {
+            if (app.picker_kind.isModel() or app.picker_kind == .council) {
                 if (proto.isGuestModel(f)) row_width += displayWidth("(guest) ");
                 if (app.pricingForModel(f)) |pricing| {
                     row_width += 2 + displayWidth(try formatModelPricing(arena, pricing));

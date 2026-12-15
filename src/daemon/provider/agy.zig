@@ -87,7 +87,7 @@ pub fn modelValue(model: []const u8) ?[]const u8 {
 
 /// agy's thinking levels, or null to keep the model's default.
 pub fn thoughtLevel(effort: Effort) ?[]const u8 {
-    return switch (effort) {
+    return switch (effort.standard() orelse return null) {
         .auto => null,
         .none, .minimal, .low => "low",
         .medium => "medium",

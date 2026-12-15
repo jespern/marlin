@@ -8,6 +8,7 @@
 const std = @import("std");
 const build_options = @import("build_options");
 const Io = std.Io;
+const Effort = @import("../../core/effort.zig").Effort;
 const process_io = @import("../process_io.zig");
 
 pub const binary_env = "MARLIN_CODEX_BIN";
@@ -144,7 +145,31 @@ pub fn traceFor(traceparent: ?[]const u8) ?Trace {
 
 pub const CatalogModel = struct {
     id: []u8,
+    efforts: []const Effort = &.{},
+
+    pub fn deinit(self: CatalogModel, gpa: std.mem.Allocator) void {
+        gpa.free(self.id);
+        gpa.free(self.efforts);
+    }
 };
+
+/// App-server and models_cache.json use different keys for the same options.
+pub fn parseEfforts(gpa: std.mem.Allocator, options: ?std.json.Value, key: []const u8) ![]const Effort {
+    const array = options orelse return &.{};
+    if (array != .array) return &.{};
+    var levels: std.ArrayList(Effort) = .empty;
+    errdefer levels.deinit(gpa);
+    next: for (array.array.items) |option| {
+        const name = strField(option, key) orelse continue;
+        const level = Effort.fromName(name) orelse continue;
+        if (std.ascii.eqlIgnoreCase(name, "auto")) continue;
+        for (levels.items) |*existing| {
+            if (std.ascii.eqlIgnoreCase(existing.name(), name)) continue :next;
+        }
+        try levels.append(gpa, level);
+    }
+    return levels.toOwnedSlice(gpa);
+}
 
 pub fn writeJsonLine(arena: std.mem.Allocator, writer: *Io.Writer, value: anytype) !void {
     const encoded = try std.json.Stringify.valueAlloc(arena, value, .{});
@@ -275,7 +300,7 @@ pub fn parseModels(gpa: std.mem.Allocator, result: std.json.Value) ![]CatalogMod
 
     var out: std.ArrayList(CatalogModel) = .empty;
     errdefer {
-        for (out.items) |model| gpa.free(model.id);
+        for (out.items) |model| model.deinit(gpa);
         out.deinit(gpa);
     }
     for (data.array.items) |entry| {
@@ -296,7 +321,9 @@ pub fn parseModels(gpa: std.mem.Allocator, result: std.json.Value) ![]CatalogMod
             gpa.free(id);
             continue;
         }
-        try out.append(gpa, .{ .id = id });
+        const efforts = try parseEfforts(gpa, field(entry, "supportedReasoningEfforts"), "reasoningEffort");
+        errdefer gpa.free(efforts);
+        try out.append(gpa, .{ .id = id, .efforts = efforts });
     }
     std.sort.insertion(CatalogModel, out.items, {}, struct {
         fn lessThan(_: void, a: CatalogModel, b: CatalogModel) bool {

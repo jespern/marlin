@@ -501,6 +501,8 @@ pub fn handle(self: *App, line: []u8) void {
                 if (self.pickerItems(picker_arena)) |items| {
                     if (idx < items.len) highlighted = picker_arena.dupe(u8, items[idx]) catch null;
                 } else |_| {}
+                if (self.picker_kind == .effort and idx == 0 and self.picker_filter.items.len == 0 and self.catalog.items.len == 0)
+                    highlighted = self.view.effort.name();
                 // Follow the saved selection until the user moves or filters.
                 if (self.picker_kind == .meditation_model and self.picker_filter.items.len == 0 and ml.meditation_model.len > 0 and
                     ((idx == 0 and self.meditation_model.items.len == 0) or std.mem.eql(u8, highlighted orelse "", self.meditation_model.items)))
@@ -512,6 +514,7 @@ pub fn handle(self: *App, line: []u8) void {
             self.catalog.clearRetainingCapacity();
             for (self.catalog_pricing.items) |old| self.gpa.free(old.model);
             self.catalog_pricing.clearRetainingCapacity();
+            self.replaceEfforts(ml.efforts) catch self.setNotice("could not load effort levels", .{});
             for (ml.models) |m| {
                 const copy = self.gpa.dupe(u8, m) catch continue;
                 self.catalog.append(self.gpa, copy) catch self.gpa.free(copy);
@@ -545,6 +548,7 @@ pub fn handle(self: *App, line: []u8) void {
                 } else |_| {}
             }
             self.catalog_loading = false;
+            self.finishEffortRequest();
             self.syncAnimationTicker();
         },
         .setup_status_result => |status| self.applySetupStatus(status),

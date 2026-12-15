@@ -241,7 +241,7 @@ pub const PickerKind = enum {
     }
 
     pub fn usesCatalog(kind: PickerKind) bool {
-        return kind.isModel() or kind == .council;
+        return kind.isModel() or kind == .council or kind == .effort;
     }
 };
 
@@ -770,6 +770,9 @@ pub const App = struct {
     /// Full model catalog from the daemon (owned copies). Empty until
     /// model_list_result arrives; picker falls back to cfg.model_favorites.
     catalog: std.ArrayList([]u8) = .empty,
+    effort_arena: std.heap.ArenaAllocator.State = .init,
+    catalog_efforts: []const EffortChoices = &.{},
+    pending_effort: ?struct { sid: u64, model_hash: u64, value: proto.ReasoningEffort } = null,
     /// True while a model_list request is in flight for the picker.
     catalog_loading: bool = false,
     /// Optional provider-published pricing keyed by model id. Model strings
@@ -1041,6 +1044,7 @@ pub const App = struct {
         self.meditation_model.deinit(self.gpa);
         for (self.catalog_pricing.items) |pricing| self.gpa.free(pricing.model);
         self.catalog_pricing.deinit(self.gpa);
+        self.effort_arena.promote(self.gpa).deinit();
         for (self.sessions.items) |*session| session.deinit(self.gpa);
         self.sessions.deinit(self.gpa);
         self.session_labels.deinit(self.gpa);
@@ -4070,12 +4074,72 @@ pub const App = struct {
         }
     }
 
-    /// The picker's source list: full model catalog/favorites, or the fixed
-    /// effort vocabulary shared with persistence and provider adapters.
+    const EffortChoices = struct { model: []const u8, names: []const []const u8 };
+
+    pub fn replaceEfforts(self: *App, entries: []const proto.ModelEfforts) !void {
+        var arena = self.effort_arena.promote(self.gpa);
+        defer self.effort_arena = arena.state;
+        _ = arena.reset(.free_all);
+        self.catalog_efforts = &.{};
+        const alloc = arena.allocator();
+        var choices: std.ArrayList(EffortChoices) = .empty;
+        for (entries) |entry| {
+            if (entry.levels.len == 0) continue;
+            const names = try alloc.alloc([]const u8, entry.levels.len + 1);
+            names[0] = "auto";
+            for (entry.levels, names[1..]) |*level, *name| name.* = try alloc.dupe(u8, level.name());
+            try choices.append(alloc, .{ .model = try alloc.dupe(u8, entry.model), .names = names });
+        }
+        self.catalog_efforts = choices.items;
+    }
+
+    pub fn effortChoices(self: *const App) []const []const u8 {
+        for (self.catalog_efforts) |entry| {
+            if (std.mem.eql(u8, self.view.model.items, entry.model)) return entry.names;
+        }
+        return &proto.ReasoningEffort.choices;
+    }
+
+    /// A typed /effort can be the first command after attaching. Validate
+    /// model-specific names when the catalog arrives, only on the same tab/model.
+    pub fn requestEffort(self: *App, value: []const u8) void {
+        self.pending_effort = null;
+        if (self.view.state == .running or self.view.state == .awaiting_approval)
+            return self.setNotice("cannot switch effort mid-turn", .{});
+        if (self.catalog.items.len == 0 and proto.guestBackend(self.view.model.items) == .codex and
+            !std.ascii.eqlIgnoreCase(value, "auto"))
+        {
+            const level = proto.ReasoningEffort.fromName(value) orelse return self.selectEffort(value);
+            if (!self.catalog_loading) self.requestModelCatalog();
+            if (!self.catalog_loading) return self.setNotice("could not load effort levels", .{});
+            self.pending_effort = .{ .sid = self.view.sid, .model_hash = std.hash.Wyhash.hash(0, self.view.model.items), .value = level };
+            return self.setNotice("checking effort {s}…", .{value});
+        }
+        self.selectEffort(value);
+    }
+
+    pub fn finishEffortRequest(self: *App) void {
+        const pending = self.pending_effort orelse return;
+        self.pending_effort = null;
+        if (self.view.sid == pending.sid and std.hash.Wyhash.hash(0, self.view.model.items) == pending.model_hash)
+            self.selectEffort(pending.value.name());
+    }
+
+    fn selectEffort(self: *App, value: []const u8) void {
+        self.pending_effort = null;
+        for (self.effortChoices()) |choice| {
+            if (std.ascii.eqlIgnoreCase(choice, value)) {
+                self.applyEffort(proto.ReasoningEffort.fromName(choice) orelse return);
+                return;
+            }
+        }
+        self.setNotice("unknown effort {s} for {s} — /effort lists available levels", .{ value, self.view.model.items });
+    }
+
     pub fn pickerSource(self: *const App) []const []const u8 {
         return switch (self.picker_kind) {
             .model, .meditation_model, .council => if (self.catalog.items.len > 0) @ptrCast(self.catalog.items) else self.cfg.model_favorites,
-            .effort => &proto.ReasoningEffort.choices,
+            .effort => self.effortChoices(),
             .navigator => self.navigator.labels,
             .session => self.session_labels.items,
             .search => self.search.labels.items,
@@ -4201,7 +4265,7 @@ pub const App = struct {
         }
         self.conn.send(.{ .session_set_effort = .{ .sid = self.view.sid, .effort = selected } }) catch return;
         self.view.effort = selected;
-        self.setNotice("effort → {s}", .{@tagName(selected)});
+        self.setNotice("effort → {s}", .{selected.name()});
     }
 
     /// Effective sandbox state of the active session, from the last watch
@@ -4364,7 +4428,7 @@ pub const App = struct {
                 defer self.gpa.free(args);
                 self.conn.send(.{ .driver_profile = .{ .sid = self.view.sid, .args = args } }) catch self.setNotice("could not set meditation model", .{});
             },
-            .effort => self.applyEffort(proto.ReasoningEffort.parse(item) orelse return),
+            .effort => self.selectEffort(item),
             .session => self.switchSession(self.sessionIdForLabel(item) orelse return, true) catch
                 self.setNotice("could not switch session", .{}),
             .search => {
@@ -4407,7 +4471,7 @@ pub const App = struct {
         return switch (self.picker_kind) {
             .model => self.view.model.items,
             .meditation_model => self.meditation_model.items,
-            .effort => @tagName(self.view.effort),
+            .effort => self.view.effort.name(),
             .navigator, .session, .search_prompt, .search, .council, .council_list, .voice_engine, .voice_mode, .setup_provider => "",
         };
     }
@@ -5838,6 +5902,7 @@ pub fn dispatchEvent(
             owner.cwd_completion_key = null;
             owner.cwd_completion_waiting_key = null;
             owner.catalog_loading = false;
+            owner.pending_effort = null;
             owner.syncAnimationTicker();
             owner.host.?.verdicts.reconnect = maybe.conn;
         },

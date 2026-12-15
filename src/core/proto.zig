@@ -105,6 +105,12 @@ pub fn guestModelName(model: []const u8) ?[]const u8 {
     return guest.modelName(model);
 }
 
+/// Provider-advertised levels in picker order. Auto is a client choice.
+pub const ModelEfforts = struct {
+    model: []const u8,
+    levels: []const ReasoningEffort,
+};
+
 /// Optional catalog pricing attached to a model id. Rates are normalized to
 /// USD per million tokens so clients never have to know a provider catalog's
 /// native units. Null means the provider did not publish that rate.
@@ -884,12 +890,13 @@ pub const DaemonMsg = union(enum) {
     },
     /// Reply to model_list: full registry-form model ids
     /// ("openrouter/vendor/model"), sorted. Empty on fetch failure — the
-    /// client falls back to its curated favorites. `pricing` is optional for
+    /// client falls back to its curated favorites. Pricing and efforts are optional for
     /// compatibility with older daemons and clients.
     model_list_result: struct {
         models: []const []const u8,
         meditation_model: []const u8 = "",
         pricing: []const ModelPricing = &.{},
+        efforts: []const ModelEfforts = &.{},
     },
     setup_status_result: SetupStatus,
     setup_result: struct { model: []const u8, session_updated: bool = false },

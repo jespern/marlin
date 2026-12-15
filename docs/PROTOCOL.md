@@ -62,7 +62,7 @@ policy that failed open. Both default false when decoding an older daemon.
 | cost_report | since_days? (default 7) | cost_report_result; compares Marlin guest spend against standalone vendor CLI logs on the daemon host |
 | session_recap | sid, seq | session_recap{sid,seq,text,generated,retry}; idle turn recap for scrollback |
 | session_git_status | sid | session_git_status{sid,cwd,branch,counts?}; cached local git branch and upstream ahead/behind counts |
-| model_list | — | model_list_result{models, meditation_model?, pricing?} with merged OpenRouter and installed guest catalogs (cached ~1h), empty on total fetch failure so clients fall back to favorites |
+| model_list | — | model_list_result{models, meditation_model?, pricing?, efforts?} with merged OpenRouter and installed guest catalogs (cached ~1h), empty on total fetch failure so clients fall back to favorites |
 | otel_configure | endpoint?, traces_endpoint?, headers… | reconfigures OTLP export without a restart and persists it; err on failure |
 | otel_status | — | the exporter's current status (endpoint, pending outbox, last error) |
 | otel_enable | — | ok/err; resumes export from the saved endpoint/headers after `/otel off` |
@@ -142,9 +142,11 @@ policy that failed open. Both default false when decoding an older daemon.
 `session_create.approvals`: `"default"` (mutating tools ask) or `"auto"`
 (everything auto-approved — what `marlin run` uses; `--ask` opts back in).
 
-`effort`: `"auto"` omits the provider parameter and preserves the model's
-default. Explicit values are `"none"`, `"minimal"`, `"low"`, `"medium"`,
-`"high"`, `"xhigh"`, and `"max"`; support is model-dependent. Claude Code
+With `effort` set to `"auto"`, the provider chooses its default. Codex models
+can advertise their own effort names, including `ultra` and `persistent`.
+Marlin stores the selected name as a string, including across reattach.
+When levels are unavailable the picker offers `auto`, `none`, `minimal`, `low`,
+`medium`, `high`, `xhigh`, and `max`. Support varies by model. Claude Code
 maps the value to `claude -p --effort` (with `none`/`minimal` becoming `low`).
 Codex sends it as the app-server turn effort. Antigravity sets it as agy's
 thinking level when the model offers one (`none`/`minimal` becoming `low`,
@@ -267,7 +269,7 @@ flag is read at export time, so it covers everything still in the outbox.
 | question_request {sid, question_id, question, options} | an interactive `ask_user` question parked on the question gate; answer with `question_answer` |
 | cc_question_result {sid, answer?} | reply to `cc_question` (null when dismissed) |
 | session_meta {sid, tokens_in, tokens_out, context_used, context_limit} | after each turn; ALWAYS sent before the closing status. context_* feed the status-bar gauge (0 = unmeasured) |
-| model_list_result {models, meditation_model, pricing} | The host’s selected meditation model is optional for older daemons. `pricing` optionally supplies input/output USD per million tokens and a tiered-rate flag keyed by model id |
+| model_list_result {models, meditation_model, pricing, efforts} | The host’s selected meditation model is optional for older daemons. `pricing` optionally supplies input/output USD per million tokens and a tiered-rate flag keyed by model id |
 | setup_status_result | reply to `setup_status`; reports setup completion, default model/effort, native credential presence, and guest install/login state on the daemon host |
 | setup_result {model,session_updated} | reply to `setup_apply`; confirms the durable default and whether a fresh empty placeholder session was updated directly |
 | interrupt_result {sid, active, already_requested, request_count, pending_ms, phase_ms, phase} | opt-in cancellation acknowledgement; reports the current starting/context/provider/approval/tool/child/compaction/finishing phase and its age; repeated interrupts also report elapsed cancellation time |
@@ -303,6 +305,13 @@ these fields; older entries decode as active roots.
 model ids. `pricing` is additive and may be empty: clients must treat a
 missing rate as unknown, never as free. OpenRouter's per-token catalog rates
 are normalized to USD per million tokens by the daemon.
+
+The optional `efforts` array pairs each `model` id with its ordered `levels`.
+The daemon takes Codex levels from `model/list` and fills gaps from
+`models_cache.json`. It ignores duplicates, `auto` and malformed tokens.
+Effort names fit in 32 bytes and contain ASCII letters, digits, hyphens or
+underscores. The client adds `auto` first. Missing or empty levels keep the
+fallback choices available to clients of older daemons.
 
 `sid` remains the durable numeric protocol identity. Clients derive the
 human-facing session handle from it (domain-separated SHA-256, eight hex

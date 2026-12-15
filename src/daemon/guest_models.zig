@@ -8,6 +8,8 @@
 //! that fetch is unavailable. Anything no list knows can still be typed
 //! into the picker (tui.typedModelFallback).
 const std = @import("std");
+const proto = @import("../core/proto.zig");
+const codex = @import("provider/codex.zig");
 
 pub const prefix = "codex/";
 
@@ -15,16 +17,25 @@ const Cache = struct {
     models: []const struct {
         slug: []const u8,
         visibility: []const u8 = "list",
+        supported_reasoning_levels: ?std.json.Value = null,
     } = &.{},
 };
 
 /// `codex/<slug>` for every model Codex lists (visibility "list"). Malformed
 /// JSON is an empty contribution, not an error: the file is Codex's, not ours.
-pub fn appendFromCodexCache(arena: std.mem.Allocator, list: *std.ArrayList([]const u8), json: []const u8) !void {
+pub fn appendFromCodexCache(arena: std.mem.Allocator, list: *std.ArrayList([]const u8), efforts: *std.ArrayList(proto.ModelEfforts), json: []const u8) !void {
     const cache = std.json.parseFromSliceLeaky(Cache, arena, json, .{ .ignore_unknown_fields = true }) catch return;
     for (cache.models) |m| {
         if (!std.mem.eql(u8, m.visibility, "list") or m.slug.len == 0) continue;
-        try appendUnique(arena, list, try std.fmt.allocPrint(arena, prefix ++ "{s}", .{m.slug}));
+        const id = try std.fmt.allocPrint(arena, prefix ++ "{s}", .{m.slug});
+        try appendUnique(arena, list, id);
+        // Live entries were added first and always take precedence.
+        for (efforts.items) |entry| {
+            if (std.mem.eql(u8, entry.model, id)) break;
+        } else {
+            const levels = try codex.parseEfforts(arena, m.supported_reasoning_levels, "effort");
+            if (levels.len > 0) try efforts.append(arena, .{ .model = id, .levels = levels });
+        }
     }
 }
 

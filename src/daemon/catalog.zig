@@ -22,6 +22,12 @@ pub const CatalogModel = struct {
     input_per_million: ?f64 = null,
     output_per_million: ?f64 = null,
     tiered: bool = false,
+    efforts: []const proto.ReasoningEffort = &.{},
+
+    pub fn deinit(self: CatalogModel, gpa: std.mem.Allocator) void {
+        gpa.free(self.id);
+        gpa.free(self.efforts);
+    }
 };
 
 const CatalogFetchSlot = struct {
@@ -30,7 +36,7 @@ const CatalogFetchSlot = struct {
 
     fn deinit(slot: *CatalogFetchSlot, gpa: std.mem.Allocator) void {
         if (slot.models) |models| {
-            for (models) |model| gpa.free(model.id);
+            for (models) |model| model.deinit(gpa);
             gpa.free(models);
             slot.models = null;
         }
@@ -52,6 +58,10 @@ pub fn sendCatalog(self: *Daemon, client: *Client) void {
     // ids Claude Code and the Messages API accept), so the choice tracks
     // reality without a hardcoded list to rot.
     var local_list: std.ArrayList([]const u8) = .empty;
+    var efforts: std.ArrayList(proto.ModelEfforts) = .empty;
+    for (self.catalog.items) |m| {
+        if (m.efforts.len > 0) efforts.append(arena, .{ .model = m.id, .levels = m.efforts }) catch return;
+    }
     const cc_available = claudeCodeAvailable(self);
     if (cc_available) {
         // Documented `claude --model` aliases (latest of each family)
@@ -80,7 +90,7 @@ pub fn sendCatalog(self: *Daemon, client: *Client) void {
         // concrete ids come from Codex's own model cache and the
         // catalog's openai/gpt-* slugs (guest_models.zig).
         local_list.append(arena, "codex/default") catch return;
-        appendCodexIds(self, arena, &local_list) catch return;
+        appendCodexIds(self, arena, &local_list, &efforts) catch return;
     }
     if (self.environ.get("ANTHROPIC_API_KEY")) |key| if (key.len > 0) {
         appendNativeAnthropicIds(self, arena, &local_list, "anthropic/") catch return;
@@ -129,7 +139,7 @@ pub fn sendCatalog(self: *Daemon, client: *Client) void {
     }
     const meditation = @import("meditation.zig");
     const selected = meditation.model(arena, self.store) catch meditation.default_model;
-    self.sendTo(client, .{ .model_list_result = .{ .models = models, .pricing = pricing, .meditation_model = selected } });
+    self.sendTo(client, .{ .model_list_result = .{ .models = models, .pricing = pricing, .meditation_model = selected, .efforts = efforts.items } });
 }
 
 /// Versioned native model ids for the local Anthropic-family dialects,
@@ -156,7 +166,7 @@ fn appendNativeAnthropicIds(
 
 /// Concrete Codex model ids from Codex's own model cache, for the picker
 /// when the account fetch has not (yet) supplied them via the catalog.
-fn appendCodexIds(self: *Daemon, arena: std.mem.Allocator, list: *std.ArrayList([]const u8)) !void {
+fn appendCodexIds(self: *Daemon, arena: std.mem.Allocator, list: *std.ArrayList([]const u8), efforts: *std.ArrayList(proto.ModelEfforts)) !void {
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     if (guest_models.codexCachePath(&path_buf, self.environ)) |path| {
         if (Io.Dir.cwd().readFileAlloc(self.io, path, arena, .limited(4 * 1024 * 1024))) |json| {
@@ -164,7 +174,7 @@ fn appendCodexIds(self: *Daemon, arena: std.mem.Allocator, list: *std.ArrayList(
             // list in the catalog; the cache only fills in what it lacks
             // (offline, or before the first fetch lands).
             var cached: std.ArrayList([]const u8) = .empty;
-            try guest_models.appendFromCodexCache(arena, &cached, json);
+            try guest_models.appendFromCodexCache(arena, &cached, efforts, json);
             for (cached.items) |id| {
                 var in_catalog = false;
                 for (self.catalog.items) |m| if (std.mem.eql(u8, m.id, id)) {
@@ -286,7 +296,7 @@ pub fn catalogFetchMain(self: *Daemon) void {
         break :blk self.gpa.alloc(CatalogModel, 0) catch return;
     };
     self.events.push(self.io, .{ .catalog_ready = .{ .models = models, .err = fetch_err } }) catch {
-        for (models) |m| self.gpa.free(m.id);
+        for (models) |m| m.deinit(self.gpa);
         self.gpa.free(models);
     };
 }
@@ -308,11 +318,11 @@ fn fetchCodexCatalogSlot(self: *Daemon, slot: *CatalogFetchSlot) void {
     };
     defer self.gpa.free(models);
     const converted = self.gpa.alloc(CatalogModel, models.len) catch |err| {
-        for (models) |model| self.gpa.free(model.id);
+        for (models) |model| model.deinit(self.gpa);
         slot.err = err;
         return;
     };
-    for (models, 0..) |model, i| converted[i] = .{ .id = model.id };
+    for (models, 0..) |model, i| converted[i] = .{ .id = model.id, .efforts = model.efforts };
     slot.models = converted;
 }
 
@@ -333,7 +343,7 @@ fn fetchAgyCatalogSlot(self: *Daemon, slot: *CatalogFetchSlot) void {
     };
     defer self.gpa.free(models);
     const converted = self.gpa.alloc(CatalogModel, models.len) catch |err| {
-        for (models) |model| self.gpa.free(model.id);
+        for (models) |model| model.deinit(self.gpa);
         slot.err = err;
         return;
     };
@@ -375,7 +385,7 @@ fn fetchCatalog(self: *Daemon) ![]CatalogModel {
 
     var out: std.ArrayList(CatalogModel) = .empty;
     errdefer {
-        for (out.items) |model| self.gpa.free(model.id);
+        for (out.items) |model| model.deinit(self.gpa);
         out.deinit(self.gpa);
     }
     const slots = [_]*CatalogFetchSlot{ &openrouter_slot, &codex_slot, &agy_slot };
@@ -440,7 +450,7 @@ pub fn parseCatalog(gpa: std.mem.Allocator, body: []const u8) ![]CatalogModel {
 
     var out: std.ArrayList(CatalogModel) = .empty;
     errdefer {
-        for (out.items) |model| gpa.free(model.id);
+        for (out.items) |model| model.deinit(gpa);
         out.deinit(gpa);
     }
     for (data.array.items) |entry| {

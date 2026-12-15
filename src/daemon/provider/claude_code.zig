@@ -85,7 +85,7 @@ pub fn systemPromptAppend(arena: std.mem.Allocator, base: []const u8, profile: [
 /// Map Marlin effort onto Claude `--effort`. `auto` means omit the flag.
 /// `none`/`minimal` have no CC equivalent and collapse to `low`.
 pub fn effortFlag(effort: Effort) ?[]const u8 {
-    return switch (effort) {
+    return switch (effort.standard() orelse return null) {
         .auto => null,
         .none, .minimal, .low => "low",
         .medium => "medium",

@@ -2061,9 +2061,9 @@ pub const Daemon = struct {
                 if (self.catalog_thread) |thread| thread.join();
                 self.catalog_thread = null;
                 // Replace the cache (dispatcher owns it now).
-                for (self.catalog.items) |m| self.gpa.free(m.id);
+                for (self.catalog.items) |m| m.deinit(self.gpa);
                 self.catalog.clearRetainingCapacity();
-                for (cr.models) |m| self.catalog.append(self.gpa, m) catch self.gpa.free(m.id);
+                for (cr.models) |m| self.catalog.append(self.gpa, m) catch m.deinit(self.gpa);
                 self.gpa.free(cr.models);
                 self.persistAgyModelsFromCatalog();
                 self.catalog_fetched_at = nowMs(self.io);
@@ -6019,7 +6019,7 @@ pub const Daemon = struct {
         for (self.mcp_logins.items) |job| job.deinit();
         self.mcp_logins.deinit(self.gpa);
 
-        for (self.catalog.items) |m| self.gpa.free(m.id);
+        for (self.catalog.items) |m| m.deinit(self.gpa);
         self.catalog.deinit(self.gpa);
         self.catalog_waiters.deinit(self.gpa);
         // Cancel running turns. Resolve child rendezvous before joining: the
@@ -6112,7 +6112,7 @@ pub const Daemon = struct {
             .turn_activity => |value| self.gpa.free(value.line),
             .turn_awaiting => |value| self.gpa.free(value.line),
             .catalog_ready => |value| {
-                for (value.models) |model| self.gpa.free(model.id);
+                for (value.models) |model| model.deinit(self.gpa);
                 self.gpa.free(value.models);
             },
             .recap_ready => |value| self.gpa.free(value.text),

@@ -127,7 +127,7 @@ test "Codex catalog parses, filters, deduplicates, and sorts model ids" {
     , .{});
     const models = try codex.parseModels(gpa, value);
     defer {
-        for (models) |model| gpa.free(model.id);
+        for (models) |model| model.deinit(gpa);
         gpa.free(models);
     }
 
@@ -135,6 +135,36 @@ test "Codex catalog parses, filters, deduplicates, and sorts model ids" {
     try std.testing.expectEqualStrings("codex/fallback-only", models[0].id);
     try std.testing.expectEqualStrings("codex/gpt-5.3-codex", models[1].id);
     try std.testing.expectEqualStrings("codex/zeta-model", models[2].id);
+}
+
+test "Codex model list preserves provider-defined effort order and ignores malformed or duplicate levels" {
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const body = try std.json.Stringify.valueAlloc(alloc, .{ .data = .{
+        .{ .model = "gpt-6.3-astra", .supportedReasoningEfforts = .{
+            .{ .reasoningEffort = "high" },
+            .{ .reasoningEffort = "ultra" },
+            .{ .reasoningEffort = "ULTRA" },
+            .{ .reasoningEffort = "auto" },
+            .{ .reasoningEffort = "persistent" },
+            .{ .reasoningEffort = "future-level" },
+            .{ .reasoningEffort = "invalid\\nlevel" },
+            .{ .reasoningEffort = 3 },
+        } },
+        .{ .model = "other", .supportedReasoningEfforts = false },
+    } }, .{});
+    const models = try codex.parseModels(gpa, try std.json.parseFromSliceLeaky(std.json.Value, alloc, body, .{}));
+    defer {
+        for (models) |model| model.deinit(gpa);
+        gpa.free(models);
+    }
+    _ = arena.reset(.free_all);
+    const expected = [_][]const u8{ "high", "ultra", "persistent", "future-level" };
+    try std.testing.expectEqual(expected.len, models[0].efforts.len);
+    for (models[0].efforts, expected) |*level, name| try std.testing.expectEqualStrings(name, level.name());
+    try std.testing.expectEqual(0, models[1].efforts.len);
 }
 
 test "Codex catalog query uses app-server model list" {
@@ -173,7 +203,7 @@ test "Codex catalog query uses app-server model list" {
     try env.put("PATH", "/usr/bin:/bin");
     const models = try codex.fetchModels(gpa, io, &env, null);
     defer {
-        for (models) |model| gpa.free(model.id);
+        for (models) |model| model.deinit(gpa);
         gpa.free(models);
     }
     try std.testing.expectEqual(@as(usize, 1), models.len);

@@ -58,7 +58,7 @@ pub fn permissionProfile(full_tools: bool, auto_approve: bool) []const u8 {
 /// Muse's effort names, or null to keep its own default. Meta's provider
 /// does not accept `none`.
 pub fn reasoningEffort(effort: Effort) ?[]const u8 {
-    return switch (effort) {
+    return switch (effort.standard() orelse return null) {
         .auto => null,
         .none, .minimal => "minimal",
         .low => "low",

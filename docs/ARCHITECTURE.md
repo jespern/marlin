@@ -187,7 +187,11 @@ into the binary. `/compact`, `/sandbox`, session `/network`, and Marlin
 tool dispatch are native-only; a guest session that receives them must
 refuse at the protocol, not start a turn and fail with an internal name.
 `/effort` is the exception that still applies: Marlin forwards it to the guest
-when that guest/model supports the selected value.
+when that guest/model supports the selected value. For named Codex models
+the picker uses the ordered effort levels in the daemon's model catalog.
+Typing `/effort ultra` before opening the picker also requests the catalog.
+The selection applies only if the same session and model are still active
+when the reply arrives. `auto` leaves the choice to the provider.
 
 `/new` is native. Guest is opt-in. `/model` **may cross the wall** on a
 live session: that is a regime change for the *next* turn, not a new

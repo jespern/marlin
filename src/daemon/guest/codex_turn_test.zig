@@ -205,6 +205,7 @@ test "Git defaults and saved project roots select the vendor sandbox on fresh an
         \\        result = {"thread": {"id": "project-thread"}}
         \\    elif method == "turn/start":
         \\        assert params["permissions"] == ("marlin_project" if expected["scoped"] else None)
+        \\        assert params["effort"] == ("ultra" if expected["saved"] else None)
         \\        result = {"turn": {"id": "project-turn"}}
         \\    if result is not None:
         \\        print(json.dumps({"id": request["id"], "result": result}), flush=True)
@@ -253,6 +254,7 @@ test "Git defaults and saved project roots select the vendor sandbox on fresh an
                 .endpoint = .{ .url = "", .bearer = null, .model = "default", .backend = .{ .guest = .codex } },
                 .cfg = config.defaults(),
                 .tool_environ = &env,
+                .effort = if (turn == 0) .auto else @import("../../core/effort.zig").Effort.fromName("ultra").?,
                 .tool_profile = tool_profile,
                 .approval_mode = mode,
             }, "use the saved project roots", &.{});

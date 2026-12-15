@@ -783,7 +783,7 @@ pub const Store = struct {
         bindInt(stmt, 2, created_at);
         bindText(stmt, 3, cwd);
         bindText(stmt, 4, model);
-        bindText(stmt, 5, @tagName(effort));
+        bindText(stmt, 5, effort.name());
         bindText(stmt, 6, @tagName(mode));
         try stepDone(stmt);
     }
@@ -838,7 +838,7 @@ pub const Store = struct {
         bindInt(stmt, 3, created_at);
         bindText(stmt, 4, cwd);
         bindText(stmt, 5, model);
-        bindText(stmt, 6, @tagName(effort));
+        bindText(stmt, 6, effort.name());
         bindInt(stmt, 7, @bitCast(parent_sid));
         bindText(stmt, 8, "task_child");
         if (parent_block_id) |bid| bindInt(stmt, 9, @bitCast(bid)) else bindNull(stmt, 9);
@@ -1645,7 +1645,7 @@ pub const Store = struct {
     pub fn setSessionEffort(self: Store, id: u64, effort: Effort) Error!void {
         const stmt = try self.prepare("UPDATE sessions SET effort=? WHERE id=?");
         defer finalize(stmt);
-        bindText(stmt, 1, @tagName(effort));
+        bindText(stmt, 1, effort.name());
         bindInt(stmt, 2, @bitCast(id));
         try stepDone(stmt);
     }
@@ -1932,7 +1932,7 @@ pub const Store = struct {
             .title = title,
             .cwd = cwd,
             .model = model,
-            .effort = Effort.parse(columnText(stmt, 8)) orelse .auto,
+            .effort = Effort.fromName(columnText(stmt, 8)) orelse .auto,
             .status = status,
             .created_at = c.sqlite3_column_int64(stmt, 10),
             .archived = c.sqlite3_column_int64(stmt, 11) != 0,
@@ -2168,7 +2168,7 @@ pub const Store = struct {
             .title = try self.dupeCol(stmt, 4),
             .cwd = try self.dupeCol(stmt, 5),
             .model = try self.dupeCol(stmt, 6),
-            .effort = Effort.parse(columnText(stmt, 7)) orelse .auto,
+            .effort = Effort.fromName(columnText(stmt, 7)) orelse .auto,
             .status = try self.dupeCol(stmt, 8),
             .tokens_in = @intCast(c.sqlite3_column_int64(stmt, 9)),
             .tokens_out = @intCast(c.sqlite3_column_int64(stmt, 10)),

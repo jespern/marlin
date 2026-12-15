@@ -100,6 +100,23 @@ fn expectQueryPlanUses(store: Store, comptime sql: [:0]const u8, bindings: []con
     try std.testing.expect(found);
 }
 
+test "model-defined effort survives session restore and list" {
+    const gpa = std.testing.allocator;
+    var store = try Store.open(gpa, null);
+    defer store.close();
+    try store.createSession(42, 0, "/tmp", "codex/gpt-6.3-astra", Effort.fromName("ultra").?);
+    const session = try store.getSession(42);
+    defer store.freeSession(session);
+    try std.testing.expectEqualStrings("ultra", session.effort.name());
+    try store.setSessionEffort(42, Effort.fromName("persistent").?);
+    const sessions = try store.listSessions(false);
+    defer {
+        for (sessions) |row| row.deinit(gpa);
+        gpa.free(sessions);
+    }
+    try std.testing.expectEqualStrings("persistent", sessions[0].effort.name());
+}
+
 test "session + block round trip (in-memory)" {
     const gpa = std.testing.allocator;
     var store = try Store.open(gpa, null);

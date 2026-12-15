@@ -530,14 +530,13 @@ pub fn runCommand(self: *App, cmd: []const u8) void {
     } else if (std.mem.eql(u8, head, "/effort")) {
         const value = it.rest();
         if (value.len == 0) {
+            self.pending_effort = null;
             self.openPicker(.effort);
+            if (proto.guestBackend(self.view.model.items) == .codex and !self.catalog_loading)
+                self.requestModelCatalog();
             return;
         }
-        const selected = proto.ReasoningEffort.parse(value) orelse {
-            self.setNotice("unknown effort {s} — use auto, none, minimal, low, medium, high, xhigh, or max", .{value});
-            return;
-        };
-        self.applyEffort(selected);
+        self.requestEffort(value);
     } else if (std.mem.eql(u8, head, "/profile") or std.mem.eql(u8, head, "/meditate")) {
         const shortcut = std.mem.eql(u8, head, "/meditate");
         if (!shortcut and std.mem.eql(u8, std.mem.trim(u8, it.rest(), " \t"), "model")) {

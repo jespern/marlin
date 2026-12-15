@@ -4,36 +4,67 @@
 
 const std = @import("std");
 
-pub const Effort = enum {
-    auto,
-    none,
-    minimal,
-    low,
-    medium,
-    high,
-    xhigh,
-    max,
+/// Sessions, jobs and wire messages copy effort by value. Own the short
+/// provider token inline so it survives catalog replacement and arena teardown.
+pub const Effort = struct {
+    bytes: [32]u8,
 
-    pub const choices = [_][]const u8{
-        "auto",
-        "none",
-        "minimal",
-        "low",
-        "medium",
-        "high",
-        "xhigh",
-        "max",
+    pub const Standard = enum { auto, none, minimal, low, medium, high, xhigh, max };
+    pub const choices: [std.meta.tags(Standard).len][]const u8 = blk: {
+        var names: [std.meta.tags(Standard).len][]const u8 = undefined;
+        for (std.meta.tags(Standard), 0..) |tag, i| names[i] = @tagName(tag);
+        break :blk names;
     };
 
+    pub const auto = fromName("auto").?;
+    pub const none = fromName("none").?;
+    pub const minimal = fromName("minimal").?;
+    pub const low = fromName("low").?;
+    pub const medium = fromName("medium").?;
+    pub const high = fromName("high").?;
+    pub const xhigh = fromName("xhigh").?;
+    pub const max = fromName("max").?;
+
+    /// Only the shared vocabulary is valid without a provider catalog.
     pub fn parse(value: []const u8) ?Effort {
-        for (std.meta.tags(Effort)) |effort| {
-            if (std.ascii.eqlIgnoreCase(value, @tagName(effort))) return effort;
+        for (choices) |choice| {
+            if (std.ascii.eqlIgnoreCase(value, choice)) return fromName(choice);
         }
         return null;
     }
 
-    pub fn providerValue(self: Effort) ?[]const u8 {
-        return if (self == .auto) null else @tagName(self);
+    pub fn fromName(value: []const u8) ?Effort {
+        var result: Effort = .{ .bytes = @splat(0) };
+        if (value.len == 0 or value.len > result.bytes.len) return null;
+        for (value) |c| if (!std.ascii.isAlphanumeric(c) and c != '_' and c != '-') return null;
+        @memcpy(result.bytes[0..value.len], value);
+        return result;
+    }
+
+    pub fn name(self: *const Effort) []const u8 {
+        return std.mem.sliceTo(&self.bytes, 0);
+    }
+
+    pub fn standard(self: *const Effort) ?Standard {
+        return std.meta.stringToEnum(Standard, self.name());
+    }
+
+    pub fn providerValue(self: *const Effort) ?[]const u8 {
+        return if (self.standard() == .auto) null else self.name();
+    }
+
+    pub fn jsonStringify(self: Effort, writer: anytype) !void {
+        try writer.write(self.name());
+    }
+
+    pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) !Effort {
+        const value = try std.json.innerParse([]const u8, allocator, source, options);
+        return fromName(value) orelse error.InvalidEnumTag;
+    }
+
+    pub fn jsonParseFromValue(_: std.mem.Allocator, value: std.json.Value, _: std.json.ParseOptions) !Effort {
+        if (value != .string) return error.UnexpectedToken;
+        return fromName(value.string) orelse error.InvalidEnumTag;
     }
 };
 
@@ -68,7 +99,7 @@ pub fn formatModelLabel(arena: std.mem.Allocator, raw: []const u8) ![]const u8 {
 
 fn isEffortSuffix(s: []const u8) bool {
     const e = Effort.parse(s) orelse return false;
-    return switch (e) {
+    return switch (e.standard().?) {
         .minimal, .low, .medium, .high, .xhigh => true,
         .auto, .none, .max => false,
     };

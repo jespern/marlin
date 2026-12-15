@@ -1372,6 +1372,67 @@ test "council Done refuses an empty roster without closing the picker" {
     try std.testing.expectEqualStrings("choose at least one model before Done", app.notice.items);
 }
 
+test "/effort loads Codex levels, preserves selection and sends advertised names" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var output: std.Io.Writer.Allocating = .init(gpa);
+    defer output.deinit();
+    var conn: attach.Conn = undefined;
+    conn.gpa = gpa;
+    conn.writer = &output.writer;
+    var app = App{ .gpa = gpa, .io = threaded.io(), .conn = &conn, .view = .{ .sid = 1, .editor = Editor.init(gpa) } };
+    defer app.deinit();
+    const astra = "codex/gpt-6.3-astra";
+    app.setModelStr(astra);
+    app.view.effort = .high;
+    app.runCommand("/effort");
+    try std.testing.expect(app.catalog_loading);
+    const line = try proto.encode(gpa, .{ .model_list_result = .{
+        .models = .{ astra, "codex/other" },
+        .efforts = .{
+            .{ .model = astra, .levels = .{ "high", "ultra", "persistent", "future-level" } },
+            .{ .model = "codex/other", .levels = .{ "low", "medium" } },
+        },
+    } });
+    const saved = try gpa.dupe(u8, line);
+    defer gpa.free(saved);
+    app.handleDaemonLine(line);
+    try std.testing.expectEqual(@as(?usize, 1), app.picker);
+    try std.testing.expectEqual(@as(usize, 5), app.pickerSource().len);
+    try std.testing.expectEqualStrings("auto", app.pickerSource()[0]);
+    try std.testing.expectEqualStrings("ultra", app.pickerSource()[2]);
+    app.applyPickerItem(app.pickerSource()[2]);
+    try std.testing.expectEqualStrings("ultra", app.pickerCurrent());
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), "\"effort\":\"ultra\"") != null);
+    app.runCommand("/effort PERSISTENT");
+    try std.testing.expectEqualStrings("persistent", app.pickerCurrent());
+    app.runCommand("/effort future-level");
+    try std.testing.expectEqualStrings("future-level", app.pickerCurrent());
+    app.setModelStr("codex/other");
+    try std.testing.expectEqual(@as(usize, 3), app.pickerSource().len);
+    const before = output.written().len;
+    app.runCommand("/effort ultra");
+    try std.testing.expectEqual(before, output.written().len);
+    app.handleDaemonLine(try proto.encode(gpa, .{ .model_list_result = .{ .models = .{astra} } }));
+    try std.testing.expectEqual(proto.ReasoningEffort.choices.len, app.pickerSource().len);
+
+    // Direct commands on a reattached session can precede the first /model.
+    app.closePicker();
+    app.setModelStr(astra);
+    app.handleDaemonLine(try proto.encode(gpa, .{ .model_list_result = .{ .models = [_][]const u8{} } }));
+    app.runCommand("/effort ultra");
+    try std.testing.expect(app.catalog_loading);
+    app.handleDaemonLine(try gpa.dupe(u8, saved));
+    try std.testing.expectEqualStrings("ultra", app.view.effort.name());
+    app.handleDaemonLine(try proto.encode(gpa, .{ .model_list_result = .{ .models = [_][]const u8{} } }));
+    app.runCommand("/effort persistent");
+    app.view.sid += 1;
+    const after_switch = output.written().len;
+    app.handleDaemonLine(try gpa.dupe(u8, saved));
+    try std.testing.expectEqual(after_switch, output.written().len);
+}
+
 test "/effort opens the shared selector vocabulary" {
     const gpa = std.testing.allocator;
     var threaded: std.Io.Threaded = .init(gpa, .{});

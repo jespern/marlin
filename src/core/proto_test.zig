@@ -501,13 +501,14 @@ test "status err_text is additive: absent from old daemons, carried when set" {
     try std.testing.expectEqualStrings("claude code error: Not logged in", carried.status.err_text.?);
 }
 
-test "model catalog pricing round trips and remains optional" {
+test "model catalog pricing and effort levels round trip and remain optional" {
     const gpa = std.testing.allocator;
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
 
     const original: DaemonMsg = .{ .model_list_result = .{
-        .models = &.{"openrouter/example/model"},
+        .models = &.{ "openrouter/example/model", "codex/gpt-6.3-astra" },
+        .efforts = &.{.{ .model = "codex/gpt-6.3-astra", .levels = &.{ .high, ReasoningEffort.fromName("ultra").? } }},
         .pricing = &.{.{
             .model = "openrouter/example/model",
             .input_per_million = 3,
@@ -522,11 +523,13 @@ test "model catalog pricing round trips and remains optional" {
     try std.testing.expectEqual(@as(?f64, 3), back.model_list_result.pricing[0].input_per_million);
     try std.testing.expectEqual(@as(?f64, 15), back.model_list_result.pricing[0].output_per_million);
     try std.testing.expect(back.model_list_result.pricing[0].tiered);
+    try std.testing.expectEqualStrings("ultra", back.model_list_result.efforts[0].levels[1].name());
 
     const legacy = try decode(DaemonMsg, arena_state.allocator(),
         \\{"model_list_result":{"models":["openrouter/legacy/model"]}}
     );
     try std.testing.expectEqual(@as(usize, 0), legacy.model_list_result.pricing.len);
+    try std.testing.expectEqual(0, legacy.model_list_result.efforts.len);
 }
 
 test "provider setup keeps credentials client to daemon and never echoes them" {

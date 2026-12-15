@@ -1588,7 +1588,7 @@ test "model_list queues concurrent waiters while a catalog fetch is already runn
     daemon.clients_mutex = .init;
     daemon.catalog = .empty;
     defer {
-        for (daemon.catalog.items) |m| gpa.free(m.id);
+        for (daemon.catalog.items) |m| m.deinit(gpa);
         daemon.catalog.deinit(gpa);
     }
     daemon.catalog_fetched_at = 0;
@@ -1623,7 +1623,10 @@ test "model_list queues concurrent waiters while a catalog fetch is already runn
 
     // When catalog_ready lands, every queued waiter receives the full catalog.
     const fetched = try gpa.alloc(daemon_mod.CatalogModel, 1);
-    fetched[0] = .{ .id = try gpa.dupe(u8, "openrouter/example/neon") };
+    fetched[0] = .{
+        .id = try gpa.dupe(u8, "codex/gpt-6.3-astra"),
+        .efforts = try gpa.dupe(proto.ReasoningEffort, &.{ .high, proto.ReasoningEffort.fromName("ultra").? }),
+    };
     try daemon.handleEvent(.{ .catalog_ready = .{ .models = fetched, .err = null } });
     try std.testing.expect(!daemon.catalog_fetching);
     try std.testing.expectEqual(@as(usize, 0), daemon.catalog_waiters.items.len);
@@ -1635,7 +1638,9 @@ test "model_list queues concurrent waiters while a catalog fetch is already runn
         defer gpa.free(line.bytes);
         const msg = try proto.decode(proto.DaemonMsg, arena.allocator(), line.bytes);
         try std.testing.expectEqual(@as(usize, 1), msg.model_list_result.models.len);
-        try std.testing.expectEqualStrings("openrouter/example/neon", msg.model_list_result.models[0]);
+        try std.testing.expectEqualStrings("codex/gpt-6.3-astra", msg.model_list_result.models[0]);
+        try std.testing.expectEqualStrings(msg.model_list_result.models[0], msg.model_list_result.efforts[0].model);
+        try std.testing.expectEqualStrings("ultra", msg.model_list_result.efforts[0].levels[1].name());
         try std.testing.expect(client.outbox.tryPop(io) == null);
     }
 }
@@ -1677,7 +1682,7 @@ test "model_list refresh bypasses a fresh catalog cache" {
     daemon.clients_mutex = .init;
     daemon.catalog = .empty;
     defer {
-        for (daemon.catalog.items) |m| gpa.free(m.id);
+        for (daemon.catalog.items) |m| m.deinit(gpa);
         daemon.catalog.deinit(gpa);
     }
     try daemon.catalog.append(gpa, .{ .id = try gpa.dupe(u8, "openrouter/example/old") });
