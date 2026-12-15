@@ -67,6 +67,12 @@ Agents can also display PNG/JPEG files inline in the transcript via
 `show_image`; clicking an inline image (or tapping it on the phone) opens it
 full size.
 
+In the TUI, hover over a file link to see its path in the status line.
+Click to copy the full path to your terminal clipboard (OSC 52), including
+over SSH if your terminal allows it. The copy leaves out the line number
+so you can paste the path into a command. Drag to select text as usual,
+or Ctrl/Cmd-click to open the link.
+
 Agents can talk to each other across sessions, whatever model each runs:
 ask one to "check with the Codex session in ~/Work/api" and it can list the
 other sessions, read one's recent transcript, message it, and wait for its

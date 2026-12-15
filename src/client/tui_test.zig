@@ -3045,6 +3045,83 @@ test "link spans attach OSC 8 metadata to rendered cells" {
     try std.testing.expectEqualStrings("", win.readCell(0, 0).?.link.uri);
 }
 
+test "file links preview and copy their path while drags select the visible label" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    var output: std.Io.Writer.Allocating = .init(gpa);
+    defer output.deinit();
+    var vx = try vaxis.init(threaded.io(), gpa, &env, .{});
+    defer vx.deinit(gpa, &output.writer);
+    try vx.resize(gpa, &output.writer, .{ .rows = 12, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+    var conn: attach.Conn = undefined;
+    conn.sandbox_available = false;
+    conn.network_filtering = false;
+    conn.network_configured = false;
+    conn.otel_enabled = false;
+    conn.otel_content = false;
+    var app = App{ .gpa = gpa, .io = threaded.io(), .conn = &conn, .view = .{ .sid = 1, .editor = Editor.init(gpa) } };
+    defer app.deinit();
+    app.applyBlock(.{ .id = 1, .session_id = 1, .turn_id = 1, .seq = 1, .ts = 1, .body = .{ .assistant_msg = .{ .text = "See [notes](</My Files/notes.md:42>)" } } });
+    var frame = std.heap.ArenaAllocator.init(gpa);
+    defer frame.deinit();
+    const arena = frame.allocator();
+    var verdicts = TransportVerdicts{};
+    try draw(&app, &vx, arena);
+    try vx.render(&output.writer);
+    const row = try paintedRow(arena, vx.window(), 1);
+    try std.testing.expect(std.mem.indexOf(u8, row, "See notes") != null);
+    try std.testing.expect(std.mem.indexOf(u8, row, "/My Files") == null);
+    const col = for (0..80) |x| {
+        if (vx.window().readCell(@intCast(x), 1).?.link.uri.len > 0) break x;
+    } else return error.MissingFileLink;
+    var mouse = vaxis.Mouse{ .row = 1, .col = @intCast(col), .button = .none, .mods = .{}, .type = .motion };
+    try dispatchEvent(&app, &vx, undefined, gpa, .{ .mouse = mouse }, &verdicts);
+    try draw(&app, &vx, arena);
+    try std.testing.expect(std.mem.indexOf(u8, try paintedRow(arena, vx.window(), 11), "/My Files/notes.md") != null);
+    try dispatchEvent(&app, &vx, undefined, gpa, .mouse_leave, &verdicts);
+    try draw(&app, &vx, arena);
+    try std.testing.expect(std.mem.indexOf(u8, try paintedRow(arena, vx.window(), 11), "/My Files") == null);
+
+    mouse.type = .press;
+    mouse.button = .left;
+    try dispatchEvent(&app, &vx, undefined, gpa, .{ .mouse = mouse }, &verdicts);
+    try draw(&app, &vx, arena);
+    try vx.render(&output.writer);
+    mouse.type = .release;
+    mouse.button = .none;
+    try dispatchEvent(&app, &vx, undefined, gpa, .{ .mouse = mouse }, &verdicts);
+    try std.testing.expect(!app.view.copy_pending and app.view.sel_anchor == null);
+    const start = output.written().len;
+    try app.flushFileCopy(&vx, &output.writer, arena);
+    try std.testing.expectEqualStrings("\x1b]52;c;L015IEZpbGVzL25vdGVzLm1k\x1b\\", output.written()[start..]);
+    try std.testing.expectEqualStrings("copied file path", app.notice.items);
+
+    // A redraw can put a different destination under the same label.
+    mouse.type = .press;
+    mouse.button = .left;
+    try dispatchEvent(&app, &vx, undefined, gpa, .{ .mouse = mouse }, &verdicts);
+    var changed = vx.window().readCell(@intCast(col), 1).?;
+    changed.link.uri = "file:///other";
+    vx.window().writeCell(@intCast(col), 1, changed);
+    try vx.render(&output.writer);
+    mouse.type = .release;
+    try dispatchEvent(&app, &vx, undefined, gpa, .{ .mouse = mouse }, &verdicts);
+    try std.testing.expect(!app.file_copy_pending);
+
+    mouse.type = .press;
+    mouse.button = .left;
+    try dispatchEvent(&app, &vx, undefined, gpa, .{ .mouse = mouse }, &verdicts);
+    mouse.type = .drag;
+    mouse.col += 2;
+    try dispatchEvent(&app, &vx, undefined, gpa, .{ .mouse = mouse }, &verdicts);
+    mouse.type = .release;
+    try dispatchEvent(&app, &vx, undefined, gpa, .{ .mouse = mouse }, &verdicts);
+    try std.testing.expect(app.view.copy_pending and !app.file_copy_pending);
+}
+
 test "ctrl or command click resolves the OSC 8 link under the pointer" {
     const gpa = std.testing.allocator;
     var screen = try vaxis.Screen.init(gpa, .{ .rows = 2, .cols = 32, .x_pixel = 0, .y_pixel = 0 });

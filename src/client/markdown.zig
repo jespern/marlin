@@ -92,6 +92,21 @@ pub fn localFileUri(arena: std.mem.Allocator, raw_target: []const u8) !?[]const 
     return uri.items;
 }
 
+/// Extract the filesystem path only. Decoding can expose control characters
+/// that were safe in an OSC 8 URI but must never reach the status line.
+pub fn fileLinkPath(arena: std.mem.Allocator, target: []const u8) !?[]const u8 {
+    if (!std.mem.startsWith(u8, target, "file://")) return null;
+    const uri = std.Uri.parse(target) catch return null;
+    const path = try uri.path.toRawMaybeAlloc(arena);
+    if (!std.mem.startsWith(u8, path, "/")) return null;
+    const view = std.unicode.Utf8View.init(path) catch return null;
+    var it = view.iterator();
+    while (it.nextCodepoint()) |cp| {
+        if (cp < 0x20 or (cp >= 0x7f and cp <= 0x9f)) return null;
+    }
+    return path;
+}
+
 fn fileUri(arena: std.mem.Allocator, target: []const u8) !?[]const u8 {
     if (!std.mem.startsWith(u8, target, "file://")) return null;
     // Require a non-empty path after `file://` (`file:///…` or `file://host/…`).

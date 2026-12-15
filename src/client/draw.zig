@@ -9,6 +9,7 @@ const proto = @import("../core/proto.zig");
 const block = @import("../core/block.zig");
 const daybreak = @import("daybreak.zig");
 const render = @import("render.zig");
+const markdown = @import("markdown.zig");
 const top_view = @import("top.zig");
 const shell_tab = @import("shell_tab.zig");
 const layout_mod = @import("layout.zig");
@@ -1826,9 +1827,24 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
     }
     drawUiAnimation(app, win);
     if (!app.screensaver_active) {
+        if (try hoveredFilePath(app, win, arena)) |path| {
+            const label = try top_view.truncateLeft(arena, path, w - 2);
+            app.ctx_hit = null;
+            app.approval_hit = null;
+            status_win.fill(.{ .style = Palette.status_bar });
+            _ = status_win.printSegment(.{ .text = label, .style = Palette.status_notice }, .{ .col_offset = 1, .wrap = .none });
+            return;
+        }
         if (hovered_timestamp) |timestamp|
             try drawTimestampOverlay(win, arena, timestamp_row, timestamp);
     }
+}
+
+fn hoveredFilePath(app: *const App, win: vaxis.Window, arena: std.mem.Allocator) !?[]const u8 {
+    if (app.view.sel_dragging) return null;
+    const mouse = app.hover_mouse orelse return null;
+    const uri = tui.linkUriAtMouse(win, mouse) orelse return null;
+    return markdown.fileLinkPath(arena, uri);
 }
 
 pub fn drawTimestampOverlay(win: vaxis.Window, arena: std.mem.Allocator, row: u16, timestamp: i64) !void {

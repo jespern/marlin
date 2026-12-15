@@ -684,6 +684,8 @@ pub const App = struct {
     /// Mouse protocols carry Ctrl but not Command/Super. Kitty keyboard events
     /// let us bridge that modifier to the following mouse press.
     link_super_held: bool = false,
+    pressed_file_link: std.ArrayList(u8) = .empty,
+    file_copy_pending: bool = false,
     voice_rt: VoiceRt = .{},
     /// The focused session's complete client-side view. Everything that is
     /// per-session lives there so a switch (or, later, a second pane) moves
@@ -1050,6 +1052,7 @@ pub const App = struct {
         self.notification_body.deinit(self.gpa);
         self.pending_new_cwd.deinit(self.gpa);
         self.local.deinit(self.gpa);
+        self.pressed_file_link.deinit(self.gpa);
         self.clipboard_pending.deinit(self.gpa);
         self.clipboard_desc.deinit(self.gpa);
         self.home.deinit(self.gpa);
@@ -3534,6 +3537,21 @@ pub const App = struct {
     pub const handleVoiceEvent = voice_ui.handleVoiceEvent;
     pub const handleVoiceKey = voice_ui.handleVoiceKey;
 
+    pub fn flushFileCopy(self: *App, vx: *vaxis.Vaxis, writer: *std.Io.Writer, arena: std.mem.Allocator) !void {
+        if (!self.file_copy_pending) return;
+        self.file_copy_pending = false;
+        defer self.pressed_file_link.clearRetainingCapacity();
+        const path = try markdown.fileLinkPath(arena, self.pressed_file_link.items) orelse {
+            self.setNotice("cannot copy this file path", .{});
+            return;
+        };
+        vx.copyToSystemClipboard(writer, path, arena) catch {
+            self.setNotice("clipboard copy failed", .{});
+            return;
+        };
+        self.setNotice("copied file path", .{});
+    }
+
     pub fn stageClipboard(self: *App, text: []const u8) void {
         if (text.len == 0) {
             self.setNotice("last tool output is empty", .{});
@@ -5577,19 +5595,24 @@ pub const TransportVerdicts = struct {
 /// Mouse tracking prevents some terminals from handling OSC 8 activation
 /// themselves. Ctrl/Command+left-click is therefore handled by Marlin using
 /// the link metadata already painted into the current Vaxis screen.
-pub fn linkUriAtMouse(win: vaxis.Window, mouse: vaxis.Mouse) ?[]const u8 {
+pub fn linkUriAtMouse(win: anytype, mouse: vaxis.Mouse) ?[]const u8 {
     if (mouse.col < 0 or mouse.row < 0) return null;
     const col: u16 = @intCast(mouse.col);
     const row: u16 = @intCast(mouse.row);
     if (col >= win.width or row >= win.height) return null;
-    const uri = (win.readCell(col, row) orelse return null).link.uri;
+    // During draw, use the live window. Between frames only screen_last owns
+    // its strings. Index in usize since InternalScreen.readCell uses u16.
+    const uri = if (@TypeOf(win) == vaxis.Window)
+        (win.readCell(col, row) orelse return null).link.uri
+    else
+        win.buf[@as(usize, row) * win.width + col].uri.items;
     if (!std.mem.startsWith(u8, uri, "https://") and
         !std.mem.startsWith(u8, uri, "http://") and
         !std.mem.startsWith(u8, uri, "file://")) return null;
     return uri;
 }
 
-pub fn linkAtMouse(win: vaxis.Window, mouse: vaxis.Mouse, super_held: bool) ?[]const u8 {
+pub fn linkAtMouse(win: anytype, mouse: vaxis.Mouse, super_held: bool) ?[]const u8 {
     if (mouse.type != .press or mouse.button != .left or (!mouse.mods.ctrl and !super_held)) return null;
     return linkUriAtMouse(win, mouse);
 }
@@ -5699,18 +5722,30 @@ pub fn dispatchEvent(
         .mouse => |m| {
             app.presence_last_activity_ms = nowWallMs(app.io);
             if (app.screensaver_active) return;
+            if (m.type == .press or m.type == .drag) app.pressed_file_link.clearRetainingCapacity();
             if (m.row < app.tabBarRows() and m.button == .left) return handleMouse(app, m);
             if (app.local.state != null) return app.local.mouse(app, m);
             if (shell_tab.mouse(app, m)) return;
             app.hover_mouse = if (m.type == .motion and m.button == .none) m else null;
-            vx.setMouseShape(if (linkUriAtMouse(vx.window(), m) != null or (app.image_view_len == 0 and app.imageAtMouse(m) != null) or app.ctxHitAtMouse(m) or app.statusHitAtMouse(app.approval_hit, m)) .pointer else .default);
-            if (linkAtMouse(vx.window(), m, app.link_super_held)) |uri| {
+            const link = linkUriAtMouse(&vx.screen_last, m);
+            vx.setMouseShape(if (link != null or (app.image_view_len == 0 and app.imageAtMouse(m) != null) or app.ctxHitAtMouse(m) or app.statusHitAtMouse(app.approval_hit, m)) .pointer else .default);
+            if (linkAtMouse(&vx.screen_last, m, app.link_super_held)) |uri| {
                 openExternalLink(app, uri);
                 return;
             }
+            const selecting = app.view.sel_dragging;
             handleMouse(app, m);
+            // A plain click is a selection that ended on its starting cell.
+            // Compare the URI too, since streamed output can move under it.
+            if (m.type == .press and m.button == .left and !m.mods.shift and !m.mods.alt and app.view.sel_dragging) {
+                const uri = link orelse return;
+                if (std.mem.startsWith(u8, uri, "file://")) try app.pressed_file_link.appendSlice(gpa, uri);
+            } else if (m.type == .release and selecting and app.view.sel_anchor == null and app.pressed_file_link.items.len > 0) {
+                app.file_copy_pending = std.mem.eql(u8, app.pressed_file_link.items, link orelse "");
+            }
         },
         .mouse_leave => {
+            app.pressed_file_link.clearRetainingCapacity();
             app.hover_mouse = null;
             vx.setMouseShape(.default);
         },
@@ -5720,6 +5755,7 @@ pub fn dispatchEvent(
             app.presence_last_activity_ms = nowWallMs(app.io);
         },
         .focus_out => {
+            app.pressed_file_link.clearRetainingCapacity();
             app.hover_mouse = null;
             app.terminal_focused = false;
         },
@@ -6645,6 +6681,7 @@ pub fn run(
             // that requested it has finished on a background host.
             for (ws.hosts.items) |h| {
                 const owner = &h.app;
+                try owner.flushFileCopy(&vx, writer, frame_arena.allocator());
                 if (owner.clipboard_pending.items.len == 0) continue;
                 var copied = true;
                 vx.copyToSystemClipboard(

@@ -371,3 +371,13 @@ test "markdown HTTP(S) links reject control bytes and C1 ST to block OSC 8 injec
     try std.testing.expectEqual(@as(usize, 1), ok.links.len);
     try std.testing.expect(render.allowedLinkUri(ok.links[0].uri));
 }
+
+test "file link paths decode once, omit line references and reject terminal controls" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("/a #1/ø%20.zig", (try markdown.fileLinkPath(a, "file://victory.local/a%20%231/%C3%B8%2520.zig#L12-L15")).?);
+    for ([_][]const u8{ "https://example.com/p", "file://host", "file:///x%0Ay", "file:///x%1B", "file:///x%C2%9C", "file:///x%FF" }) |uri| {
+        try std.testing.expect(try markdown.fileLinkPath(a, uri) == null);
+    }
+}
