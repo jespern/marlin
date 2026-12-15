@@ -8750,18 +8750,21 @@ test "guest status separates gauges from live actions, hides expired and clipped
     } }));
     try draw(&app, &vx, arena);
     const line = try paintedRow(arena, vx.window(), 11);
-    for ([_][]const u8{ "◇ codex/default", "ctx 42%", "b:/W/marlin", "●1", "!1", "5h ┄┄┄┄┄┄", "7d ━━━━━┄" }) |label|
+    for ([_][]const u8{ "◇ codex/default", "ctx 42%", "b:/W/marlin", "!1", "5h ┄┄┄┄┄┄", "7d ━━━━━┄" }) |label|
         try std.testing.expect(std.mem.indexOf(u8, line, label) != null);
-    for ([_][]const u8{ "⊘", "⛨", "83%", "running", "approval" }) |label|
+    for ([_][]const u8{ "⊘", "⛨", "83%", "running", "approval", "●1" }) |label|
         try std.testing.expect(std.mem.indexOf(u8, line, label) == null);
     app.hover_mouse = .{ .type = .motion, .button = .none, .mods = .{}, .row = 11, .col = 78 };
     try draw(&app, &vx, arena);
     try std.testing.expect(std.mem.indexOf(u8, try paintedRow(arena, vx.window(), 10), "83% used · resets") != null);
     app.hover_mouse = null;
-    const running_hit = app.running_hit.?;
-    handleMouse(&app, .{ .type = .press, .button = .left, .mods = .{}, .row = 11, .col = @intCast(running_hit.start_col) });
-    try std.testing.expect(app.top_view != null);
-    app.closeTop();
+    app.view.guest_activity = &.{.{ .id = "shell", .kind = .process, .name = "Bash" }};
+    try draw(&app, &vx, arena);
+    const busy = try paintedRow(arena, vx.window(), 11);
+    try std.testing.expect(std.mem.indexOf(u8, busy, "1 proc") != null);
+    try std.testing.expect(std.mem.indexOf(u8, busy, "●1") == null);
+    try std.testing.expect(std.mem.indexOf(u8, busy, "!1") != null);
+    app.view.guest_activity = &.{};
     app.quotas.set(.codex, .{ .backend = .codex, .windows = .{ null, .{ .minutes = 10080, .used_percent = 83, .resets_at = 1 } } });
     try draw(&app, &vx, arena);
     try std.testing.expect(std.mem.indexOf(u8, try paintedRow(arena, vx.window(), 11), "7d") == null);

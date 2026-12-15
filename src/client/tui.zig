@@ -804,7 +804,6 @@ pub const App = struct {
     /// Click target for the status bar's `ctx %` segment from the latest frame.
     ctx_hit: ?CtxHit = null,
     quotas: proto.QuotaCache = .initFill(null),
-    running_hit: ?CtxHit = null,
     approval_hit: ?CtxHit = null,
     approval_sid: u64 = 0,
     /// Session currently armed for click-to-compact (`compact?` in the status
@@ -5704,7 +5703,7 @@ pub fn dispatchEvent(
             if (app.local.state != null) return app.local.mouse(app, m);
             if (shell_tab.mouse(app, m)) return;
             app.hover_mouse = if (m.type == .motion and m.button == .none) m else null;
-            vx.setMouseShape(if (linkUriAtMouse(vx.window(), m) != null or (app.image_view_len == 0 and app.imageAtMouse(m) != null) or app.ctxHitAtMouse(m) or app.statusHitAtMouse(app.running_hit, m) or app.statusHitAtMouse(app.approval_hit, m)) .pointer else .default);
+            vx.setMouseShape(if (linkUriAtMouse(vx.window(), m) != null or (app.image_view_len == 0 and app.imageAtMouse(m) != null) or app.ctxHitAtMouse(m) or app.statusHitAtMouse(app.approval_hit, m)) .pointer else .default);
             if (linkAtMouse(vx.window(), m, app.link_super_held)) |uri| {
                 openExternalLink(app, uri);
                 return;

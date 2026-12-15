@@ -50,8 +50,8 @@ and gives it precedence.
 
 The status bar marks guest models with `◇`. The location uses the tab's host
 mark (`⌂` for local) and shortens parent directories, e.g. `⌂:~/W/marlin`.
-Hover for the full hostname and path. Click `●2` to open the work tree or
-`!1` to jump to a session waiting on you. Zero counts disappear. Click
+Hover for the full hostname and path. Press `Ctrl+S` to open the work tree.
+Click `!1` to jump to a session waiting on you. Click
 `ctx %` twice to compact the current context.
 
 The small gauges on the right show **account usage**. Hover for the exact

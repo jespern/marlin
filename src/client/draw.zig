@@ -857,7 +857,6 @@ pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
     win.clear();
     app.tab_hits.clearRetainingCapacity();
     app.ctx_hit = null;
-    app.running_hit = null;
     app.approval_hit = null;
     app.image_rows.clearRetainingCapacity();
     const h = win.height;
@@ -1284,13 +1283,6 @@ fn segmentWidth(segments: []const vaxis.Segment) usize {
     return width;
 }
 
-fn drawCount(win: vaxis.Window, row: u16, col: *usize, label: []const u8, style: vaxis.Style) tui.CtxHit {
-    const start = col.* + 2;
-    col.* = start + displayWidth(label);
-    _ = win.child(.{ .x_off = @intCast(start), .width = @intCast(col.* - start) }).printSegment(.{ .text = label, .style = style }, .{ .wrap = .none });
-    return .{ .row = row, .start_col = start, .end_col = col.* };
-}
-
 fn quotaLabel(arena: std.mem.Allocator, window: proto.QuotaWindow) ![]const u8 {
     // Claude's session meter does not specify a duration.
     const minutes = window.minutes orelse return "sess";
@@ -1466,23 +1458,14 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
         try std.fmt.allocPrint(arena, "{d} proc{s}", .{ work_processes, if (work_processes == 1) "" else "s" })
     else
         "";
-    var background_running: usize = 0;
     var background_approvals: usize = 0;
     for (app.sessions.items) |session| {
-        if (session.sid == app.view.sid) continue;
-        // The hierarchy segment owns the focused parent/child relationship;
-        // keep the generic background counter for unrelated sessions and
-        // running siblings rather than showing the same activity twice.
+        if (session.sid == app.view.sid or session.state != .awaiting_approval) continue;
+        // The hierarchy segment already covers the focused parent and children.
         if (session.parent_sid == app.view.sid) continue;
         if (focused_parent_sid != null and session.sid == focused_parent_sid.?) continue;
-        switch (session.state) {
-            .running => background_running += 1,
-            .awaiting_approval => {
-                if (background_approvals == 0) app.approval_sid = session.sid;
-                background_approvals += 1;
-            },
-            else => {},
-        }
+        if (background_approvals == 0) app.approval_sid = session.sid;
+        background_approvals += 1;
     }
     var status_segments: [42]vaxis.Segment = undefined;
     var status_n: usize = 0;
@@ -1636,12 +1619,10 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
         _ = status_win.child(.{ .x_off = @intCast(end), .width = @intCast(indicator_w) }).print(indicators[0..n], .{ .wrap = .none });
         end -|= 2;
     }
-    const running = if (background_running > 0) try std.fmt.allocPrint(arena, "●{d}", .{background_running}) else "";
     const approval = if (background_approvals > 0) try std.fmt.allocPrint(arena, "!{d}", .{background_approvals}) else "";
     const left_w = segmentWidth(status_segments[0..status_n]);
     const approval_w = if (approval.len > 0) approval.len + 2 else 0;
-    const running_w = if (running.len > 0) displayWidth(running) + 2 else 0;
-    const reserve = if (end >= approval_w + running_w + 9) approval_w + running_w else if (end >= approval_w + 9) approval_w else 0;
+    const reserve = if (end >= approval_w + 9) approval_w else 0;
     const left_end = @min(left_w, end - reserve);
     if (left_end > 0) _ = status_win.child(.{ .width = @intCast(left_end) }).print(status_segments[0..status_n], .{ .wrap = .none });
     if (app.ctx_hit) |hit| {
@@ -1656,14 +1637,11 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
             cwd;
     }
     var col = left_end;
-    if (running_w > 0 and reserve == running_w + approval_w) {
-        app.running_hit = drawCount(status_win, h - 1, &col, running, Palette.status_running);
-        if (app.hover_mouse) |m| {
-            if (app.statusHitAtMouse(app.running_hit, m)) tooltip = "Running sessions · Ctrl+S";
-        }
-    }
-    if (approval_w > 0 and reserve >= approval_w) {
-        app.approval_hit = drawCount(status_win, h - 1, &col, approval, Palette.status_approval);
+    if (reserve > 0) {
+        const start = left_end + 2;
+        col = left_end + reserve;
+        _ = status_win.child(.{ .x_off = @intCast(start), .width = @intCast(approval.len) }).printSegment(.{ .text = approval, .style = Palette.status_approval }, .{ .wrap = .none });
+        app.approval_hit = .{ .row = h - 1, .start_col = start, .end_col = col };
         if (app.hover_mouse) |m| {
             if (app.statusHitAtMouse(app.approval_hit, m)) tooltip = "Go to pending approval";
         }

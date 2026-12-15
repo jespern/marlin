@@ -935,7 +935,6 @@ pub fn handleMouse(app: *App, m: vaxis.Mouse) void {
             return;
         }
         app.disarmCompact();
-        if (app.statusHitAtMouse(app.running_hit, m)) return app.openTop();
         if (app.statusHitAtMouse(app.approval_hit, m)) {
             const target = app.sessionSummary(app.approval_sid) orelse return;
             if (target.state == .awaiting_approval) app.chooseTab(null, target.sid, null);
