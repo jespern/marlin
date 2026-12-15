@@ -402,6 +402,11 @@ fn runScenario(
     try env.put("MARLIN_DAEMON_PGID", "inherit");
     try env.put("OPENROUTER_API_KEY", "test-key-e2e");
     try env.put("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+    // Zig resolves "git" for fixture setup on the runner's PATH. Use the same
+    // Git in the daemon (macOS CI has both Homebrew Git and Apple's shim).
+    if (sf.check.git_status_flow) {
+        if (std.c.getenv("PATH")) |path| try env.put("PATH", std.mem.span(path));
+    }
     // Fixtures assert the LEGACY approval transcript (an M3.5 exit
     // criterion). Capability permissions are pinned off; a scenario that
     // wants them sets MARLIN_PERMISSIONS=1 in its own "env" map below.
