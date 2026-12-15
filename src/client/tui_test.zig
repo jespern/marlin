@@ -4398,7 +4398,7 @@ test "tab bar is permanent, root-only, chronological, and rolls up child activit
     app.replaceSessionSummaries(&.{
         .{ .sid = 20, .title = "", .cwd = "/work/beta", .model = "m", .status = "running", .state = .running, .created_at = 20, .running = true },
         .{ .sid = 30, .parent_sid = 20, .kind = .task_child, .title = "review crypto", .cwd = "/work/beta", .model = "m", .status = "err", .state = .err, .created_at = 21, .running = false },
-        .{ .sid = 10, .title = "", .cwd = "/work/alpha", .model = "m", .status = "idle", .created_at = 10, .running = false },
+        .{ .sid = 10, .title = "latest prompt", .cwd = "/work/alpha", .model = "m", .status = "idle", .created_at = 10, .running = false },
     });
 
     var arena_state = std.heap.ArenaAllocator.init(gpa);
@@ -4414,12 +4414,51 @@ test "tab bar is permanent, root-only, chronological, and rolls up child activit
     try std.testing.expectEqual(TabActivity.err, layout.items[1].activity);
     try std.testing.expectEqualStrings("alpha", layout.items[0].label);
 
+    try std.testing.expectEqualStrings("latest prompt", app.sessionSummary(10).?.title);
+    var updated = proto.SessionInfo{ .sid = 10, .title = "next prompt", .cwd = "/work/new-dir/", .model = "m", .status = "idle", .created_at = 10, .running = false };
+    app.upsertSessionSummary(updated);
+    try std.testing.expectEqualStrings("new-dir", (try layoutTabBar(arena_state.allocator(), &app, 120)).items[0].label);
+    updated.title = "my name";
+    updated.title_locked = true;
+    app.upsertSessionSummary(updated);
+    try std.testing.expectEqualStrings("my name", (try layoutTabBar(arena_state.allocator(), &app, 120)).items[0].label);
+
     var empty = App{ .gpa = gpa, .io = threaded.io(), .conn = undefined, .view = .{ .sid = 99, .editor = Editor.init(gpa) } };
     defer empty.deinit();
     const fallback = try layoutTabBar(arena_state.allocator(), &empty, 80);
     try std.testing.expectEqual(@as(usize, 1), fallback.items.len);
     try std.testing.expect(fallback.items[0].active);
     try std.testing.expectEqual(@as(u64, 99), fallback.items[0].sid);
+}
+
+test "tab labels share space, preserve short names and never split wide characters" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var app = App{ .gpa = gpa, .io = threaded.io(), .conn = undefined, .view = .{ .sid = 2, .editor = Editor.init(gpa) } };
+    defer app.deinit();
+    app.replaceSessionSummaries(&.{
+        .{ .sid = 1, .title = "", .cwd = "/go", .model = "m", .status = "idle", .created_at = 1, .running = false },
+        .{ .sid = 2, .title = "", .cwd = "/long-project", .model = "m", .status = "idle", .created_at = 2, .running = false },
+        .{ .sid = 3, .title = "", .cwd = "/中文目录", .model = "m", .status = "idle", .created_at = 3, .running = false },
+    });
+    var frame = std.heap.ArenaAllocator.init(gpa);
+    defer frame.deinit();
+    const bar = try layoutTabBar(frame.allocator(), &app, 38);
+    try std.testing.expectEqualStrings("go", bar.items[0].label);
+    try std.testing.expectEqualStrings("long-", bar.items[1].label);
+    try std.testing.expectEqualStrings("中文", bar.items[2].label);
+    for (1..55) |width| {
+        const layout = try layoutTabBar(frame.allocator(), &app, width);
+        if (width >= 3) try std.testing.expectEqual(3, layout.items.len);
+        var end: usize = 0;
+        for (layout.items) |item| {
+            try std.testing.expect(std.unicode.utf8ValidateSlice(item.label));
+            try std.testing.expect(item.x >= end and item.width > displayWidth(item.label));
+            end = item.x + item.width;
+            try std.testing.expect(end <= width);
+        }
+    }
 }
 
 test "mixed hosts use one cell each and preserve the tab label and click target" {
@@ -4450,9 +4489,11 @@ test "mixed hosts use one cell each and preserve the tab label and click target"
         try std.testing.expect(item.host == h and item.active == (h == &hosts[1]));
     }
     const narrow = try layoutTabBar(arena.allocator(), app, 14);
-    try std.testing.expect(narrow.hidden_left and narrow.items.len == 1);
-    try std.testing.expectEqualStrings("v", narrow.items[0].mark);
-    try std.testing.expectEqual(2, narrow.items[0].index);
+    try std.testing.expectEqual(2, narrow.items.len);
+    try std.testing.expect(!narrow.hidden_left and !narrow.hidden_right);
+    try std.testing.expectEqualStrings("v", narrow.items[1].mark);
+    try std.testing.expectEqual(2, narrow.items[1].index);
+    try std.testing.expect(narrow.items[1].host == app.host and narrow.items[1].active);
 }
 
 test "tab bar marks shell tabs apart from agent tabs and sizes for the glyph" {
@@ -4479,7 +4520,7 @@ test "tab bar marks shell tabs apart from agent tabs and sizes for the glyph" {
     app.sessions.items[1].shell_running = true;
     const running = try layoutTabBar(arena_state.allocator(), &app, 120);
     try std.testing.expectEqual(TabActivity.running, running.items[1].activity);
-    try std.testing.expectEqualStrings(" ●", tui.tabActivityText(running.items[1].activity));
+    try std.testing.expectEqualStrings("●", tui.tabActivityText(running.items[1].activity));
     try std.testing.expectEqual(layout.items[1].width, running.items[1].width);
     try std.testing.expectEqual(TabActivity.idle, running.items[0].activity);
     // " ❯ 1 agent" + two activity cells + " ": the glyph and its gap cost two.
@@ -4674,7 +4715,7 @@ test "live text sent whole on subscribe replaces a partial stream instead of ext
     try std.testing.expectEqualStrings("Thinking", app.view.reasoning_delta.items);
 }
 
-test "tab overflow retains the active tab and tab hit testing is button-extensible" {
+test "crowded tabs compress before overflow and retain the active click target" {
     const gpa = std.testing.allocator;
     var threaded: std.Io.Threaded = .init(gpa, .{});
     defer threaded.deinit();
@@ -4692,7 +4733,13 @@ test "tab overflow retains the active tab and tab hit testing is button-extensib
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const layout = try layoutTabBar(arena_state.allocator(), &app, 24);
-    try std.testing.expect(layout.hidden_left or layout.hidden_right);
+    try std.testing.expectEqual(5, layout.items.len);
+    try std.testing.expect(!layout.hidden_left and !layout.hidden_right);
+    const tiny = try layoutTabBar(arena_state.allocator(), &app, 3);
+    try std.testing.expect(tiny.hidden_left or tiny.hidden_right);
+    try std.testing.expect(for (tiny.items) |item| {
+        if (item.sid == 4 and item.active and item.x + item.width <= 3) break true;
+    } else false);
     var found_active = false;
     for (layout.items) |item| {
         if (item.sid == 4) found_active = item.active;
@@ -4929,6 +4976,30 @@ test "draw permanently reserves and paints the clickable tab row" {
     try std.testing.expect(std.mem.indexOf(u8, status_line.items, "sandbox") == null);
     try std.testing.expect(std.mem.indexOf(u8, status_line.items, "dnsblock") == null);
     try std.testing.expect(std.mem.indexOf(u8, status_line.items, "⊘ · ⛨") != null);
+
+    // Double-digit tabs, a pending approval and the web tab all keep their
+    // click targets as the strip collapses down to activity markers.
+    var roots: [13]proto.SessionInfo = undefined;
+    for (&roots, 1..) |*root, i| {
+        root.* = .{ .sid = i, .title = "prompt", .cwd = "/work/marlin", .model = "m", .status = "idle", .created_at = @intCast(i), .running = false };
+    }
+    roots[12].state = .awaiting_approval;
+    app.replaceSessionSummaries(&roots);
+    app.web_available = true;
+    for ([_]u16{ 120, 80, 40, 20 }) |width| {
+        try vx.resize(gpa, &output.writer, .{ .rows = 12, .cols = width, .x_pixel = 0, .y_pixel = 0 });
+        try draw(&app, &vx, arena_state.allocator());
+        try std.testing.expectEqual(14, app.tab_hits.items.len);
+        try std.testing.expectEqual(@as(?u64, 0), app.tabAtColumn(width - 1));
+        for (app.tab_hits.items[1..], 1..) |hit, sid| {
+            try std.testing.expectEqual(sid, hit.sid);
+            try std.testing.expectEqual(@as(?u64, sid), app.tabAtColumn(hit.start_col));
+            try std.testing.expectEqual(@as(?u64, sid), app.tabAtColumn(hit.end_col - 1));
+        }
+        const painted = try paintedRow(arena_state.allocator(), vx.window(), 0);
+        try std.testing.expect(std.mem.indexOf(u8, painted, "!") != null);
+        if (width >= 80) try std.testing.expect(std.mem.indexOf(u8, painted, "mar") != null);
+    }
 }
 
 test "empty session draws the welcome card; content reclaims it" {

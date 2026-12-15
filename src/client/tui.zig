@@ -508,6 +508,7 @@ pub const SessionSummary = struct {
     parent_sid: ?u64,
     kind: proto.SessionKind,
     title: []u8,
+    title_locked: bool = false,
     cwd: []u8,
     model: []u8,
     effort: proto.ReasoningEffort,
@@ -611,6 +612,8 @@ pub const TabLayoutItem = struct {
 };
 
 pub const TabLayout = struct {
+    pub const Density = enum { regular, compact, tight, activity };
+    density: Density = .regular,
     items: []const TabLayoutItem,
     hidden_left: bool = false,
     hidden_right: bool = false,
@@ -2067,6 +2070,7 @@ pub const App = struct {
             self.gpa.free(cwd);
             return null;
         };
+        const shell_dir = std.fs.path.basename(if (info.shell_cwd.len > 0) info.shell_cwd else info.cwd);
         const identity = if (info.title.len > 0) info.title else info.model;
         const hierarchy = if (info.parent_sid != null) @as([]const u8, "  ↳ ") else "";
         var handle_buf: session_handle.Full = undefined;
@@ -2087,6 +2091,7 @@ pub const App = struct {
             .parent_sid = info.parent_sid,
             .kind = info.kind,
             .title = title,
+            .title_locked = info.title_locked,
             .cwd = cwd,
             .model = model,
             .effort = info.effort,
@@ -2104,7 +2109,7 @@ pub const App = struct {
             .shell_id = info.shell_id,
             .shell_running = info.shell_running,
             .shell_label = if (info.shell_id != 0)
-                self.gpa.dupe(u8, if (info.shell_title.len > 0) info.shell_title else if (info.title.len > 0) info.title else if (std.fs.path.basename(info.cwd).len > 0) std.fs.path.basename(info.cwd) else "shell") catch &.{}
+                self.gpa.dupe(u8, if (info.shell_title.len > 0) info.shell_title else if (shell_dir.len > 0) shell_dir else "shell") catch &.{}
             else
                 &.{},
             .shell_cwd = if (info.shell_id != 0) self.gpa.dupe(u8, info.shell_cwd) catch &.{} else &.{},
@@ -5207,12 +5212,12 @@ fn tabActivityRank(activity: TabActivity) u8 {
 
 pub fn tabActivityText(activity: TabActivity) []const u8 {
     return switch (activity) {
-        .idle => " ·",
-        .paused => " ‖",
-        .done => " ✓",
-        .running => " ●",
-        .err => " ×",
-        .approval => " !",
+        .idle => "·",
+        .paused => "‖",
+        .done => "✓",
+        .running => "●",
+        .err => "×",
+        .approval => "!",
     };
 }
 
@@ -5229,10 +5234,8 @@ pub const TabCandidate = struct {
     created_at: i64,
     tab_order: i64 = 0,
 
-    pub fn width(self: TabCandidate) usize {
-        // leading space + kind glyph + separator + index + separator + label
-        // + two activity cells + trailing space
-        return displayWidth(self.mark) + decimalDigits(self.index) + displayWidth(self.label) + 7;
+    pub fn indexWidth(self: TabCandidate) usize {
+        return displayWidth(self.mark) + decimalDigits(self.index);
     }
 };
 

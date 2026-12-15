@@ -4978,6 +4978,7 @@ pub const Daemon = struct {
                 .kind = row.kind,
                 .parent_block_id = row.parent_block_id,
                 .max_rounds = row.max_rounds,
+                .title_locked = row.title_locked,
                 .title = row.title,
                 .cwd = row.cwd,
                 .model = row.model,

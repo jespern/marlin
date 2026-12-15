@@ -1096,6 +1096,9 @@ test "renaming a session locks its title; auto titles stay unlocked" {
     try store.setSessionTitle(1, "auto title");
     const auto = try store.getSession(1);
     defer store.freeSession(auto);
+    const before = try store.getSessionListing(1);
+    defer before.deinit(std.testing.allocator);
+    try std.testing.expect(!before.title_locked);
     try std.testing.expect(!auto.title_locked);
 
     try store.renameSession(1, "my title");
@@ -1103,6 +1106,15 @@ test "renaming a session locks its title; auto titles stay unlocked" {
     const renamed = try store.getSession(1);
     defer store.freeSession(renamed);
     try std.testing.expect(renamed.title_locked);
+    const after = try store.getSessionListing(1);
+    defer after.deinit(std.testing.allocator);
+    try std.testing.expect(after.title_locked);
+    const all = try store.listSessions(false);
+    defer {
+        for (all) |row| row.deinit(std.testing.allocator);
+        std.testing.allocator.free(all);
+    }
+    try std.testing.expect(all[0].title_locked);
     try std.testing.expectEqualStrings("my title", renamed.title);
 }
 

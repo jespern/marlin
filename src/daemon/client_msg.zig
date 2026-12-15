@@ -1351,7 +1351,7 @@ fn handleInputAndApprovals(self: *Daemon, client: *Client, msg: proto.ClientMsg)
                 self.sendInputError(client, inp.request_id, "internal", "could not start turn");
                 return;
             };
-            // A root tab describes its latest substantive task. Generic
+            // The session picker describes the latest substantive task. Generic
             // follow-ups, steers and /rename titles preserve it; child
             // titles stay fixed to the prompt that created the child.
             if (turnTitle(session.kind, session.title_state, inp.text)) |title| {

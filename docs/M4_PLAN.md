@@ -14,8 +14,9 @@ and E2E gates. Splits, image input, remote attach, and cross-session registers
 remain optional future slices.
 
 Post-M4 dogfood added a permanent one-row tab strip. Every unarchived root is
-a tab, child activity rolls up to its root, overflow retains the focused tab,
-and left-click switches through the same state-preserving path as `gt`/`gT`.
+a tab. Child activity rolls up to its root. Labels shrink before overflow,
+which retains the focused tab. Left-click switches through the same
+state-preserving path as `gt`/`gT`.
 Normal-mode `>`/`<` and Right/Left move directly through the tab order:
 chronological until `/move <pos|-1> [r|l]` places a tab or `/group` puts
 each project's tabs side by side, which the daemon stores per root so every

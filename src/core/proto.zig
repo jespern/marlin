@@ -987,6 +987,8 @@ pub const SessionInfo = struct {
     /// Durable round budget for child sessions; 0 means the root default.
     max_rounds: u32 = 0,
     title: []const u8,
+    /// Only explicit /rename titles replace the directory on a tab.
+    title_locked: bool = false,
     /// Working directory for subsequent turns. Default keeps decoding
     /// compatible with daemons that predate this field.
     cwd: []const u8 = "",

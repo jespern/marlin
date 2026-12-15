@@ -1492,11 +1492,14 @@ same keys are the composer's word motions, as they were before tabs claimed
 them. Normal-mode `>`/`<` and Right/Left cycle tabs too. `gt`/`gT`
 (with optional count) retains MRU session navigation. The terminal tab/window title
 tracks the focused session's cwd basename and adds the working spinner while that
-session is running, so both status and project follow in-app tab switches. A root
-tab's title follows its latest substantive newly started
-prompt; generic follow-ups such as `commit it` preserve an existing title, and
-steers do not retitle it. Child activity rolls up to its root tab and overflow
-keeps the focused tab visible. `/sessions` remains the fuzzy complete hierarchy picker showing title,
+session is running, so both status and project follow in-app tab switches. Agent
+tabs show the cwd basename unless `/rename` set an explicit title. The daemon
+includes the stored `title_locked` flag in session lists and updates so the
+client can distinguish explicit names from prompt-derived session titles.
+Child activity rolls up to the root. The strip caps the longest labels first,
+removes padding as space tightens and keeps a clickable activity marker per
+tab down to one column each. Only then does overflow follow the focused tab.
+`/sessions` remains the fuzzy complete hierarchy picker showing title,
 workspace, recency, and state. `/council` opens a filtered council list, while
 `/council <name>` inspects the durable roster. Contextual command completion
 offers council actions and configured names for both `/council` and `/review`.

@@ -1894,6 +1894,7 @@ pub const Store = struct {
         parent_block_id: ?u64,
         max_rounds: u32,
         title: []const u8,
+        title_locked: bool = false,
         cwd: []const u8,
         model: []const u8,
         effort: Effort,
@@ -1940,6 +1941,7 @@ pub const Store = struct {
             .approval_mode = ApprovalMode.parse(columnText(stmt, 13)),
             .tab_order = c.sqlite3_column_int64(stmt, 14),
             .paused = c.sqlite3_column_int64(stmt, 15) != 0,
+            .title_locked = c.sqlite3_column_int64(stmt, 16) != 0,
         };
     }
 
@@ -1961,7 +1963,7 @@ pub const Store = struct {
             \\SELECT s.id, s.parent_sid, s.kind, s.parent_block_id, COALESCE(s.max_rounds, 0),
             \\       s.title, s.cwd, s.model, s.effort, s.status, s.created_at,
             \\       s.archived_at IS NOT NULL, s.plan_mode, s.approval_mode, s.tab_order,
-            \\       EXISTS(SELECT 1 FROM session_pauses p WHERE p.session_id=s.id)
+            \\       EXISTS(SELECT 1 FROM session_pauses p WHERE p.session_id=s.id), s.title_locked
             \\FROM sessions s
             \\WHERE (? OR s.archived_at IS NULL)
             \\ORDER BY COALESCE((SELECT p.created_at FROM sessions p WHERE p.id=s.parent_sid), s.created_at) DESC,
@@ -2091,7 +2093,7 @@ pub const Store = struct {
             \\SELECT s.id, s.parent_sid, s.kind, s.parent_block_id, COALESCE(s.max_rounds, 0),
             \\       s.title, s.cwd, s.model, s.effort, s.status, s.created_at,
             \\       s.archived_at IS NOT NULL, s.plan_mode, s.approval_mode, s.tab_order,
-            \\       EXISTS(SELECT 1 FROM session_pauses p WHERE p.session_id=s.id)
+            \\       EXISTS(SELECT 1 FROM session_pauses p WHERE p.session_id=s.id), s.title_locked
             \\FROM sessions s WHERE s.id=?
         );
         defer finalize(stmt);
@@ -2114,7 +2116,7 @@ pub const Store = struct {
             \\SELECT s.id, s.parent_sid, s.kind, s.parent_block_id, COALESCE(s.max_rounds, 0),
             \\       s.title, s.cwd, s.model, s.effort, s.status, s.created_at,
             \\       s.archived_at IS NOT NULL, s.plan_mode, s.approval_mode, s.tab_order,
-            \\       EXISTS(SELECT 1 FROM session_pauses p WHERE p.session_id=s.id)
+            \\       EXISTS(SELECT 1 FROM session_pauses p WHERE p.session_id=s.id), s.title_locked
             \\FROM sessions s JOIN session_tree t ON t.id=s.id
             \\ORDER BY CASE WHEN s.parent_sid IS NULL THEN 0 ELSE 1 END,
             \\         s.created_at ASC, s.id ASC

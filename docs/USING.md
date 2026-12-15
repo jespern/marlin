@@ -33,7 +33,16 @@ default/favorite for guest sessions). If that model is unavailable, the recap
 uses an excerpt labeled “Last exchange”.
 `/cwd <path>` (or `/cd <path>`) changes its working directory while idle. Tab completes paths;
 Up/Down select directory matches, Tab inserts the selection, and Enter uses it.
-Without a selection, Enter uses the typed path. `/group` arranges open tabs so
+Without a selection, Enter uses the typed path.
+
+Agent tabs use the last directory name, so a session in `/work/marlin`
+shows `marlin`. Use `/rename <name>` to give a tab a lasting name.
+Prompt-based titles remain searchable in `/sessions`. As tabs fill the row,
+Marlin shortens the longest labels first and reduces padding. Even when
+only activity markers fit, each one is clickable. If there are more tabs
+than columns, the strip keeps the focused tab in view.
+
+`/group` arranges open tabs so
 sessions in the same Git repository (including worktrees) sit side by side, and
 `/move <n>` moves the current tab to a chosen position in the strip. `Ctrl+S`
 opens the session switcher, and `/detach` closes the client while work

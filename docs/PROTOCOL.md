@@ -292,10 +292,12 @@ unknown. This is independent of the agent's `running` flag. The daemon
 uses OSC 133 command boundaries, falling back to PTY job control when
 the shell does not report commands. One-shot commands stay active until exit.
 
-Each entry in `session_list_result.sessions` includes `sid`, `title`, `cwd`,
+Each entry in `session_list_result.sessions` includes `sid`, `title`, `title_locked`, `cwd`,
 `model`, `effort`, persisted `status`, `created_at`, whether the session is
 currently `running`, and the effective `sandboxed` and `network_filtering`
-states. M6 hierarchy fields are `parent_sid` (null for roots), `kind` (`root`,
+states. `title_locked` is true for explicit renames and defaults to false for
+older daemons. Session upserts carry the same flag. M6 hierarchy fields are
+`parent_sid` (null for roots), `kind` (`root`,
 `task_child`, or reserved `review_child`), `parent_block_id`, and `max_rounds`.
 `guest_pid` is the guest server process serving the session right now (Muse
 Code's `muse serve`), 0 when none runs. `tab_order` is a root's place in the
