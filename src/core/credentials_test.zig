@@ -23,32 +23,32 @@ test "store then load round trip, env wins" {
     defer temp.deinit();
     const tmp = temp.path;
 
-    var arena_state = std.heap.ArenaAllocator.init(gpa);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    var env = std.process.Environ.Map.init(arena);
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
     try env.put("XDG_CONFIG_HOME", tmp);
 
-    try store(arena, io, &env, "OPENROUTER_API_KEY", "sk-test-123");
-    try store(arena, io, &env, "OPENROUTER_API_KEY", "sk-test-456"); // replace
-    try loadInto(arena, io, &env);
+    try store(gpa, io, &env, "OPENROUTER_API_KEY", "sk-test-123");
+    try store(gpa, io, &env, "OPENROUTER_API_KEY", "sk-test-456"); // replace
+    try loadInto(gpa, io, &env);
     try std.testing.expectEqualStrings("sk-test-456", env.get("OPENROUTER_API_KEY").?);
 
     // Env wins over file.
-    var env2 = std.process.Environ.Map.init(arena);
+    var env2 = std.process.Environ.Map.init(gpa);
+    defer env2.deinit();
     try env2.put("XDG_CONFIG_HOME", tmp);
     try env2.put("OPENROUTER_API_KEY", "from-env");
-    try loadInto(arena, io, &env2);
+    try loadInto(gpa, io, &env2);
     try std.testing.expectEqualStrings("from-env", env2.get("OPENROUTER_API_KEY").?);
 
-    var env3 = std.process.Environ.Map.init(arena);
+    var env3 = std.process.Environ.Map.init(gpa);
+    defer env3.deinit();
     try env3.put("XDG_CONFIG_HOME", tmp);
-    try store(arena, io, &env3, "ACME_API_KEY", "custom-secret");
-    try loadInto(arena, io, &env3);
+    try env3.put("ACME_API_KEY", "");
+    try store(gpa, io, &env3, "ACME_API_KEY", "custom-secret");
+    try loadInto(gpa, io, &env3);
     try std.testing.expectEqualStrings("custom-secret", env3.get("ACME_API_KEY").?);
-    try std.testing.expectError(error.UnsupportedCredentialName, store(arena, io, &env3, "PATH", "/malicious"));
-    try std.testing.expectError(error.InvalidCredentialValue, store(arena, io, &env3, "ACME_API_KEY", "one\nOTHER_API_KEY=two"));
+    try std.testing.expectError(error.UnsupportedCredentialName, store(gpa, io, &env3, "PATH", "/malicious"));
+    try std.testing.expectError(error.InvalidCredentialValue, store(gpa, io, &env3, "ACME_API_KEY", "one\nOTHER_API_KEY=two"));
 }
 
 test "/otel persistence: OTEL keys store, survive a reload, and remove cleanly" {

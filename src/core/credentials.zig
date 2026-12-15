@@ -76,13 +76,15 @@ pub fn loadInto(
         // Only known keys (this file is not a general env mechanism), and
         // the real environment always wins.
         if (!allowedKey(key)) continue;
-        if (environ.get(key)) |existing| {
-            if (existing.len > 0) continue;
-        }
-        // Environ.Map.put does not copy; dupe with the MAP's allocator so
-        // lifetime matches the map, not our transient gpa scope.
-        try environ.put(try environ.allocator.dupe(u8, key), try environ.allocator.dupe(u8, val));
+        try putIfMissing(environ, key, val);
     }
+}
+
+/// Keep nonempty process values. Map.put copies both slices, so the file
+/// buffer or setup request can be released immediately after this call.
+pub fn putIfMissing(environ: *std.process.Environ.Map, key: []const u8, value: []const u8) !void {
+    if (environ.get(key)) |existing| if (existing.len > 0) return;
+    try environ.put(key, value);
 }
 
 /// Append-or-replace `key=value` in the credentials file; creates the file

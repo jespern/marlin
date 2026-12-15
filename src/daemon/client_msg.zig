@@ -1760,13 +1760,7 @@ fn handleSetupAndCatalog(self: *Daemon, client: *Client, msg: proto.ClientMsg) !
                     self.sendTo(client, .{ .err = .{ .code = "credentials", .msg = "could not save credentials on the daemon host" } });
                     return;
                 };
-                // A real process environment value retains precedence.
-                if (self.environ.get(request.api_key_env) == null or self.environ.get(request.api_key_env).?.len == 0) {
-                    try self.environ.put(
-                        try self.environ.allocator.dupe(u8, request.api_key_env),
-                        try self.environ.allocator.dupe(u8, request.credential),
-                    );
-                }
+                try credentials.putIfMissing(self.environ, request.api_key_env, request.credential);
             }
 
             const previous = config.readRawAlloc(self.gpa, self.io, self.environ) catch {
