@@ -951,10 +951,15 @@ fn scenarioRemoteLocalShells(ctx: *const Context) !void {
     try term.sendKey(.key_d, .{ .ctrl = true });
     try term.waitForText("testing", default_timeout_ms);
     try term.sendKey(.digit_2, .{ .alt = true });
-    try term.waitForText("LOCAL_HOST", default_timeout_ms);
+    // A PTY read can stop between the new body and the old status row.
+    // Observe both sides of the switch before typing into the composer.
+    try term.waitForAll(&.{ "LOCAL_HOST", "local shell" }, default_timeout_ms);
     try term.sendKey(.key_d, .{ .ctrl = true });
-    try term.waitForText("testing", default_timeout_ms);
-    try term.sendText("/host local\r");
+    try term.waitForAbsent("$ ⌂2 ", default_timeout_ms);
+    try term.waitForText("local/testing", default_timeout_ms);
+    try term.sendText("/host local");
+    try term.waitForText("/host local", default_timeout_ms);
+    try term.sendKey(.enter, .{});
     try term.waitForRowContains(0, "❯ v1 work", default_timeout_ms);
     try term.waitForRowContains(0, "❯ ⌂2 work", default_timeout_ms);
     try term.waitForAbsent("SESSION_HOST", default_timeout_ms);

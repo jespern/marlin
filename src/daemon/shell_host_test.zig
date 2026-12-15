@@ -34,7 +34,10 @@ const Relay = struct {
     /// Feed what arrived to the host; true once the shell exited.
     fn pump(self: *Relay, host: *shell_host.Host) !bool {
         self.mutex.lockUncancelable(self.io);
-        const bytes = try std.testing.allocator.dupe(u8, self.pending.items);
+        const bytes = std.testing.allocator.dupe(u8, self.pending.items) catch |err| {
+            self.mutex.unlock(self.io);
+            return err;
+        };
         self.pending.clearRetainingCapacity();
         const exited = self.exited;
         self.mutex.unlock(self.io);
@@ -61,9 +64,9 @@ test "the daemon's mirror answers terminal queries with no viewer attached" {
     try environ.put("PATH", "/usr/bin:/bin");
 
     const host = try shell_host.Host.create(gpa, io, 1, 9, "/", 0, .{ .cols = 80, .rows = 24, .cell_width = 9, .cell_height = 18 });
-    defer host.destroy();
     var relay: Relay = .{ .io = io };
     defer relay.deinit();
+    defer host.destroy(); // Join the PTY reader before freeing its sink.
     // Raw mode, ask for the cursor position, read the 6-byte reply.
     try host.start(io, .{
         .path = "/bin/sh",
@@ -315,9 +318,9 @@ test "a real zsh with the installed Ghostty's integration reports its commands" 
     if (environ.get("ZDOTDIR") == null) return error.SkipZigTest; // no Ghostty on this host
 
     const host = try shell_host.Host.create(gpa, io, 1, 9, temp.path, 0, .{ .cols = 80, .rows = 24 });
-    defer host.destroy();
     var relay: Relay = .{ .io = io };
     defer relay.deinit();
+    defer host.destroy(); // Join the PTY reader before freeing its sink.
     try host.start(io, .{ .path = "/bin/zsh", .argv = &.{ "zsh", "-i" }, .cwd = temp.path, .environ = &environ, .size = .{ .cols = 80, .rows = 24 } }, relay.sink());
     try host.write("false\r");
     try host.write("echo done-$((4+4))\r");
