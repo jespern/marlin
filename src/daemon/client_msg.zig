@@ -844,7 +844,7 @@ fn handleSessionCatalogAndConfig(self: *Daemon, client: *Client, msg: proto.Clie
             // parked on the gate resolves that prompt immediately —
             // /permissions full is most wanted exactly then.
             const mode = approval.Mode.parse(sa.approvals);
-            try self.store.setSessionApprovals(sa.sid, mode);
+            try self.store.setSessionApprovals(sa.sid, mode, nowMs(self.io), session.pending_approval_line);
             session.approval_mode = mode;
             session.approval_mode_live.store(@backingInt(mode), .release);
             if (mode == .auto) {

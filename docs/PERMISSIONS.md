@@ -116,13 +116,27 @@ worsens; direct tools keep their legacy policy either way.
 Secret-environment isolation is a daemon boundary and remains active
 independently of this flag.
 
-`/permissions full|default` switches a session's approval mode and applies
-IMMEDIATELY, including the running turn: the loop reads the live mode per
-call, and granting full access while a call is parked on the approval gate
-resolves that prompt on the spot (that parked prompt is precisely when full
-access is wanted). The status bar shows a FULL ACCESS warning while active;
-the grant is stored per session and survives tab switches and daemon restarts.
-`/permissions default` revokes it durably. Other sessions retain their own mode.
+`/permissions full|default` changes the live approval gate and persists the
+session mode across tab switches and daemon restarts. A vendor process keeps
+the sandbox it started with until its next turn. Other sessions keep their own
+mode. Full access remains opt-in.
+
+### Permission history
+
+Each actual mode change writes a local `permission_changes` row in the same
+transaction as the session update. `old_mode` and `new_mode` use `default`
+and `auto` (Full Permissions). The model is captured at the time of the
+change. A pending request contributes its approval ID, call ID and tool.
+The log contains no prompt or arguments. `last_seq` anchors the change in
+the transcript even after the bounded attention log expires. A null approval
+ID means no approval was parked. History starts when the updated daemon runs.
+
+```sql
+SELECT datetime(at_ms / 1000, 'unixepoch') AS utc, model, old_mode, new_mode,
+       tool, approval_id, session_id, last_seq
+FROM permission_changes
+ORDER BY id DESC LIMIT 50;
+```
 
 ### Saved project write roots
 

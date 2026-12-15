@@ -68,6 +68,18 @@ const schema_sql =
     \\  agy_session_id TEXT,
     \\  tab_order INTEGER NOT NULL DEFAULT 0
     \\);
+    \\CREATE TABLE IF NOT EXISTS permission_changes(
+    \\  id INTEGER PRIMARY KEY,
+    \\  session_id INTEGER NOT NULL REFERENCES sessions(id),
+    \\  at_ms INTEGER NOT NULL,
+    \\  model TEXT NOT NULL,
+    \\  old_mode TEXT NOT NULL,
+    \\  new_mode TEXT NOT NULL,
+    \\  last_seq INTEGER,
+    \\  approval_id TEXT,
+    \\  call_id TEXT,
+    \\  tool TEXT
+    \\);
     \\CREATE TABLE IF NOT EXISTS live_shells(
     \\  session_id INTEGER PRIMARY KEY,
     \\  command TEXT NOT NULL DEFAULT '',
@@ -772,12 +784,33 @@ pub const Store = struct {
         try stepDone(stmt);
     }
 
-    pub fn setSessionApprovals(self: Store, id: u64, mode: ApprovalMode) Error!void {
+    /// Snapshot the parked request before the live gate resolves. Keep only
+    /// correlation fields, never a second copy of tool arguments or prompts.
+    pub fn setSessionApprovals(self: Store, id: u64, mode: ApprovalMode, at_ms: i64, pending: ?[]const u8) Error!void {
+        const mutex = c.sqlite3_db_mutex(self.db);
+        c.sqlite3_mutex_enter(mutex);
+        defer c.sqlite3_mutex_leave(mutex);
+        try self.execAll("BEGIN IMMEDIATE");
+        errdefer self.execAll("ROLLBACK") catch {};
+        const record = try self.prepare(
+            \\INSERT INTO permission_changes(session_id,at_ms,model,old_mode,new_mode,last_seq,approval_id,call_id,tool)
+            \\SELECT id,?1,model,approval_mode,?2,(SELECT max(seq) FROM blocks WHERE session_id=?3),
+            \\       json_extract(?4,'$.approval_request.approval_id'),json_extract(?4,'$.approval_request.call_id'),
+            \\       json_extract(?4,'$.approval_request.tool')
+            \\FROM sessions WHERE id=?3 AND approval_mode<>?2
+        );
+        defer finalize(record);
+        bindInt(record, 1, at_ms);
+        bindText(record, 2, @tagName(mode));
+        bindInt(record, 3, @bitCast(id));
+        if (pending) |line| bindText(record, 4, line) else bindNull(record, 4);
+        try stepDone(record);
         const stmt = try self.prepare("UPDATE sessions SET approval_mode=? WHERE id=?");
         defer finalize(stmt);
         bindText(stmt, 1, @tagName(mode));
         bindInt(stmt, 2, @bitCast(id));
         try stepDone(stmt);
+        try self.execAll("COMMIT");
     }
 
     pub fn createChildSession(

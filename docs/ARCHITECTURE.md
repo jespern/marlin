@@ -668,6 +668,7 @@ Key decisions:
 sessions(id, title, created_at, cwd, model, effort, provider, status,
          pinned_context, config_json, parent_sid, kind, parent_block_id,
          max_rounds, tab_order)
+permission_changes(id, session_id, at_ms, model, old_mode, new_mode, last_seq, approval_id, call_id, tool)
 blocks(id, session_id, turn_id, seq, kind, ts, body_json, covers_to_seq)
 blobs(hash, bytes, created_at, tombstone)  -- full tool outputs, content-addressed
 blob_refs(hash, block_id)                  -- refcounting for GC
@@ -720,7 +721,10 @@ set without re-running the query.
 Schema v15 persists each session’s approval mode, including full-access grants
 and revocations. Unloaded session listings use this durable value. Migration
 preserves grants in existing pause checkpoints; sessions without a recorded
-grant retain default approvals.
+grant retain default approvals. The additive `permission_changes` table is
+created on open. The dispatcher records the previous mode, new mode, model,
+transcript position and pending approval identifiers atomically before
+updating the live gate. See [permission history](PERMISSIONS.md#permission-history).
 
 Composer Up/Down history restores the latest 200 authored prompts for that
 session separately from the transcript page (with a 2 MiB text budget). Steering

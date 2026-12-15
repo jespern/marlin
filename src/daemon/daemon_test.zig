@@ -2068,7 +2068,7 @@ test "a /permissions grant survives the unload/rehydrate cycle" {
     try std.testing.expectEqual(approval.Mode.default, session.approval_mode);
     session.approval_mode = .auto;
     session.approval_mode_live.store(@backingInt(approval.Mode.auto), .release);
-    try daemon.store.setSessionApprovals(11, .auto);
+    try daemon.store.setSessionApprovals(11, .auto, 1000, null);
 
     // The working set unloads the idle session (turn_done eviction, tab
     // switch); rehydration must not silently revoke the grant.
@@ -2083,7 +2083,7 @@ test "a /permissions grant survives the unload/rehydrate cycle" {
     );
 
     // Revocation clears the retained grant the same way.
-    try daemon.store.setSessionApprovals(11, .default);
+    try daemon.store.setSessionApprovals(11, .default, 1000, null);
     daemon.unloadSession(11);
     const reloaded = (try daemon.getOrLoadSession(11)).?;
     try std.testing.expectEqual(approval.Mode.default, reloaded.approval_mode);

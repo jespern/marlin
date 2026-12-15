@@ -1208,7 +1208,7 @@ test "v14 migration preserves paused grants and later revocation overrides old c
     defer store.freeSession(normal);
     try std.testing.expectEqual(@import("approval.zig").Mode.auto, grant.approval_mode);
     try std.testing.expectEqual(@import("approval.zig").Mode.default, normal.approval_mode);
-    try store.setSessionApprovals(1, .default);
+    try store.setSessionApprovals(1, .default, 1000, null);
     try store.migrate();
     const listing = try store.getSessionListing(1);
     defer listing.deinit(gpa);
@@ -1324,4 +1324,50 @@ test "the attention log numbers moments, reads after a seq, and keeps the newest
     // The two first moments were pruned; numbers never restart.
     try std.testing.expectEqual(@as(u64, 3), kept[0].seq);
     try std.testing.expectEqual(Store.attention_kept + 2, try store.lastAttentionSeq());
+}
+
+test "permission changes keep the model and pending approval, omit no-ops, and roll back together" {
+    const gpa = std.testing.allocator;
+    var db = try Store.open(gpa, null);
+    defer db.close();
+    try db.createSession(7, 0, "/tmp", "agy/default", .auto);
+    const line = try proto.encode(gpa, proto.DaemonMsg{ .approval_request = .{
+        .sid = 7,
+        .approval_id = "123",
+        .call_id = "call",
+        .tool = "Bash",
+        .args_json = "sensitive",
+    } });
+    defer gpa.free(line);
+    try db.setSessionApprovals(7, .default, 1, null);
+    try db.setSessionApprovals(7, .auto, 2, line);
+    try db.setSessionApprovals(7, .auto, 3, line);
+    try db.appendBlock(.{ .id = 11, .session_id = 7, .turn_id = 11, .seq = 1, .ts = 4, .body = .{ .user_msg = .{ .text = "check" } } });
+    try db.setSessionApprovals(7, .default, 5, null);
+    const stmt = try db.prepare("SELECT at_ms, model, old_mode, new_mode, last_seq, approval_id, call_id, tool FROM permission_changes WHERE session_id=7 ORDER BY id");
+    defer finalize(stmt);
+    try std.testing.expectEqual(c.SQLITE_ROW, c.sqlite3_step(stmt));
+    try std.testing.expectEqual(@as(i64, 2), c.sqlite3_column_int64(stmt, 0));
+    try std.testing.expectEqualStrings("agy/default", columnText(stmt, 1));
+    try std.testing.expectEqualStrings("default", columnText(stmt, 2));
+    try std.testing.expectEqualStrings("auto", columnText(stmt, 3));
+    try std.testing.expectEqual(c.SQLITE_NULL, c.sqlite3_column_type(stmt, 4));
+    try std.testing.expectEqualStrings("123", columnText(stmt, 5));
+    try std.testing.expectEqualStrings("call", columnText(stmt, 6));
+    try std.testing.expectEqualStrings("Bash", columnText(stmt, 7));
+    try std.testing.expectEqual(c.SQLITE_ROW, c.sqlite3_step(stmt));
+    try std.testing.expectEqual(@as(i64, 5), c.sqlite3_column_int64(stmt, 0));
+    try std.testing.expectEqualStrings("auto", columnText(stmt, 2));
+    try std.testing.expectEqualStrings("default", columnText(stmt, 3));
+    try std.testing.expectEqual(@as(i64, 1), c.sqlite3_column_int64(stmt, 4));
+    try std.testing.expectEqual(c.SQLITE_NULL, c.sqlite3_column_type(stmt, 5));
+    try std.testing.expectEqual(c.SQLITE_DONE, c.sqlite3_step(stmt));
+    const reject = try db.prepare("CREATE TRIGGER reject_update BEFORE UPDATE OF approval_mode ON sessions BEGIN SELECT RAISE(ABORT,'test rollback'); END");
+    defer finalize(reject);
+    try std.testing.expectEqual(c.SQLITE_DONE, c.sqlite3_step(reject));
+    try std.testing.expectError(error.SqliteStep, db.setSessionApprovals(7, .auto, 6, null));
+    const count = try db.prepare("SELECT count(*) FROM permission_changes");
+    defer finalize(count);
+    try std.testing.expectEqual(c.SQLITE_ROW, c.sqlite3_step(count));
+    try std.testing.expectEqual(@as(i64, 2), c.sqlite3_column_int64(count, 0));
 }
