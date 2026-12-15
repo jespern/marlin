@@ -139,6 +139,10 @@ pub const SessionView = struct {
     /// received, so a sync sends only a change (App.syncDraft).
     draft_synced: std.ArrayList(u8) = .empty,
     blocks: std.ArrayList(RenderBlock) = .empty,
+    /// The opening message can precede the loaded window. Keep it out of
+    /// scrollback so pagination, selection and copy retain their coordinates.
+    outside_prompt: ?RenderBlock = null,
+    prompt_layout: LayoutCache = .{},
     /// Live queued inputs pinned at the top of the viewport until delivered.
     queued: std.ArrayList(QueuedEntry) = .empty,
     delta: std.ArrayList(u8) = .empty,
@@ -285,6 +289,7 @@ pub const SessionView = struct {
         self.attachments.deinit(gpa);
         for (self.blocks.items) |*rb| rb.deinit(gpa);
         self.blocks.deinit(gpa);
+        self.setOutsidePrompt(gpa, null);
         for (self.queued.items) |*item| item.deinit(gpa);
         self.queued.deinit(gpa);
         for (self.history_backfill.items) |*rb| rb.deinit(gpa);
@@ -300,6 +305,39 @@ pub const SessionView = struct {
         self.layout_cache.reset(gpa);
         self.tail_layout_cache.reset(gpa);
         self.stream_layout_cache.reset(gpa);
+    }
+
+    pub fn latestTurn(self: *const SessionView) ?u64 {
+        var i = self.blocks.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (self.blocks.items[i].seq != 0) return self.blocks.items[i].turn_id;
+        }
+        return null;
+    }
+
+    pub fn setOutsidePrompt(self: *SessionView, gpa: std.mem.Allocator, owned: ?RenderBlock) void {
+        self.prompt_layout.reset(gpa);
+        if (self.outside_prompt) |*old| old.deinit(gpa);
+        self.outside_prompt = owned;
+    }
+
+    pub fn outsidePromptLines(self: *SessionView, gpa: std.mem.Allocator, width: usize) ![]const render.Line {
+        const prompt = self.outside_prompt orelse return &.{};
+        if (self.history_has_newer or (self.state != .running and self.state != .awaiting_approval) or
+            prompt.kind != .user_msg or prompt.from_agent or prompt.seq >= self.oldest_seq) return &.{};
+        if (self.latestTurn() != prompt.turn_id) return &.{};
+
+        const cache = &self.prompt_layout;
+        if (cache.width != width) {
+            cache.reset(gpa);
+            const arena = try cache.allocator(gpa);
+            try layout.wrapPromptCard(arena, &cache.lines, prompt.text, width);
+            try render.resolveLineLinks(arena, cache.lines.items);
+            for (cache.lines.items) |*line| line.timestamp_ms = prompt.timestamp_ms;
+            cache.width = width;
+        }
+        return cache.lines.items;
     }
 
     /// Drop queued entries that are not awaiting a local `.ok`/`.err` reply.

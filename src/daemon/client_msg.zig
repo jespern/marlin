@@ -1077,7 +1077,16 @@ fn handleSubscribe(self: *Daemon, client: *Client, msg: proto.ClientMsg) !void {
                         try self.store.loadLatestPlan(replay_arena_state.allocator(), s.sid)
                     else
                         null;
+                    const state = if (self.sessions.get(s.sid)) |session| session.state else .idle;
+                    const turn_prompt = if (s.tail_limit > 0 and s.before_seq == 0 and !replay_has_newer and
+                        (state == .running or state == .awaiting_approval) and sent.len > 0 and
+                        sent[0].seq > 1 and sent[0].turn_id == sent[sent.len - 1].turn_id and
+                        (sent[0].body != .user_msg or sent[0].body.user_msg.synthetic))
+                        try self.store.loadTurnPrompt(replay_arena_state.allocator(), s.sid, sent[0].turn_id)
+                    else
+                        null;
                     self.sendTo(client, .{ .replay_done = .{
+                        .turn_prompt = turn_prompt,
                         .sid = s.sid,
                         .oldest_seq = if (send_count > 0) sent[0].seq else 0,
                         .newest_seq = if (send_count > 0) sent[send_count - 1].seq else 0,

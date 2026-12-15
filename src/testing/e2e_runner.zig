@@ -1305,6 +1305,24 @@ fn checkApprovalReconnectFlow(
         if (!std.mem.eql(u8, watcher_id, id)) return error.ApprovalReplayMismatch;
     }
 
+    // A cold tab can start in the middle of the active turn.
+    {
+        const tail = try connectProtocol(gpa, io, env);
+        defer tail.deinit();
+        var page = std.heap.ArenaAllocator.init(gpa);
+        defer page.deinit();
+        try tail.send(.{ .sub = .{ .sid = sid, .tail_limit = 1 } });
+        const marker = try recvTagBounded(tail, page.allocator(), "replay_done");
+        const prompt = objectField(marker, "turn_prompt") orelse return error.MissingTurnPrompt;
+        const body = objectField(prompt, "body") orelse return error.MissingTurnPrompt;
+        const user = objectField(body, "user_msg") orelse return error.MissingTurnPrompt;
+        if (!std.mem.eql(u8, stringField(user, "text") orelse "", "approval reconnect task"))
+            return error.WrongTurnPrompt;
+        if ((uintField(prompt, "seq") orelse return error.MissingTurnPrompt) >=
+            (uintField(marker, "oldest_seq") orelse return error.TailReplayMarkerMissing))
+            return error.TailReplayMarkerMismatch;
+    }
+
     // A focused reattach gets the same request, and input remains a steer for
     // the parked turn. Plain reboot refuses; the approval can still resolve.
     const conn = try connectProtocol(gpa, io, env);

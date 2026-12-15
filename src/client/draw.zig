@@ -1021,8 +1021,14 @@ pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
     // Also leave room for the answer when an expanded composer reduces view_h.
     const has_queued = !shell_session and app.view.queued.items.len > 0;
     const pinned_budget = @min(@as(usize, 10), @min(h / 4, view_h / 2));
-    const pin_prompt = app.view.scroll_up == 0 and prompt_range != null and
-        pinned_budget >= 4 and ordinary_first >= prompt_range.?.start;
+    const prompt_start = if (prompt_range) |range| range.start else 0;
+    const prompt_lines: []const Line = if (app.view.scroll_up > 0 or pinned_budget < 4 or ordinary_first < prompt_start)
+        &.{}
+    else if (prompt_range) |range|
+        range.rows
+    else
+        try app.view.outsidePromptLines(app.gpa, w);
+    const pin_prompt = prompt_lines.len > 0;
     const total_pinned_budget = if (has_queued)
         @min(@as(usize, 14), @min(h / 2, view_h / 2))
     else
@@ -1031,37 +1037,36 @@ pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
     var prompt_rows: usize = 0;
     var prompt_end_abs: usize = 0;
     if (pin_prompt) {
-        const sticky_prompt = prompt_range.?;
         const max_prompt_rows = if (has_queued and total_pinned_budget > 4)
             @min(pinned_budget - 1, total_pinned_budget - 4)
         else
             pinned_budget - 1;
-        const displayed_len = @min(sticky_prompt.len, max_prompt_rows);
-        const truncated = displayed_len < sticky_prompt.len;
+        const displayed_len = @min(prompt_lines.len, max_prompt_rows);
+        const truncated = displayed_len < prompt_lines.len;
         const copied_len = displayed_len - @intFromBool(truncated);
-        for (sticky_prompt.start..sticky_prompt.start + copied_len) |abs_line| {
-            var pinned_line = lines.at(abs_line);
+        for (prompt_lines[0..copied_len], 0..) |line, index| {
+            var pinned_line = line;
             // The sticky copy is navigation chrome rather than an editable
             // composer. Give its first content row a distinct anchored mark;
             // the durable prompt in ordinary scrollback keeps the usual ❯.
-            if (abs_line == sticky_prompt.start + 1) {
+            if (index == 1) {
                 pinned_line.text = " # ";
                 pinned_line.style = Palette.pinned_prompt_mark;
             }
-            try visible.append(arena, .{ .line = pinned_line, .abs_line = abs_line, .selectable = false });
+            try visible.append(arena, .{ .line = pinned_line, .abs_line = prompt_start + index, .selectable = false });
         }
         if (truncated) try visible.append(arena, .{
             .line = .{
                 .text = " … scroll up for the full prompt",
                 .style = Palette.prompt_text,
                 .fill_style = Palette.prompt_panel,
-                .timestamp_ms = lines.at(sticky_prompt.start + copied_len).timestamp_ms,
+                .timestamp_ms = prompt_lines[copied_len].timestamp_ms,
             },
-            .abs_line = sticky_prompt.start + copied_len,
+            .abs_line = prompt_start + copied_len,
             .selectable = false,
         });
         prompt_rows = displayed_len;
-        prompt_end_abs = sticky_prompt.start + sticky_prompt.len;
+        if (prompt_range != null) prompt_end_abs = prompt_start + prompt_lines.len;
     }
 
     var queued_rows: usize = 0;
@@ -1094,7 +1099,7 @@ pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
         for (body_first..body_end) |abs_line| {
             try visible.append(arena, .{ .line = lines.at(abs_line), .abs_line = abs_line, .selectable = true });
         }
-        app.view.last_pinned_start = if (pin_prompt) prompt_range.?.start else 0;
+        app.view.last_pinned_start = if (pin_prompt) prompt_start else 0;
         app.view.last_pinned_rows = pinned_rows;
         app.view.last_body_first = body_first;
         app.view.last_body_rows = body_end - body_first;

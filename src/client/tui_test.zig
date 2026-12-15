@@ -4775,6 +4775,47 @@ test "page keys scroll from insert mode and page down to the tail resumes typing
     try std.testing.expectEqual(Mode.normal, app.mode);
 }
 
+test "a running tab keeps its original prompt after the live window trims it" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var environ = std.process.Environ.Map.init(gpa);
+    defer environ.deinit();
+    var output: std.Io.Writer.Allocating = .init(gpa);
+    defer output.deinit();
+    var vx = try vaxis.init(threaded.io(), gpa, &environ, .{});
+    defer vx.deinit(gpa, &output.writer);
+    try vx.resize(gpa, &output.writer, .{ .rows = 18, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+
+    var conn: attach.Conn = undefined;
+    conn.sandbox_available = false;
+    conn.network_filtering = false;
+    conn.network_configured = false;
+    var app = App{ .gpa = gpa, .io = threaded.io(), .conn = &conn, .view = .{ .sid = 1, .editor = Editor.init(gpa) } };
+    defer app.deinit();
+    app.view.state = .running;
+    app.applyBlock(.{ .id = 1, .session_id = 1, .seq = 1, .turn_id = 7, .ts = 1, .body = .{ .user_msg = .{ .text = "keep this request" } } });
+    for (2..history_window_blocks + 2) |seq| {
+        app.applyBlock(.{ .id = seq, .session_id = 1, .seq = seq, .turn_id = 7, .ts = 2, .body = .{ .system_note = .{ .text = "progress" } } });
+    }
+    try std.testing.expectEqual(@as(u64, 2), app.view.oldest_seq);
+    var frame = std.heap.ArenaAllocator.init(gpa);
+    defer frame.deinit();
+    try draw(&app, &vx, frame.allocator());
+    try std.testing.expectEqual(@as(usize, 4), app.view.last_pinned_rows);
+    const row = try paintedRow(frame.allocator(), vx.window(), @intCast(app.tabBarRows() + 1));
+    try std.testing.expect(std.mem.indexOf(u8, row, "# keep this request") != null);
+    try std.testing.expect(app.visibleLineAtRow(1) == null);
+
+    app.view.scroll_up = 1;
+    try draw(&app, &vx, frame.allocator());
+    try std.testing.expectEqual(@as(usize, 0), app.view.last_pinned_rows);
+    app.view.scroll_up = 0;
+    app.view.state = .idle;
+    try draw(&app, &vx, frame.allocator());
+    try std.testing.expectEqual(@as(usize, 0), app.view.last_pinned_rows);
+}
+
 test "active prompt scrolls normally before sticking at the top" {
     const gpa = std.testing.allocator;
     var threaded: std.Io.Threaded = .init(gpa, .{});
@@ -7959,6 +8000,32 @@ test "a cached tab that missed more than a page reloads the newest window" {
     const sub = (try lastSubRequest(arena.allocator(), output.written()[before..])).?;
     try std.testing.expectEqual(tui.initial_replay_blocks, sub.tail_limit);
     try std.testing.expectEqual(@as(u32, 0), sub.replay_limit);
+
+    app.view.state = .running;
+    app.handleDaemonLine(try proto.encode(gpa, proto.DaemonMsg{ .blk = .{ .sid = 1, .b = .{
+        .id = 150,
+        .session_id = 1,
+        .turn_id = 2,
+        .seq = 150,
+        .ts = 150,
+        .body = .{ .steer = .{ .text = "a later follow-up" } },
+    } } }));
+    app.handleDaemonLine(try proto.encode(gpa, proto.DaemonMsg{ .replay_done = .{
+        .sid = 1,
+        .oldest_seq = 150,
+        .newest_seq = 150,
+        .has_older = true,
+        .turn_prompt = .{ .id = 3, .session_id = 1, .turn_id = 2, .seq = 3, .ts = 3, .body = .{ .user_msg = .{ .text = "expanded", .display_text = "original request" } } },
+    } }));
+    try std.testing.expectEqual(@as(usize, 1), app.view.blocks.items.len);
+    try std.testing.expectEqual(@as(u64, 150), app.view.oldest_seq);
+    const rows = try app.view.outsidePromptLines(gpa, 80);
+    try std.testing.expectEqual(@as(usize, 3), rows.len);
+    try std.testing.expectEqualStrings("original request", rows[1].text2);
+    try std.testing.expectEqual(@as(?i64, 3), rows[1].timestamp_ms);
+
+    app.applyBlock(.{ .id = 151, .session_id = 1, .turn_id = 3, .seq = 151, .ts = 151, .body = .{ .system_note = .{ .text = "new turn" } } });
+    try std.testing.expectEqual(@as(usize, 0), (try app.view.outsidePromptLines(gpa, 80)).len);
 }
 
 test "an image delivered while a tab is parked re-lays out that tab" {

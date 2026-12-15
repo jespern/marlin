@@ -658,13 +658,20 @@ test "active prompt range identifies the running turn card" {
     const lines = try layoutLines(arena_state.allocator(), gpa, &transcript, 80);
     const prompt = activePromptLineRange(&transcript).?;
     try std.testing.expect(prompt.start > 0);
-    try std.testing.expectEqual(@as(usize, 3), prompt.len);
+    try std.testing.expectEqual(@as(usize, 3), prompt.rows.len);
     try std.testing.expect(lines.items[prompt.start].fill_style != null);
     try std.testing.expectEqualStrings("keep this visible", lines.items[prompt.start + 1].text2);
-    try std.testing.expect(lines.items[prompt.start + prompt.len].fill_style == null);
+    try std.testing.expect(lines.items[prompt.start + prompt.rows.len].fill_style == null);
 
     transcript.state = .idle;
     try std.testing.expect(activePromptLineRange(&transcript) == null);
+
+    // Replayed blocks can be painted before the subscription's live status.
+    _ = try layoutLines(arena_state.allocator(), gpa, &transcript, 80);
+    transcript.state = .running;
+    const resumed = try layoutLines(arena_state.allocator(), gpa, &transcript, 80);
+    const restored = activePromptLineRange(&transcript) orelse return error.MissingPrompt;
+    try std.testing.expectEqualStrings("keep this visible", resumed.items[restored.start + 1].text2);
 }
 
 test "completed plan moves immediately into transcript with timing summary" {

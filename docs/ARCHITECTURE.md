@@ -842,14 +842,16 @@ Two stream disciplines worth locking in now:
   buffer. This makes reconnect/multi-client trivial.
 - **Bounded attach + paged `from_seq` resume.** Clients remember the last block seq
   they've seen per session and replay only the gap when revisiting a cached
-  view. A cold TUI attach asks for the newest 256 blocks; `replay_done`
-  advertises whether more durable history exists and carries the newest plan
-  revision. Reaching the loaded top asks
-  for another 256 blocks with `before_seq=oldest_seq`, buffers them off-screen,
+  view. A cold TUI attach asks for the newest 96 blocks. When the live
+  turn starts before that window, `replay_done` carries its opening user
+  message separately for pinning. It also reports whether more history
+  exists and carries the latest plan revision. Reaching the loaded top asks
+  for another 96 blocks with `before_seq=oldest_seq`, buffers them off-screen,
   then prepends the page atomically. Attach and scrollback work are therefore
   bounded without weakening the block log as source of truth. Revisiting a
-  cached view pages forward in 256-block windows and becomes live only at the
-  durable frontier, so live fan-out cannot leapfrog an older page.
+  cached view replays up to 96 missed blocks, then reloads the newest window
+  if the gap is larger. With pending input it pages through the entire gap to
+  reconcile deliveries. Live delivery begins at the durable frontier.
 
 ## 4. Agent loop
 
@@ -1577,9 +1579,10 @@ lifecycle.
   At the client history-window limit, new output stays in the daemon's log
   instead of evicting text under the reader; scrolling down pages forward and
   `G` reloads the latest tail.
-  The pinned card is a display
-  duplicate, so selection and copy continue to address the
-  durable transcript rows. Hovering transcript output—including tool calls,
+  The client keeps the active prompt separately if it leaves the 384-block
+  window. The pinned card is a display duplicate, so selection and copy
+  continue to address the durable transcript rows. Hovering transcript
+  output—including tool calls,
   results, folded summaries, and status messages—shows local
   `YYYY-MM-DD HH:mm:ss TZ` at the far right of the composer’s first text row.
   Narrow terminals omit the date first, then the timezone if necessary. The

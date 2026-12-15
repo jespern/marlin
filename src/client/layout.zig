@@ -2144,7 +2144,7 @@ pub const max_layout_lines: usize = 50_000;
 
 pub const LineRange = struct {
     start: usize,
-    len: usize,
+    rows: []const Line,
 };
 
 pub const ApprovalView = struct {
@@ -2987,7 +2987,7 @@ pub fn activePromptLineRange(transcript: *const Transcript) ?LineRange {
     return .{
         .start = transcript.layout_cache.lines.items.len +
             @intFromBool(rangeSeamNeedsBlank(transcript.layout_cache.lines.items, tail_lines)),
-        .len = len,
+        .rows = tail_lines[0..len],
     };
 }
 
@@ -3094,16 +3094,18 @@ pub fn layoutView(
     // Completed turns bake once into the persistent cache; each frame then
     // costs O(ephemeral), not O(session). Any key change or epoch bump
     // (session switch, echo reconcile) rebuilds from scratch.
+    // A replay can draw while idle before status makes the last turn live.
+    // In that case the baked prefix must give those rows back to the tail.
+    const stable = stableBlockCount(transcript);
     const cache = transcript.layout_cache;
     if (cache.width != w or cache.expanded != transcript.show_tool_transcript or
-        cache.epoch != transcript.layout_epoch or cache.covered > transcript.blocks.len)
+        cache.epoch != transcript.layout_epoch or cache.covered > stable)
     {
         cache.reset(gpa);
         cache.width = w;
         cache.expanded = transcript.show_tool_transcript;
         cache.epoch = transcript.layout_epoch;
     }
-    const stable = stableBlockCount(transcript);
     if (stable > cache.covered) {
         const bake_alloc = try cache.allocator(gpa);
         const prev = cache.lines.items.len;

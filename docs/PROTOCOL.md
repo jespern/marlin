@@ -165,9 +165,12 @@ first, then live. Clients that reconnect pass last_seen_seq + 1.
 ascending transcript order (the daemon caps N at 512). With `before_seq=N`,
 the window is additionally restricted to blocks with seq < N. This keeps both
 initial attach and backwards scrollback independent of session length: Marlin
-requests 256 blocks at a time and atomically prepends another page when the
+requests 96 blocks at a time and atomically prepends another page when the
 user reaches the loaded top. Every bounded replay ends with
-`replay_done{oldest_seq,newest_seq,has_older,plan_items,plan_pinned}`.
+`replay_done{oldest_seq,newest_seq,has_older,turn_prompt?,plan_items,plan_pinned}`.
+When the newest page starts partway through a running turn, `turn_prompt`
+can carry its opening user block for display. It does not count toward the
+page or change either cursor. Clients can ignore it when reading scrollback.
 `plan_items` carries the latest durable plan revision independently of the
 bounded block window. `plan_pinned=false` means the plan is complete and belongs
 in transcript history instead of being restored above the input.
@@ -183,7 +186,7 @@ forward and return `replay_done{...,has_newer,forward:true}`. If `has_newer` is
 true the client requests the next page from `newest_seq+1`. The daemon does not
 make that connection live until the final page: because replay and fan-out share
 the dispatcher, the final durable query → subscription handoff is gap-free.
-Forward and tail pages also target a 16 MiB encoded-byte budget (one exceptional
+Forward and tail pages also target a 4 MiB encoded-byte budget (one exceptional
 record may consume a page alone), so a handful of large pastes cannot overflow
 the bounded client outbox.
 
@@ -263,7 +266,7 @@ flag is read at export time, so it covers everything still in the outbox.
 | delta {sid, turn_id, text} | streaming assistant text (ephemeral) |
 | reasoning_delta {sid, turn_id, text} | provider reasoning stream (ephemeral, rendered separately from assistant text) |
 | stream_status {sid, bytes, quiet_ms} | stream liveness while receiving from the provider: cumulative body bytes this round + ms since the last visible delta; throttled to ~1/s (ephemeral) |
-| replay_done {sid, oldest_seq, newest_seq, has_older, has_newer, forward, plan_items, plan_pinned} | requested replay page finished; bounded clients page backward with `has_older` or forward with `has_newer`; the final page restores the latest plan only while it remains pinned |
+| replay_done {sid, oldest_seq, newest_seq, has_older, has_newer, forward, turn_prompt?, plan_items, plan_pinned} | requested replay page finished; bounded clients page backward with `has_older` or forward with `has_newer`; the final page restores the latest plan only while it remains pinned |
 | status {sid, state, phase?, turn_ms?, phase_ms?, usage_credits?, guest_pid?} | session state change: idle/running/awaiting_approval/err/done; active-turn elapsed fields let reconnecting clients restore stable total/current-phase timers; `guest_pid` is the guest server process serving the session (Muse Code's `muse serve`), 0 once it exits; absent fields mean no update |
 | approval_request {sid, approval_id, call_id, tool, args_json} | a mutating tool call parked on the gate; answer with `approve` |
 | question_request {sid, question_id, question, options} | an interactive `ask_user` question parked on the question gate; answer with `question_answer` |

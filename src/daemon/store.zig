@@ -2630,6 +2630,34 @@ pub const Store = struct {
         }
     }
 
+    /// One seek on blocks_by_turn, even for a turn spanning many pages.
+    pub fn loadTurnPrompt(self: Store, arena: std.mem.Allocator, sid: u64, turn_id: u64) Error!?block.Block {
+        const stmt = try self.prepare(
+            \\SELECT id, seq, ts, kind, body_json FROM blocks
+            \\WHERE session_id=? AND turn_id=? ORDER BY seq LIMIT 1
+        );
+        defer finalize(stmt);
+        bindInt(stmt, 1, @bitCast(sid));
+        bindInt(stmt, 2, @bitCast(turn_id));
+        const rc = c.sqlite3_step(stmt);
+        if (rc == c.SQLITE_DONE) return null;
+        if (rc != c.SQLITE_ROW) return error.SqliteStep;
+        if (!std.mem.eql(u8, columnText(stmt, 3), "user_msg")) return null;
+        const body = std.json.parseFromSliceLeaky(block.Body, arena, columnText(stmt, 4), .{
+            .allocate = .alloc_always,
+            .ignore_unknown_fields = true,
+        }) catch return error.SqliteStep;
+        if (body != .user_msg or body.user_msg.synthetic or body.user_msg.from != null) return null;
+        return .{
+            .id = @bitCast(c.sqlite3_column_int64(stmt, 0)),
+            .session_id = sid,
+            .turn_id = turn_id,
+            .seq = @bitCast(c.sqlite3_column_int64(stmt, 1)),
+            .ts = c.sqlite3_column_int64(stmt, 2),
+            .body = body,
+        };
+    }
+
     /// Load one turn's blocks in seq order (OTLP content capture reads the
     /// conversation of the turn it is exporting, nothing before or after).
     pub fn loadTurnBlocksInto(

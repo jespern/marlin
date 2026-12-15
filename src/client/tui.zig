@@ -1278,6 +1278,10 @@ pub const App = struct {
             if (rendered.pending_echo) {
                 self.view.blocks.items[retained] = rendered.*;
                 retained += 1;
+            } else if (rendered.kind == .user_msg and !rendered.from_agent and
+                rendered.turn_id == self.view.latestTurn())
+            {
+                self.view.setOutsidePrompt(self.gpa, rendered.*);
             } else rendered.deinit(self.gpa);
         }
         std.mem.copyForwards(

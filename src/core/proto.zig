@@ -831,6 +831,9 @@ pub const DaemonMsg = union(enum) {
         has_older: bool = false,
         has_newer: bool = false,
         forward: bool = false,
+        /// Opening user message when the live tail starts mid-turn. This
+        /// display copy does not advance either transcript cursor.
+        turn_prompt: ?block.Block = null,
         /// Latest plan state, independent of the bounded transcript window.
         /// This message is already explicitly opted into by current clients;
         /// older decoders safely ignore the additive field.

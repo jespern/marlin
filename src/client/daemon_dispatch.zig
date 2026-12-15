@@ -93,6 +93,10 @@ pub fn handle(self: *App, line: []u8) void {
             const view = self.liveView(replay.sid) orelse return;
             defer if (view == &self.view) self.restorePosition();
             if (!replay.has_newer) {
+                if (replay.turn_prompt) |prompt| {
+                    if (prompt.session_id == view.sid and prompt.seq < replay.oldest_seq)
+                        view.setOutsidePrompt(self.gpa, layout_mod.allocDurableRenderBlock(self.gpa, prompt) catch null);
+                }
                 if (replay.plan_pinned and hasUnfinishedPlan(replay.plan_items)) {
                     self.setPlan(replay.plan_items);
                 } else {
@@ -242,6 +246,7 @@ pub fn handle(self: *App, line: []u8) void {
                         saved.turn_phase = phase;
                     }
                     if (s.state == .idle or s.state == .err or s.state == .done) {
+                        saved.setOutsidePrompt(self.gpa, null);
                         saved.turn_phase = .idle;
                         saved.phase_started_ms = 0;
                         saved.stream_bytes = 0;
@@ -305,8 +310,10 @@ pub fn handle(self: *App, line: []u8) void {
                 view.pending = null;
                 view.question = null;
             }
-            if (s.state == .idle or s.state == .err or s.state == .done)
+            if (s.state == .idle or s.state == .err or s.state == .done) {
+                view.setOutsidePrompt(self.gpa, null);
                 self.releaseStreamingBuffers();
+            }
             // An error state never arrives bare: show its reason in the
             // notice slot (the transcript note holds the durable copy).
             if (s.state == .err) if (s.err_text) |text| if (text.len > 0)
