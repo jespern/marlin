@@ -112,32 +112,39 @@ listed names.
 
 ### Reviewed preferences
 
-Use `/meditate` or `/profile reflect` for one run. Marlin starts Claude Code
-with `claudecode/claude-opus-5-5` using the host's guest login. The guest has
-no tools or Marlin bridge and runs outside the project. Its request counts
-against your Claude usage. There is no automatic switch to another model.
+Use `/meditate` or `/profile reflect` for one run. The default model is
+`claudecode/claude-opus-5-5` with the daemon host's Claude Code login.
+`/profile model` opens the same searchable catalog as `/model`. Its choice
+applies across the host and leaves the current session model alone.
+Runs count against the selected provider's usage or API bill. Marlin
+never switches providers on failure.
+
+Native providers get a single request without tools. Claude Code, Codex,
+Muse and Antigravity run outside the project without a Marlin tool bridge.
+Muse reads the prompt from a private temporary file removed after the run.
+The selected provider's own logging and retention settings apply.
 
 **What leaves this host** is a batch of eligible user messages and project
 directory names across sessions, including sessions that used other
 providers. The local index starts when this version is installed. There
-is no historical backfill. The guest receives neither assistant replies
+is no historical backfill. The model receives neither assistant replies
 nor tool results, attachments or the handwritten profile through Marlin.
 Marlin skips messages from other agents, child sessions, skill expansions,
 synthetic context, shell and slash commands, multiline input, messages over
 2,048 bytes and some common credential patterns. These filters cannot
-identify every secret. Use manual review alone on sensitive hosts.
+identify every secret. Use `/profile auto off` and manual review on sensitive hosts.
 
-For each project the guest can select writing and collaboration preferences
+For each project the model can select writing and collaboration preferences
 such as answer length, progress updates, examples, trade-offs and reporting
 tests. It must cite one explicit standing directive or evidence from at
 least two separate turns. Marlin validates the project and source references.
-Only Marlin's fixed wording can enter Git automatically. The guest cannot
+Only Marlin's fixed wording can enter Git automatically. The model cannot
 write arbitrary instructions or change permissions. A later selection
 can replace an earlier one on the same topic. Your handwritten rules win.
 
-Automatic runs start disabled. Enable them once per daemon host with
-`/profile auto on`. At an idle turn boundary Marlin checks for 50 new
-inputs or an oldest unprocessed input aged 24 hours. No timer wakes an
+Automatic runs are on by default. An explicit `/profile auto off` survives
+upgrades. Use `/profile auto on` to resume. At an idle turn boundary Marlin
+checks for 50 new inputs or an oldest unprocessed input aged 24 hours. No timer wakes an
 idle daemon. One worker reviews up to 100 inputs or 48 KiB of message
 text per pass. The status bar animates `z`, `zZ`, `zZz` while it runs.
 A successful pass consumes its batch, including skipped and inconclusive
@@ -148,7 +155,7 @@ wait at least an hour and another idle turn boundary.
 | Command | Effect |
 |---|---|
 | `/profile` | Show the host's model, schedule, repository and last result. |
-| `/profile model claudecode/<id>` | Set a Claude Code guest model. Omit the ID to see the current one. |
+| `/profile model [provider/id]` | Open the meditation model picker or set a guest or native model directly. |
 | `/profile every 50 24` | Set the trigger count (1–100 messages) and age (1–720 hours). |
 | `/profile auto off` | Disable automatic calls and interrupt an active meditation. |
 | `/profile why [text]` | Find local evidence by rule text, including historical changes. |

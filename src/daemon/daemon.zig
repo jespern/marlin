@@ -2749,7 +2749,10 @@ pub const Daemon = struct {
         self.launchProfile(0, .{ .sid = 0, .args = "reflect" }) catch |err| std.log.warn("could not start meditation: {t}", .{err});
     }
 
+    const meditation = @import("meditation.zig");
+    const meditation_provider = @import("meditation_provider.zig");
     const ProfileJob = struct {
+        native: ?meditation_provider.Native = null,
         arena: std.heap.ArenaAllocator,
         env: std.process.Environ.Map,
         req: proto.ProfileRequest,
@@ -2760,7 +2763,7 @@ pub const Daemon = struct {
             if (self.meditating and std.mem.eql(u8, req.args, "auto off")) {
                 try self.store.kvSetInt("meditation.auto", 0);
                 self.meditation_cancel.store(true, .release);
-                return self.sendTo(client, .{ .driver_profile_result = .{ .sid = req.sid, .text = "Automatic meditation off. Stopping the guest." } });
+                return self.sendTo(client, .{ .driver_profile_result = .{ .sid = req.sid, .text = "Automatic meditation off. Stopping meditation." } });
             }
             return self.sendTo(client, .{ .err = .{ .code = "busy", .msg = "profile review already running" } });
         }
@@ -2773,9 +2776,16 @@ pub const Daemon = struct {
         job.arena = .init(self.gpa);
         errdefer job.arena.deinit();
         const a = job.arena.allocator();
-        job.env = .init(a);
-        for ([_][]const u8{ "PATH", "HOME", "XDG_CONFIG_HOME", "TMPDIR", "CLAUDE_CONFIG_DIR", claude_code.binary_env }) |key| {
-            if (self.environ.get(key)) |value| try job.env.put(key, value);
+        job.env = try meditation_provider.environment(a, self.environ);
+        job.native = null;
+        // Only the dispatcher can read live provider configuration. Native
+        // credentials stay out of the child process environment.
+        const args = std.mem.trim(u8, req.args, " \t");
+        const selected = if (std.mem.eql(u8, args, "reflect"))
+            try meditation.model(a, self.store)
+        else if (std.mem.startsWith(u8, args, "model ")) args[6..] else "";
+        if (meditation.validModel(selected) and !proto.isGuestModel(selected)) {
+            job.native = .{ .pool = &self.http_pool, .ep = registry.resolve(a, self.environ, self.cfg, selected) };
         }
         job.req = req;
         job.req.args = try a.dupe(u8, req.args);
@@ -2788,13 +2798,20 @@ pub const Daemon = struct {
         defer self.gpa.destroy(job);
         defer job.arena.deinit();
         const a = job.arena.allocator();
-        const response: proto.DaemonMsg = if (@import("brain.zig").runCancellable(a, self.io, &job.env, self.store, job.req, &self.meditation_cancel)) |report|
+        const response: proto.DaemonMsg = if (@import("brain.zig").runCancellable(a, self.io, &job.env, self.store, job.req, &self.meditation_cancel, job.native)) |report|
             .{ .driver_profile_result = report }
         else |err|
             .{ .err = .{ .code = "profile", .msg = switch (err) {
                 error.StaleReview, error.ReflectFirst => "Run /profile review to see the current suggestion first.",
-                error.MeditationGuestFailed => "Meditation failed. Check Claude Code login and /profile model. Inputs kept.",
-                error.InvalidMeditation => "Unusable meditation response. Inputs kept for retry.",
+                error.MeditationLoginRequired => "Meditation login expired or unavailable. Sign in on the daemon host or choose /profile model. Inputs kept.",
+                error.MeditationRateLimited => "Meditation model rate limited. Retry later or choose /profile model. Inputs kept.",
+                error.MeditationBinaryMissing => "Meditation guest not installed on this host. Choose /profile model. Inputs kept.",
+                error.MeditationNetwork => "Meditation could not connect. Inputs kept for retry.",
+                error.UnknownProvider, error.InvalidMeditationModel => "Unknown or unavailable meditation model. Choose /profile model.",
+                error.MissingApiKey, error.MissingBaseUrl => "Meditation provider needs setup. Use /setup or choose /profile model.",
+                error.MeditationGuestFailed => "Meditation guest failed. Check /profile model. Inputs kept.",
+                error.SummarizerHttpError => "Meditation provider rejected the request. Check /setup or choose /profile model. Inputs kept.",
+                error.InvalidMeditation, error.EmptySummary => "Unusable meditation response. Inputs kept for retry.",
                 error.MeditationTimedOut => "Meditation timed out. Inputs kept for retry.",
                 error.ProfileChanged => "The brain changed outside Marlin. Inspect main and use /profile on to load it.",
                 error.ExportFailed => "Committed, but the live profile could not be updated. Retry with /profile on.",

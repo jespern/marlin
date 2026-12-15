@@ -147,6 +147,7 @@ test "failed guest leaves meditation retryable and profile off pauses automatic 
     try env.put("XDG_CONFIG_HOME", tmp.path);
     try env.put("HOME", tmp.path);
     const fake = try std.fs.path.join(a, &.{ tmp.path, "fake-claude" });
+    try env.put("TMPDIR", tmp.path);
     try env.put("MARLIN_CLAUDE_CODE_BIN", fake);
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = fake, .flags = .{ .permissions = .fromMode(0o700) }, .data = "#!/bin/sh\ncat >/dev/null\nexit 1\n" });
     var db = try Store.open(gpa, null);

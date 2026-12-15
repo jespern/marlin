@@ -9063,3 +9063,28 @@ test "model picker shows an animated unclipped loading indicator while catalog l
     ));
     try std.testing.expect(!app.catalog_loading);
 }
+
+test "profile model opens a separate searchable model picker without changing the session" {
+    const gpa = std.testing.allocator;
+    var output: std.Io.Writer.Allocating = .init(gpa);
+    defer output.deinit();
+    var conn: attach.Conn = undefined;
+    conn.gpa = gpa;
+    conn.writer = &output.writer;
+    var app = App{ .gpa = gpa, .io = std.testing.io, .conn = &conn, .view = .{ .sid = 42, .editor = Editor.init(gpa) } };
+    defer app.deinit();
+    app.setModelStr("local/testing");
+    app.runCommand("/profile model");
+    try std.testing.expect(app.picker != null);
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), "model_list") != null);
+    try std.testing.expectEqual(PickerKind.meditation_model, app.picker_kind);
+    app.handleDaemonLine(try proto.encode(gpa, proto.DaemonMsg{ .model_list_result = .{ .models = &.{ "local/testing", "codex/fast" }, .meditation_model = "codex/fast" } }));
+    try std.testing.expectEqualStrings("codex/fast", app.pickerCurrent());
+    try std.testing.expectEqual(@as(?usize, 1), app.picker);
+    try app.picker_filter.appendSlice(gpa, "codex/new");
+    try std.testing.expectEqualStrings("codex/new", app.typedModelFallback(0).?);
+    app.applyPickerItem("codex/fast");
+    try std.testing.expectEqualStrings("local/testing", app.view.model.items);
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), "model codex/fast") != null);
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), "session_set_model") == null);
+}

@@ -62,7 +62,7 @@ policy that failed open. Both default false when decoding an older daemon.
 | cost_report | since_days? (default 7) | cost_report_result; compares Marlin guest spend against standalone vendor CLI logs on the daemon host |
 | session_recap | sid, seq | session_recap{sid,seq,text,generated,retry}; idle turn recap for scrollback |
 | session_git_status | sid | session_git_status{sid,cwd,branch,counts?}; cached local git branch and upstream ahead/behind counts |
-| model_list | — | model_list_result{models, pricing?}; merged OpenRouter and installed guest catalogs (cached ~1h), empty on total fetch failure so clients fall back to favorites |
+| model_list | — | model_list_result{models, meditation_model?, pricing?} with merged OpenRouter and installed guest catalogs (cached ~1h), empty on total fetch failure so clients fall back to favorites |
 | otel_configure | endpoint?, traces_endpoint?, headers… | reconfigures OTLP export without a restart and persists it; err on failure |
 | otel_status | — | the exporter's current status (endpoint, pending outbox, last error) |
 | otel_enable | — | ok/err; resumes export from the saved endpoint/headers after `/otel off` |
@@ -267,7 +267,7 @@ flag is read at export time, so it covers everything still in the outbox.
 | question_request {sid, question_id, question, options} | an interactive `ask_user` question parked on the question gate; answer with `question_answer` |
 | cc_question_result {sid, answer?} | reply to `cc_question` (null when dismissed) |
 | session_meta {sid, tokens_in, tokens_out, context_used, context_limit} | after each turn; ALWAYS sent before the closing status. context_* feed the status-bar gauge (0 = unmeasured) |
-| model_list_result {models, pricing} | reply to `model_list`; `pricing` optionally supplies input/output USD per million tokens and a tiered-rate flag keyed by model id |
+| model_list_result {models, meditation_model, pricing} | The host’s selected meditation model is optional for older daemons. `pricing` optionally supplies input/output USD per million tokens and a tiered-rate flag keyed by model id |
 | setup_status_result | reply to `setup_status`; reports setup completion, default model/effort, native credential presence, and guest install/login state on the daemon host |
 | setup_result {model,session_updated} | reply to `setup_apply`; confirms the durable default and whether a fresh empty placeholder session was updated directly |
 | interrupt_result {sid, active, already_requested, request_count, pending_ms, phase_ms, phase} | opt-in cancellation acknowledgement; reports the current starting/context/provider/approval/tool/child/compaction/finishing phase and its age; repeated interrupts also report elapsed cancellation time |

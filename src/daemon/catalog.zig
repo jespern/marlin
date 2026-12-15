@@ -127,7 +127,9 @@ pub fn sendCatalog(self: *Daemon, client: *Client) void {
             .tiered = m.tiered,
         };
     }
-    self.sendTo(client, .{ .model_list_result = .{ .models = models, .pricing = pricing } });
+    const meditation = @import("meditation.zig");
+    const selected = meditation.model(arena, self.store) catch meditation.default_model;
+    self.sendTo(client, .{ .model_list_result = .{ .models = models, .pricing = pricing, .meditation_model = selected } });
 }
 
 /// Versioned native model ids for the local Anthropic-family dialects,

@@ -888,6 +888,7 @@ pub const DaemonMsg = union(enum) {
     /// compatibility with older daemons and clients.
     model_list_result: struct {
         models: []const []const u8,
+        meditation_model: []const u8 = "",
         pricing: []const ModelPricing = &.{},
     },
     setup_status_result: SetupStatus,

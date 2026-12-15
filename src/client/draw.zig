@@ -1666,6 +1666,7 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
         const current = app.pickerCurrent();
         const picker_label: []const u8 = switch (app.picker_kind) {
             .model => "model",
+            .meditation_model => "meditation model",
             .effort => "effort",
             .session => "sessions",
             .navigator => "sessions · hosts · commands",
@@ -1681,8 +1682,8 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
             .setup_provider => "setup · choose a backend",
         };
 
-        const loading_catalog = (app.picker_kind == .model or app.picker_kind == .council) and app.catalog_loading;
-        const showing_favorites = (app.picker_kind == .model or app.picker_kind == .council) and app.catalog.items.len == 0;
+        const loading_catalog = app.picker_kind.usesCatalog() and app.catalog_loading;
+        const showing_favorites = app.picker_kind.usesCatalog() and app.catalog.items.len == 0;
         const loading_text: []const u8 = if (loading_catalog)
             try std.fmt.allocPrint(arena, "{s} {s}", .{
                 spinner_frames[app.view.spinner_frame % spinner_frames.len],
@@ -1697,7 +1698,7 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
         const header_prefix = try std.fmt.allocPrint(arena, " {s}", .{picker_label});
         const header_filter = try std.fmt.allocPrint(arena, " · filter: {s}▏", .{app.picker_filter.items});
         const hint = switch (app.picker_kind) {
-            .model => if (showing_favorites)
+            .model, .meditation_model => if (showing_favorites)
                 try std.fmt.allocPrint(arena, " {d}/{d} favorites · type=filter · ↑↓ · Enter · Ctrl+R refresh · Esc", .{ items.len, total_src })
             else
                 try std.fmt.allocPrint(arena, " {d}/{d} · type=filter · ↑↓ · Enter · Ctrl+R refresh · Esc", .{ items.len, total_src }),
@@ -1731,7 +1732,7 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
             var row_width = displayWidth(displayed);
             if (app.picker_kind == .setup_provider) row_width += displayWidth(app.setupProviderNote(f));
             if (app.picker_kind == .council and !std.mem.eql(u8, f, council_done_item)) row_width += 2;
-            if (app.picker_kind == .model or app.picker_kind == .council) {
+            if (app.picker_kind.usesCatalog()) {
                 if (proto.isGuestModel(f)) row_width += displayWidth("(guest) ");
                 if (app.pricingForModel(f)) |pricing| {
                     row_width += 2 + displayWidth(try formatModelPricing(arena, pricing));
@@ -1785,7 +1786,7 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
                 !done and app.councilModelSelected(f)
             else
                 std.mem.eql(u8, f, current);
-            const line = if (app.picker_kind == .model)
+            const line = if (app.picker_kind.isModel())
                 try pickerModelLine(arena, f, app.pricingForModel(f), if (cur) " ●" else "", box_w -| 4)
             else if (app.picker_kind == .council)
                 if (done)

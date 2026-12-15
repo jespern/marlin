@@ -680,11 +680,15 @@ pub const Store = struct {
     }
 
     pub fn kvGetInt(self: Store, key: []const u8) Error!i64 {
+        return self.kvGetIntOr(key, 0);
+    }
+
+    fn kvGetIntOr(self: Store, key: []const u8, missing: i64) Error!i64 {
         const stmt = try self.prepare("SELECT value FROM kv WHERE key=?");
         defer finalize(stmt);
         bindText(stmt, 1, key);
         const rc = c.sqlite3_step(stmt);
-        if (rc == c.SQLITE_DONE) return 0;
+        if (rc == c.SQLITE_DONE) return missing;
         if (rc != c.SQLITE_ROW) return error.SqliteStep;
         const ptr = c.sqlite3_column_text(stmt, 0);
         const len: usize = @intCast(c.sqlite3_column_bytes(stmt, 0));
@@ -2229,10 +2233,14 @@ pub const Store = struct {
         text: []const u8,
     };
 
+    pub fn meditationEnabled(self: Store) Error!bool {
+        return try self.kvGetIntOr("meditation.auto", 1) == 1;
+    }
+
     // The cursor is an insertion sequence, never a clock or a sortable block ID.
     // Count at most one threshold's worth of records on the dispatcher.
     pub fn meditationDue(self: Store, now: i64) Error!bool {
-        if (try self.kvGetInt("meditation.auto") != 1 or try self.kvGetInt("meditation.paused") == 1) return false;
+        if (!try self.meditationEnabled() or try self.kvGetInt("meditation.paused") == 1) return false;
         const cursor = try self.kvGetInt("meditation.cursor");
         const threshold = try self.kvGetInt("meditation.count");
         const hours = try self.kvGetInt("meditation.hours");

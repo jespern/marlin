@@ -1017,15 +1017,26 @@ fn scenarioMeditation(ctx: *const Context) !void {
         .choices = .{.{ .delta = .{ .role = "assistant", .content = "Read request" }, .finish_reason = "stop" }},
         .usage = .{ .prompt_tokens = 10, .completion_tokens = 5 },
     }, .{});
+    const native_rule = "Always give an example.";
+    const native_answer = try std.json.Stringify.valueAlloc(a, .{ .choices = .{.{ .rule = 6, .evidence = .{0} }} }, .{});
+    const native_turn = try std.json.Stringify.valueAlloc(a, .{
+        .choices = .{.{ .delta = .{ .role = "assistant", .content = "Example request received" }, .finish_reason = "stop" }},
+    }, .{});
+    const native_response = try std.json.Stringify.valueAlloc(a, .{
+        .choices = .{.{ .delta = .{ .role = "assistant", .content = native_answer }, .finish_reason = "stop" }},
+    }, .{});
     const json = try std.json.Stringify.valueAlloc(a, .{ .steps = .{
         .{ .expect_contains = .{rule}, .sse = .{ response, "[DONE]" } },
         .{ .expect_contains = .{ "Keep replies brief and direct.", "I prefer more detail." }, .sse = .{ response, "[DONE]" } },
+        .{ .expect_contains = .{native_rule}, .sse = .{ native_turn, "[DONE]" } },
+        .{ .expect_contains = .{ "Identify durable preferences", native_rule }, .sse = .{ native_response, "[DONE]" } },
     } }, .{});
     var sb = try Sandbox.create(ctx.gpa, ctx.io, ctx.marlin_bin, ctx.fakeprov_bin, "14", .{ .scenario_json = json });
     defer sb.deinit();
     const home = sb.env.get("HOME").?;
     const bin = try std.fs.path.join(a, &.{ home, "fake-claude" });
     try sb.env.put("MARLIN_CLAUDE_CODE_BIN", bin);
+    try sb.env.put("USER", "meditation-user");
     for (0..2) |i| {
         const decision = try std.json.Stringify.valueAlloc(a, .{ .choices = .{.{ .rule = i, .evidence = .{0} }} }, .{});
         try Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/decision-{d}", .{ home, i }), .data = try std.json.Stringify.valueAlloc(a, .{ .is_error = false, .result = decision }, .{}) });
@@ -1033,6 +1044,7 @@ fn scenarioMeditation(ctx: *const Context) !void {
     try Io.Dir.cwd().writeFile(ctx.io, .{ .sub_path = bin, .flags = .{ .permissions = .fromMode(0o700) }, .data =
         \\#!/bin/sh
         \\set -eu
+        \\test "$USER" = meditation-user || exit 4
         \\test "$1" = -p && test "$2" = --model && test "$3" = claude-opus-5-5 || exit 1
         \\test "$6" = --no-session-persistence && test "$7" = --tools && test -z "$8" && test "$9" = --strict-mcp-config || exit 2
         \\batch=$(cat)
@@ -1060,15 +1072,23 @@ fn scenarioMeditation(ctx: *const Context) !void {
     try term.waitForText("No new messages", default_timeout_ms);
     try term.sendText("/profile every 1 24\r");
     try term.waitForText("Meditate after 1", default_timeout_ms);
-    try term.sendText("/profile auto on\r");
-    try term.waitForText("Automatic meditation on.", default_timeout_ms);
+    // Unset auto must be enabled without an opt-in command.
     try term.sendText("I prefer more detail.\r");
     try term.waitForText("zZ", default_timeout_ms);
-    try sb.prov.?.waitAndExpectSuccess(default_timeout_ms);
     try term.waitForText("Meditation updated", default_timeout_ms);
     try term.sendText("/profile\r");
     try term.waitForText("Explain important reasoning", default_timeout_ms);
     try term.sendText("/profile undo\r");
     try term.waitForText("Undid the last preference", default_timeout_ms);
+    // Switch the worker from a guest to the sandbox's native provider.
+    try term.sendText("/profile auto off\r");
+    try term.waitForText("Automatic meditation off", default_timeout_ms);
+    try term.sendText("/profile model local/testing\r");
+    try term.waitForText("Meditation model · local/testing", default_timeout_ms);
+    try term.sendText(native_rule ++ "\r");
+    try term.waitForText("Example request received", default_timeout_ms);
+    try term.sendText("/meditate\r");
+    try sb.prov.?.waitAndExpectSuccess(default_timeout_ms);
+    try term.waitForText("Include a concrete example", default_timeout_ms);
     try detachCleanly(term);
 }

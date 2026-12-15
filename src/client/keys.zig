@@ -301,7 +301,7 @@ pub fn handleKey(app: *App, key: vaxis.Key) !void {
                 app.picker_filter.clearRetainingCapacity();
                 app.syncAnimationTicker();
             }
-        } else if ((app.picker_kind == .model or app.picker_kind == .council) and key.matches('r', .{ .ctrl = true })) {
+        } else if (app.picker_kind.usesCatalog() and key.matches('r', .{ .ctrl = true })) {
             app.refreshModelCatalog();
         } else if (isArchivePickerKey(app.picker_kind, key)) {
             if (n > 0) app.archivePickerSession(items[@min(sel, n - 1)]);

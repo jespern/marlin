@@ -491,19 +491,23 @@ pub fn handle(self: *App, line: []u8) void {
         },
         .blob_result => |blob| self.blobArrived(blob.hash, blob.bytes),
         .model_list_result => |ml| {
-            const track_picker = self.picker != null and (self.picker_kind == .model or self.picker_kind == .council);
+            const track_picker = self.picker != null and self.picker_kind.usesCatalog();
             var picker_arena_state = std.heap.ArenaAllocator.init(self.gpa);
             defer picker_arena_state.deinit();
             const picker_arena = picker_arena_state.allocator();
-            var highlighted: ?[]u8 = null;
-            defer if (highlighted) |h| self.gpa.free(h);
+            var highlighted: ?[]const u8 = null;
             if (track_picker) {
                 const idx = self.picker.?;
                 if (self.pickerItems(picker_arena)) |items| {
-                    if (idx < items.len) highlighted = self.gpa.dupe(u8, items[idx]) catch null;
+                    if (idx < items.len) highlighted = picker_arena.dupe(u8, items[idx]) catch null;
                 } else |_| {}
+                // Follow the saved selection until the user moves or filters.
+                if (self.picker_kind == .meditation_model and self.picker_filter.items.len == 0 and ml.meditation_model.len > 0 and
+                    ((idx == 0 and self.meditation_model.items.len == 0) or std.mem.eql(u8, highlighted orelse "", self.meditation_model.items)))
+                    highlighted = ml.meditation_model;
             }
-
+            self.meditation_model.clearRetainingCapacity();
+            self.meditation_model.appendSlice(self.gpa, ml.meditation_model) catch {};
             for (self.catalog.items) |old| self.gpa.free(old);
             self.catalog.clearRetainingCapacity();
             for (self.catalog_pricing.items) |old| self.gpa.free(old.model);

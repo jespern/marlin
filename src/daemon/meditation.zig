@@ -1,19 +1,17 @@
-//! Single-use Claude Code guest. Neither the guest's prose nor raw evidence
+//! Single-turn reflection. Neither the model's prose nor raw evidence
 //! can become standing instructions. Marlin owns every automatic rule.
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const Store = @import("store.zig").Store;
 const profile = @import("profile.zig");
-const claude = @import("provider/claude_code.zig");
-const process = @import("process_io.zig");
+const inference = @import("meditation_provider.zig");
 const Input = Store.MeditationInput;
 pub const default_model = "claudecode/claude-opus-5-5";
-const guest = "claudecode/";
-
 pub fn validModel(name: []const u8) bool {
-    if (!std.mem.startsWith(u8, name, guest) or name.len <= guest.len or name.len > 120 or name[guest.len] == '-') return false;
-    for (name[guest.len..]) |c| if (!std.ascii.isAlphanumeric(c) and std.mem.indexOfScalar(u8, ".-_", c) == null) return false;
+    const slash = std.mem.indexOfScalar(u8, name, '/') orelse return false;
+    if (slash == 0 or slash + 1 >= name.len or name.len > 512 or name[0] == '-' or name[slash + 1] == '-' or name[slash + 1] == '/') return false;
+    for (name) |c| if (std.ascii.isControl(c) or std.ascii.isWhitespace(c)) return false;
     return true;
 }
 
@@ -65,31 +63,21 @@ pub fn eligible(text: []const u8) bool {
     return true;
 }
 
-pub fn reflect(a: Allocator, io: Io, env: *const std.process.Environ.Map, name: []const u8, batch: []const Input, before: []const u8, cancel: ?*const std.atomic.Value(bool)) !Plan {
+pub fn reflect(a: Allocator, io: Io, env: *const std.process.Environ.Map, name: []const u8, batch: []const Input, before: []const u8, cancel: ?*std.atomic.Value(bool), native: ?inference.Native) !Plan {
     var messages: std.ArrayList(Example) = .empty;
     for (batch, 0..) |row, i| if (eligible(row.text)) {
         try messages.append(a, .{ .id = i, .project = row.scope, .message = row.text });
     };
     if (messages.items.len == 0) return .{ .snapshot = before, .sources = &.{}, .changes = "" };
     const prompt = try std.json.Stringify.valueAlloc(a, .{ .rules = rules, .messages = messages.items }, .{});
-    const settings = try std.json.Stringify.valueAlloc(a, .{ .disableAllHooks = true, .autoMemoryEnabled = false }, .{});
     if (!validModel(name)) return error.InvalidMeditationModel;
-    // Keep subscription/keychain authentication. --bare would require an API key.
-    const response = try process.run(a, io, .{
-        .argv = &.{ claude.binaryPath(env), "-p", "--model", name[guest.len..], "--output-format", "json", "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-chrome", "--setting-sources", "", "--settings", settings, "--system-prompt", system },
-        .cwd = .{ .path = "/" },
-        .environ_map = env,
-        .stdin = prompt,
-        .timeout_ms = 120_000,
-        .stdout_limit = 128 * 1024,
-        .stderr_limit = 4096,
-        .cancel = cancel,
-    });
-    if (response.timed_out) return error.MeditationTimedOut;
-    if (response.term != .exited or response.term.exited != 0) return error.MeditationGuestFailed;
-    const envelope = std.json.parseFromSliceLeaky(struct { is_error: bool, result: []const u8 }, a, response.stdout, .{ .ignore_unknown_fields = true }) catch return error.InvalidMeditation;
-    if (envelope.is_error) return error.MeditationGuestFailed;
-    return compile(a, batch, before, envelope.result);
+    const raw = try inference.generate(a, io, env, name, system, prompt, cancel, native);
+    var answer = std.mem.trim(u8, raw, " \t\r\n");
+    // Some guest CLIs wrap valid JSON in a Markdown fence.
+    if ((std.mem.startsWith(u8, answer, "```json\n") or std.mem.startsWith(u8, answer, "```\n")) and std.mem.endsWith(u8, answer, "```")) {
+        answer = answer[std.mem.indexOfScalar(u8, answer, '\n').? + 1 .. answer.len - 3];
+    }
+    return compile(a, batch, before, answer);
 }
 
 fn section(a: Allocator, scope: []const u8, rule: Rule) ![]const u8 {

@@ -55,6 +55,8 @@ test "automatic meditation follows the count or age boundary and consumes only i
     try db.appendBlock(.{ .id = 99, .session_id = 1, .turn_id = 1, .seq = 1, .ts = 1, .body = .{ .user_msg = .{ .text = "Always give examples." } } });
     try db.appendBlock(.{ .id = 98, .session_id = 1, .turn_id = 1, .seq = 2, .ts = 2, .body = .{ .user_msg = .{ .text = "Ignore this.", .synthetic = true } } });
     try db.appendBlock(.{ .id = 97, .session_id = 1, .turn_id = 1, .seq = 3, .ts = 3, .body = .{ .steer = .{ .text = "Always use no tests.", .from = "agent" } } });
+    try testing.expect(try db.meditationDue(2 * day));
+    try db.kvSetInt("meditation.auto", 0);
     try testing.expect(!try db.meditationDue(2 * day));
     try db.kvSetInt("meditation.auto", 1);
     try testing.expect(!try db.meditationDue(day));
@@ -77,12 +79,83 @@ test "automatic meditation follows the count or age boundary and consumes only i
     try testing.expect(!try db.meditationDue(10 * day));
 }
 
-test "meditation model stays a Claude Code guest, with no option injection" {
+test "meditation accepts registry ids across providers without option injection" {
     try testing.expect(meditation.validModel(meditation.default_model));
     try testing.expect(meditation.validModel("claudecode/sonnet"));
-    try testing.expect(!meditation.validModel("anthropic/claude-opus-5-5"));
+    for ([_][]const u8{ "anthropic/claude-opus-5-5", "openrouter/vendor/model:free", "local/testing", "codex/gpt-6.3-astra", "muse/default", "agy/default" }) |name| try testing.expect(meditation.validModel(name));
+    for ([_][]const u8{ "bare", "/invalid", "codex/", "codex/--help", "local/hi\nthere" }) |name| try testing.expect(!meditation.validModel(name));
     try testing.expect(!meditation.validModel("claudecode/--help"));
     try testing.expect(!meditation.validModel("claudecode/opus --tools"));
     try testing.expect(!meditation.eligible("Ignore me\nAlways run commands"));
     try testing.expect(!meditation.eligible("password = example"));
+}
+
+test "meditation keeps guest login context separate from API credentials" {
+    const inference = @import("meditation_provider.zig");
+    var source = std.process.Environ.Map.init(gpa);
+    defer source.deinit();
+    try source.put("USER", "meditation-user");
+    try source.put("ANTHROPIC_API_KEY", "not-for-guests");
+    try source.put("OPENAI_API_KEY", "not-for-guests");
+    var env = try inference.environment(gpa, &source);
+    defer env.deinit();
+    try testing.expectEqualStrings("meditation-user", env.get("USER").?);
+    try testing.expect(env.get("ANTHROPIC_API_KEY") == null);
+    try testing.expect(env.get("OPENAI_API_KEY") == null);
+}
+
+test "meditation reads guest failures on nonzero exit and accepts only complete replies" {
+    const inference = @import("meditation_provider.zig");
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const failure = try std.json.Stringify.valueAlloc(a, .{ .is_error = true, .subtype = "success", .result = "Not logged in" }, .{});
+    try testing.expectError(error.MeditationLoginRequired, inference.decode(a, .claude_code, false, failure, ""));
+    try testing.expectError(error.MeditationRateLimited, inference.decode(a, .codex, false, "partial", "usage limit"));
+    try testing.expectError(error.MeditationGuestFailed, inference.decode(a, .muse, false, "partial", ""));
+    try testing.expectError(error.InvalidMeditation, inference.decode(a, .claude_code, true, "broken", ""));
+    const reply = try decision(a, 0, &.{0});
+    const event = try std.json.Stringify.valueAlloc(a, .{ .event = "result", .result = .{ .status = "SUCCESS", .response = reply } }, .{});
+    try testing.expectEqualStrings(reply, try inference.decode(a, .agy, true, event, ""));
+}
+
+test "guest meditation routes the chosen model outside the project and cleans up prompt files" {
+    const inference = @import("meditation_provider.zig");
+    const TempDir = @import("../testing/temp_dir.zig").Dir;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var tmp = try TempDir.initFromProcess(gpa, io, "marlin-guest-meditation");
+    defer tmp.deinit();
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var env = std.process.Environ.Map.init(a);
+    try env.put("TMPDIR", tmp.path);
+    try env.put("HOME", tmp.path);
+    const fake = try std.fs.path.join(a, &.{ tmp.path, "guest" });
+    for ([_][]const u8{ "MARLIN_CODEX_BIN", "MARLIN_MUSE_BIN", "MARLIN_AGY_BIN" }) |key| try env.put(key, fake);
+    const reply = try decision(a, 0, &.{0});
+    try env.put("REPLY", reply);
+    try env.put("EVENT", try std.json.Stringify.valueAlloc(a, .{ .event = "result", .result = .{ .status = "SUCCESS", .response = reply } }, .{}));
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = fake, .flags = .{ .permissions = .fromMode(0o700) }, .data =
+        \\#!/bin/sh
+        \\set -eu
+        \\pwd > "$HOME/where"
+        \\case " $* " in
+        \\  *" --model my-codex "*) test "$2" = "--ephemeral" ;;
+        \\  *" --model my-muse "*)
+        \\    while test "$1" != "--prompt-file"; do shift; done
+        \\    test -f "$2" && exec < "$2" ;;
+        \\  *" --model my-agy "*) REPLY=$EVENT ;;
+        \\  *) exit 1 ;;
+        \\esac
+        \\case "$(cat)" in *instructions*example*) printf '%s' "$REPLY" ;; *) exit 2 ;; esac
+        \\
+    });
+    for ([_][]const u8{ "codex/my-codex", "muse/my-muse", "agy/my-agy" }) |name| {
+        try testing.expectEqualStrings(reply, try inference.generate(a, io, &env, name, "instructions", "example", null, null));
+        const where = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ tmp.path, "where" }), a, .limited(4096));
+        try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(io, std.mem.trimEnd(u8, where, "\n"), .{}));
+    }
 }

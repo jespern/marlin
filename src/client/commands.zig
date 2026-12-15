@@ -51,7 +51,7 @@ pub const composer_commands = [_]ComposerCommand{
     .{ .name = "/go", .usage = " [filter]", .description = "find a project, host, session, shell or command", .accepts_args = true },
     .{ .name = "/host", .usage = " <ssh-host|local>", .description = "open or focus another machine in this window", .accepts_args = true },
     .{ .name = "/search", .usage = " [--all] [query]", .description = "search across durable transcripts", .accepts_args = true },
-    .{ .name = "/meditate", .description = "reflect with Claude Code and update the learned profile" },
+    .{ .name = "/meditate", .description = "reflect with the meditation model and update the learned profile" },
     .{ .name = "/profile", .usage = " [reflect|auto|model|every|pending|review|accept|reject|why|history|undo|on|off]", .description = "review and version learned preferences", .accepts_args = true },
     .{ .name = "/diagnostics", .description = "inspect recent turn, provider, and tool timing" },
     .{ .name = "/animate", .usage = " <" ++ effects.usage_list ++ ">", .description = "play a transient screen effect", .accepts_args = true },
@@ -540,6 +540,11 @@ pub fn runCommand(self: *App, cmd: []const u8) void {
         self.applyEffort(selected);
     } else if (std.mem.eql(u8, head, "/profile") or std.mem.eql(u8, head, "/meditate")) {
         const shortcut = std.mem.eql(u8, head, "/meditate");
+        if (!shortcut and std.mem.eql(u8, std.mem.trim(u8, it.rest(), " \t"), "model")) {
+            self.openPicker(.meditation_model);
+            self.requestModelCatalog();
+            return;
+        }
         if (shortcut and it.rest().len != 0) return self.setNotice("usage: /meditate", .{});
         self.conn.send(.{ .driver_profile = .{ .sid = self.view.sid, .args = if (shortcut) "reflect" else it.rest(), .ticket = self.view.profile_ticket } }) catch {
             self.setNotice("could not request profile", .{});

@@ -222,7 +222,28 @@ const composer_commands = commands.composer_commands;
 
 const CommandSuggestion = commands.CommandSuggestion;
 
-pub const PickerKind = enum { navigator, model, effort, session, search_prompt, search, council, council_list, voice_engine, voice_mode, setup_provider };
+pub const PickerKind = enum {
+    navigator,
+    model,
+    meditation_model,
+    effort,
+    session,
+    search_prompt,
+    search,
+    council,
+    council_list,
+    voice_engine,
+    voice_mode,
+    setup_provider,
+
+    pub fn isModel(kind: PickerKind) bool {
+        return kind == .model or kind == .meditation_model;
+    }
+
+    pub fn usesCatalog(kind: PickerKind) bool {
+        return kind.isModel() or kind == .council;
+    }
+};
 
 const SetupProvider = setup_mod.SetupProvider;
 pub const SetupPrompt = setup_mod.SetupPrompt;
@@ -754,6 +775,7 @@ pub const App = struct {
     /// Optional provider-published pricing keyed by model id. Model strings
     /// are separately owned so legacy model-list replies remain valid.
     catalog_pricing: std.ArrayList(proto.ModelPricing) = .empty,
+    meditation_model: std.ArrayList(u8) = .empty,
     /// Client/daemon build mismatch detected at attach: shown in the startup
     /// notice AND kept on the welcome card, which cannot be clobbered by the
     /// next transient notice.
@@ -1016,6 +1038,7 @@ pub const App = struct {
         self.council_edit_models.deinit(self.gpa);
         for (self.catalog.items) |m| self.gpa.free(m);
         self.catalog.deinit(self.gpa);
+        self.meditation_model.deinit(self.gpa);
         for (self.catalog_pricing.items) |pricing| self.gpa.free(pricing.model);
         self.catalog_pricing.deinit(self.gpa);
         for (self.sessions.items) |*session| session.deinit(self.gpa);
@@ -3180,7 +3203,7 @@ pub const App = struct {
             self.voice_rt.download != null or
             self.voice_rt.phase != .idle or
             self.ui_animation_active.load(.acquire) or
-            (self.catalog_loading and self.picker != null and (self.picker_kind == .model or self.picker_kind == .council));
+            (self.catalog_loading and self.picker != null and self.picker_kind.usesCatalog());
     }
 
     pub fn syncAnimationTicker(self: *App) void {
@@ -4051,7 +4074,7 @@ pub const App = struct {
     /// effort vocabulary shared with persistence and provider adapters.
     pub fn pickerSource(self: *const App) []const []const u8 {
         return switch (self.picker_kind) {
-            .model, .council => if (self.catalog.items.len > 0) @ptrCast(self.catalog.items) else self.cfg.model_favorites,
+            .model, .meditation_model, .council => if (self.catalog.items.len > 0) @ptrCast(self.catalog.items) else self.cfg.model_favorites,
             .effort => &proto.ReasoningEffort.choices,
             .navigator => self.navigator.labels,
             .session => self.session_labels.items,
@@ -4068,7 +4091,7 @@ pub const App = struct {
     /// applies it as-is, so a guest can run a model newer than any list
     /// (a `provider/model` shape is required; no spaces).
     pub fn typedModelFallback(self: *const App, matches: usize) ?[]const u8 {
-        if (self.picker_kind != .model or matches != 0) return null;
+        if (!self.picker_kind.isModel() or matches != 0) return null;
         const q = self.picker_filter.items;
         if (std.mem.indexOfScalar(u8, q, ' ') != null) return null;
         const slash = std.mem.indexOfScalar(u8, q, '/') orelse return null;
@@ -4336,6 +4359,11 @@ pub const App = struct {
         switch (self.picker_kind) {
             .navigator => self.navigator.apply(self, item),
             .model => self.applyModel(item),
+            .meditation_model => {
+                const args = std.mem.concat(self.gpa, u8, &.{ "model ", item }) catch return;
+                defer self.gpa.free(args);
+                self.conn.send(.{ .driver_profile = .{ .sid = self.view.sid, .args = args } }) catch self.setNotice("could not set meditation model", .{});
+            },
             .effort => self.applyEffort(proto.ReasoningEffort.parse(item) orelse return),
             .session => self.switchSession(self.sessionIdForLabel(item) orelse return, true) catch
                 self.setNotice("could not switch session", .{}),
@@ -4378,6 +4406,7 @@ pub const App = struct {
     pub fn pickerCurrent(self: *const App) []const u8 {
         return switch (self.picker_kind) {
             .model => self.view.model.items,
+            .meditation_model => self.meditation_model.items,
             .effort => @tagName(self.view.effort),
             .navigator, .session, .search_prompt, .search, .council, .council_list, .voice_engine, .voice_mode, .setup_provider => "",
         };

@@ -20,7 +20,7 @@ fn reply(sid: u64, text: []const u8) proto.ProfileResult {
 }
 
 const usage =
-    \\ /meditate · /profile reflect · auto on|off · model claudecode/<id> · every <messages> <hours>
+    \\ /meditate · /profile reflect · auto on|off · model [provider/id] · every <messages> <hours>
     \\ /profile pending · review · accept · reject · why [text] · history · undo · on · off
 ;
 const disabled = "\n";
@@ -142,10 +142,10 @@ fn describe(a: std.mem.Allocator, item: Store.Preference) ![]const u8 {
 }
 
 pub fn run(a: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map, store: Store, req: proto.ProfileRequest) !proto.ProfileResult {
-    return runCancellable(a, io, env, store, req, null);
+    return runCancellable(a, io, env, store, req, null, null);
 }
 
-pub fn runCancellable(a: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map, store: Store, req: proto.ProfileRequest, cancel: ?*const std.atomic.Value(bool)) !proto.ProfileResult {
+pub fn runCancellable(a: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map, store: Store, req: proto.ProfileRequest, cancel: ?*std.atomic.Value(bool), native: ?@import("meditation_provider.zig").Native) !proto.ProfileResult {
     const dir = try credentials.configDir(a, env);
     const active = try std.fs.path.join(a, &.{ dir, profile.snapshot });
     const args = std.mem.trim(u8, req.args, " \t");
@@ -153,12 +153,13 @@ pub fn runCancellable(a: std.mem.Allocator, io: Io, env: *const std.process.Envi
     if (eql(args, "auto on") or eql(args, "auto off")) {
         const enabled = eql(args, "auto on");
         try store.kvSetInt("meditation.auto", @intFromBool(enabled));
-        return reply(sid, if (enabled) "Automatic meditation on. Eligible messages across this host go to the configured Claude Code guest." else "Automatic meditation off.");
+        return reply(sid, if (enabled) "Automatic meditation on. Eligible messages across this host go to the selected meditation model." else "Automatic meditation off.");
     }
     if (eql(args, "model")) return reply(sid, try meditation.model(a, store));
     if (std.mem.startsWith(u8, args, "model ")) {
         const name = args[6..];
-        if (!meditation.validModel(name)) return reply(sid, "Use /profile model claudecode/<model>.");
+        if (!meditation.validModel(name)) return reply(sid, "Use /profile model to choose a provider/model.");
+        if (native) |provider| _ = try provider.ep;
         try store.kvSetText("meditation.model", name);
         return reply(sid, try std.mem.concat(a, u8, &.{ "Meditation model · ", name }));
     }
@@ -183,7 +184,7 @@ pub fn runCancellable(a: std.mem.Allocator, io: Io, env: *const std.process.Envi
     };
     const off = eql(current, disabled);
     if (args.len == 0) {
-        const auto = try store.kvGetInt("meditation.auto") == 1;
+        const auto = try store.meditationEnabled();
         const count = try store.kvGetInt("meditation.count");
         const hours = try store.kvGetInt("meditation.hours");
         const last = try store.kvGetText("meditation.last");
@@ -203,7 +204,7 @@ pub fn runCancellable(a: std.mem.Allocator, io: Io, env: *const std.process.Envi
         const head = try repo.open(false);
         const before = if (head) |base| try repo.content(base) else "";
         if (!eql(current, before)) return error.ProfileChanged;
-        const plan = try meditation.reflect(a, io, env, try meditation.model(a, store), batch, before, cancel);
+        const plan = try meditation.reflect(a, io, env, try meditation.model(a, store), batch, before, cancel, native);
         if (cancel) |flag| if (flag.load(.acquire)) return error.Cancelled;
         if (!eql(before, plan.snapshot)) {
             // Never bring a change made during the model call into the export.

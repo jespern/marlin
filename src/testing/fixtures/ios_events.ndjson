@@ -8,7 +8,7 @@
 {"question_request":{"sid":12345678901234567890,"question_id":"714","question":"Which file?","options":["A","B"]}}
 {"session_recap":{"sid":12345678901234567890,"seq":9,"text":"ready","generated":false,"retry":false}}
 {"session_meta":{"sid":12345678901234567890,"tokens_in":12,"tokens_out":21,"context_used":321,"context_limit":1234}}
-{"model_list_result":{"models":["local/testing"],"pricing":[]}}
+{"model_list_result":{"models":["local/testing"],"meditation_model":"codex/fast","pricing":[]}}
 {"session_list_result":{"sessions":[],"known_ids":null,"brief":null}}
 {"session_runtime_result":{"sid":12345678901234567890,"max_runtime_ms":12000,"uses_default":false}}
 {"session_autocompact_result":{"sid":12345678901234567890,"tokens":300000,"uses_default":false}}
