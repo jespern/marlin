@@ -109,7 +109,7 @@ test "top row exposes live work counts in its title" {
         .activity_count = 3,
         .agent_count = 2,
         .process_count = 1,
-    }, &.{1}, .{ .title = 60 }, 1000, false);
+    }, try top.CatalogHandles.init(arena_state.allocator(), &.{1}), .{ .title = 60 }, 1000, false);
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(std.testing.allocator);
     for (segments) |segment| try text.appendSlice(std.testing.allocator, segment.text);
@@ -204,4 +204,29 @@ test "activity rows show a subagent's model, falling back to the work kind" {
     try std.testing.expectEqualStrings("gemini-4-neon/high", try top.activityModelLabel(arena, .{ .id = "a", .kind = .agent, .name = "Agent", .model = "gemini-4-neon-high" }));
     try std.testing.expectEqualStrings("agent", try top.activityModelLabel(arena, .{ .id = "a", .kind = .agent, .name = "Agent" }));
     try std.testing.expectEqualStrings("process", try top.activityModelLabel(arena, .{ .id = "p", .kind = .process, .name = "Bash" }));
+}
+
+test "live tree handles use the full catalog even if the colliding session is hidden" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const known = [_]u64{ 64_176, 3, 42, 62_757, 117 };
+    const catalog = try top.CatalogHandles.init(arena.allocator(), &known);
+    for ([_]u64{ 62_757, 3, 64_176, 117, 91 }) |sid| {
+        var expected: session_handle.Full = undefined;
+        var fallback: session_handle.Full = undefined;
+        try std.testing.expectEqualStrings(session_handle.display(&expected, sid, &known), catalog.get(sid, &fallback));
+    }
+}
+
+test "a flat live tree preserves timestamp order with session IDs as tie breakers" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var rows: [1000]RowView = undefined;
+    for (&rows, 0..) |*row, i| {
+        const sid = rows.len - i;
+        row.* = .{ .sid = sid, .parent_sid = null, .kind = .root, .state = .idle, .created_at = @intCast(sid / 2), .title = "", .cwd = "/", .model = "local" };
+    }
+    const ordered = try orderedRows(arena.allocator(), &rows);
+    try std.testing.expectEqual(rows.len, ordered.len);
+    for (ordered, 1..) |row, i| try std.testing.expectEqual(i, row.sid);
 }

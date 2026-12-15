@@ -9,7 +9,57 @@ work, keep the old numbers and add the new ones from the same workload.
 | Rank | Open work | How to tell it is done |
 |---|---|---|
 | 1 | Longer guest and SSH runs | Measure repeated guest turns on one store and real network interruptions. Current fixtures use isolated stores and an SSH stand-in. |
-| 2 | Linux memory and terminal latency | Compare allocators on longer runs and track terminal frame times alongside catalog timing. |
+| 2 | Linux memory and terminal latency | Compare allocators on longer runs. Review the first Linux terminal report alongside catalog timing. |
+| 3 | Attach latency under load | Separate process launch, hello, session lookup and first replay. Reproduce the long tail on a controlled host before changing the protocol. |
+
+## Terminal measurements on 2026-12-15
+
+Run the [frame benchmark](TESTING.md#terminal-performance) to repeat these
+measurements. The reference machine was an Apple M5 on macOS 27.2.1 with
+Zig 0.17.1 in safe mode. The terminal was 120×36. The first two roots
+held 10,000 blocks each. Every run used isolated synthetic state.
+
+### Opening the live work tree
+
+Before the change, Ctrl+S ordered the rows twice, searched for descendants
+even in flat catalogs and hashed every known ID for every visible session.
+With 32 visible rows and 1,000 known IDs, this took up to 32,000 hashes
+per redraw. The client now orders once, skips descendant scans for flat
+catalogs and computes handle prefixes once per frame. The temporary prefix
+table uses space proportional to the number of known IDs. It includes
+hidden sessions when checking uniqueness. Both binaries were 9,820,440 bytes.
+
+Each cell gives **median / p95 milliseconds** for Ctrl+S at 1,000 roots.
+The same probe ran 50 samples per operation and route on each binary.
+The first pair ran the base (`a99e044`) first. The second reversed the order.
+
+| Route | Base, pair 1 | Optimized, pair 1 | Base, pair 2 | Optimized, pair 2 |
+|---|---:|---:|---:|---:|
+| Local | 6.81 / 29.96 | 0.66 / 0.92 | 5.65 / 6.30 | 0.65 / 1.18 |
+| Local pipe | 5.87 / 6.58 | 0.64 / 1.02 | 10.33 / 153.56 | 1.31 / 13.39 |
+
+Load varied substantially. The local median improvement repeated. Attach
+latency remained noisy. Local p95 was 71.91 and 112.40 ms after the
+change, missing the 100 ms goal in the second run. The pipe also saw
+a 1.27 s attach and 15.77 ms p95 tab switches in one run. Treat those
+as observations to investigate. The experiment cannot assign their cause.
+
+### Cached work over a delayed connection
+
+`zig build bench -- --samples 20 --rtt-ms 40` on the optimized build used
+250 roots. These p95s include the local terminal emulator and, for the
+pipe, a synthetic 40 ms round trip. Real SSH and Wi-Fi were outside the
+measurement.
+
+| Route | Attach | Key | Warm tab | Page | Navigator | Ctrl+S | Search |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Local (ms) | 19.30 | 0.26 | 0.49 | 0.39 | 0.39 | 0.33 | 0.68 |
+| Delayed pipe (ms) | 193.55 | 0.18 | 0.67 | 0.40 | 0.45 | 0.43 | 46.75 |
+
+The delayed client used 13.6 MiB RSS, the daemon 13.5 MiB. During the
+following 1.01 s they consumed 0.61 and 0.04 ms CPU respectively. These
+are single samples. Use the soak for growth and longer idle windows to
+check background work.
 
 ## Completed on 2026-12-12
 

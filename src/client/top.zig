@@ -188,7 +188,10 @@ pub fn orderedIndices(arena: std.mem.Allocator, rows: []const RowView) ![]const 
         }
         if (row.parent_sid == null or !parent_present) try roots.append(arena, i);
     }
-    std.sort.insertion(usize, roots.items, rows, rowLessThan);
+    std.mem.sortUnstable(usize, roots.items, rows, rowLessThan);
+    // Flat catalogs have no descendants. Avoid looking for children of
+    // every root with a full scan of all the other roots.
+    if (roots.items.len == rows.len) return roots.toOwnedSlice(arena);
     for (roots.items) |i| {
         if (emitted[i]) continue;
         emitted[i] = true;
@@ -452,16 +455,32 @@ pub fn drawActivityInspector(
     _ = footer_win.printSegment(.{ .text = " j/k move · ←/Esc back · Ctrl+S close", .style = Palette.command_description }, .{ .wrap = .none });
 }
 
+/// Compute unique prefixes once per frame, including archived sessions.
+/// A row can arrive before its ID has been added to the catalog.
+pub const CatalogHandles = struct {
+    ids: []const u64,
+    labels: []const []const u8,
+
+    pub fn init(arena: std.mem.Allocator, ids: []const u64) !CatalogHandles {
+        return .{ .ids = ids, .labels = try session_handle.displayAll(arena, ids) };
+    }
+
+    pub fn get(self: CatalogHandles, sid: u64, buf: *session_handle.Full) []const u8 {
+        if (std.mem.indexOfScalar(u64, self.ids, sid)) |i| return self.labels[i];
+        return session_handle.display(buf, sid, self.ids);
+    }
+};
+
 pub fn rowSegments(
     arena: std.mem.Allocator,
     row: RowView,
-    known_ids: []const u64,
+    handles: CatalogHandles,
     columns: Columns,
     now_ms: i64,
     selected: bool,
 ) ![]const vaxis.Segment {
     var handle_buf: session_handle.Full = undefined;
-    const handle = session_handle.display(&handle_buf, row.sid, known_ids);
+    const handle = handles.get(row.sid, &handle_buf);
     var age_buf: [32]u8 = undefined;
     const age = formatAge(&age_buf, row.created_at, now_ms);
     const base = rowStyle(selected, row.archived);
@@ -1218,13 +1237,14 @@ pub fn drawCatalog(
         if (selected_index >= scroll_top.* + body_height) scroll_top.* = selected_index - body_height + 1;
         scroll_top.* = @min(scroll_top.*, work.len -| body_height);
         const end = @min(work.len, scroll_top.* + body_height);
+        const handles = try CatalogHandles.init(arena, known_ids);
         for (work[scroll_top.*..end], 0..) |row, offset| {
             const selected = scroll_top.* + offset == selected_index;
             const row_win = win.child(.{ .y_off = @intCast(offset + 3), .height = 1, .width = win.width });
             switch (row) {
                 .session => |session| {
                     row_win.fill(.{ .style = rowStyle(selected, session.archived) });
-                    _ = row_win.print(try rowSegments(arena, session, known_ids, columns, now_ms, selected), .{ .col_offset = 1, .wrap = .none });
+                    _ = row_win.print(try rowSegments(arena, session, handles, columns, now_ms, selected), .{ .col_offset = 1, .wrap = .none });
                 },
                 .activity => |activity| {
                     row_win.fill(.{ .style = rowStyle(selected, false) });

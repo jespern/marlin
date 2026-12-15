@@ -853,7 +853,7 @@ fn drawPlan(
 }
 
 fn drawTop(app: *App, win: vaxis.Window, arena: std.mem.Allocator) !void {
-    const rows = try top_view.orderedRows(arena, try app.topRows(arena));
+    const rows = try app.topRows(arena); // workRows orders the tree once.
     const groups = try app.topActivityGroups(arena);
     var scroll_top: usize = if (app.top_view) |view| view.scroll_top else 0;
     try top_view.drawCatalog(
