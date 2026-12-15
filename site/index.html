@@ -380,6 +380,8 @@
     .bar .ctl{ display:none; }
     .stats{ grid-template-columns:repeat(2, minmax(0, 1fr)); }
     .bar-cell{ display:none; }
+    table.resume td:first-child, table.resume th{ white-space:normal; }
+    table.resume td, table.resume th{ padding:.45rem .3rem; }
   }
   @media (prefers-reduced-motion:reduce){
     h1, .kicker .live, .screen::after{ animation:none; }
@@ -476,7 +478,7 @@
         <li><b>A cozy home for your guests and subscriptions</b>Bring <span class="guest"><svg class="ico ico-claude" aria-hidden="true"><use href="#ico-claude"/></svg>Claude Code</span>, <span class="guest"><svg class="ico ico-codex" aria-hidden="true"><use href="#ico-codex"/></svg>Codex</span>, <span class="guest"><svg class="ico ico-muse" aria-hidden="true"><use href="#ico-muse"/></svg>Muse Code</span> and <span class="guest"><svg class="ico ico-antigravity" aria-hidden="true"><use href="#ico-antigravity"/></svg>Antigravity</span> on the logins you already have, alongside Marlin's native agent on any model. Write your preferences once in a shared profile instead of per-vendor files, search one unified history, and switch agents mid-session with context handed over.</li>
         <li><b>Keep working from your phone</b>Pair your phone and keep shipping on the train, on a walk, or on the toilet. Not a passive status page: answer approvals, steer queued prompts, drive live shells, and dictate with on-device voice transcription when you step away from the keyboard.</li>
         <li><b>A modern terminal citizen</b>Speaks native terminal protocols instead of fighting them: inline images where supported, real Ghostty-emulated shells (<code>libghostty-vt</code>) that run <code>htop</code>, <code>vim</code>, or <code>lazygit</code> with mouse tracking and truecolor right inside a tab, plus native progress bars, notifications, clickable links, theme matching, and clipboard over SSH.</li>
-        <li><b>Weightless by design</b>One 8.3 MiB native Zig binary with zero third-party runtimes — no Node, Python, Bun, or Electron. Starts in ~5 ms, holds your active sessions in ~11 MiB of RAM, lets tabs message each other or run multi-model <code>/review</code> councils, and keeps every byte in SQLite. <a href="#footprint">See the measurements.</a></li>
+        <li><b>Weightless by design</b>One 9.4 MiB native Zig binary with SQLite built in. Switch between warm tabs in 0.66 ms at the 95th percentile, even with 250 tabs open. <a href="#footprint">See the measurements.</a></li>
       </ul>
     </div>
   </section>
@@ -506,22 +508,58 @@
   <section class="win" id="footprint">
     <div class="bar"><span>03 · footprint</span><span class="ctl" aria-hidden="true">_□×</span></div>
     <div class="body">
-      <h2>Measured, not claimed.</h2>
+      <h2>250 tabs. 20,000 messages.</h2>
       <p>
-        Daemon, TUI, headless CLI, web companion, <code>/mcp</code> server,
-        <code>libghostty-vt</code> terminal emulator, and screenshot rasterizer
-        all ship inside one 8.3 MiB native Zig binary. Zero third-party
-        dependencies: no Node, Python, Bun, or Electron — on macOS it links
-        only OS frameworks and system <code>libsqlite3</code>; Linux releases
-        statically bundle SQLite too.
+        The daemon, terminal client, web companion, <code>/mcp</code> server,
+        SQLite and terminal emulator fit in one 9.4 MiB binary on Apple silicon.
+        Here’s how quickly the terminal responded with two long conversations
+        and another 248 tabs open.
       </p>
       <div class="stats">
-        <div class="stat"><span class="num">8.3 MiB</span><span class="lbl">single binary, 0 third-party deps</span></div>
-        <div class="stat"><span class="num">5.3 ms</span><span class="lbl">warm TUI attach to first frame</span></div>
-        <div class="stat"><span class="num">57.8 ms</span><span class="lbl">cold daemon boot + TUI frame</span></div>
-        <div class="stat"><span class="num">~25 MiB</span><span class="lbl">entire live control plane RSS</span></div>
+        <div class="stat"><span class="num">0.76 ms</span><span class="lbl">keystroke to visible text</span></div>
+        <div class="stat"><span class="num">0.66 ms</span><span class="lbl">switch warm tabs</span></div>
+        <div class="stat"><span class="num">0.60 ms</span><span class="lbl">search to matching text</span></div>
+        <div class="stat"><span class="num">41.81 ms</span><span class="lbl">launch to visible transcript</span></div>
       </div>
+      <p class="footnote">
+        Each number is the 95th percentile of 50 local trials on an Apple M5
+        running macOS, 15 Dec 2026. The clock stops when the text appears in
+        a 120×36 terminal emulator. The daemon is already running. Display
+        refresh adds its own delay.
+      </p>
 
+      <p class="subhead">Reopening a saved tab among 1,000</p>
+      <p>
+        Marlin now asks for the saved tab while it connects over SSH.
+        It also calculates short session handles once for the whole list.
+        For the full list, the benchmark presses Ctrl+S as soon as the
+        transcript appears and waits for all 1,000 sessions.
+      </p>
+      <div class="table-wrap">
+        <table class="metrics resume">
+          <thead>
+            <tr><th>Median (ms)</th><th class="num">Before</th><th class="num">After</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Local · transcript</td><td class="num">16.6</td><td class="num">17.7</td></tr>
+            <tr><td>Local · full list</td><td class="num">73.7</td><td class="num">27.1</td></tr>
+            <tr><td>Remote · transcript</td><td class="num">237.9</td><td class="num">155.8</td></tr>
+            <tr><td>Remote · full list</td><td class="num">273.2</td><td class="num">163.8</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="footnote">
+        40 launches per build and route on a shared machine, with the run
+        order reversed halfway.
+        Remote trials simulate a 40 ms round trip and exclude SSH login.
+        <a href="https://github.com/jespern/marlin/blob/main/docs/HEALTH.md#terminal-measurements-on-2026-12-15">Results and outliers</a>
+        · <a href="https://github.com/jespern/marlin/blob/main/docs/TESTING.md#terminal-performance">Run the benchmark</a>
+      </p>
+
+      <details class="release">
+      <summary>Earlier startup and memory comparisons · December 2026</summary>
+      <p>These figures use an earlier 8.3 MiB build. Startup here ends at
+        the first painted frame, which can precede the transcript.</p>
       <div class="subhead-row">
         <p class="subhead">Binary size &amp; TUI startup</p>
         <span class="legend" aria-hidden="true"><span><i></i>size</span><span><i class="speed"></i>startup</span></span>
@@ -616,9 +654,10 @@
       </div>
       <p class="footnote">
         Hosted guest subprocesses still carry their own RSS while a turn runs
-        (60–294 MiB). Marlin keeps the multiplexer, store, TUI, and phone bridge
-        under ~25 MiB combined.
+        (60–294 MiB). The daemon, TUI and phone bridge used about 25 MiB
+        combined in this snapshot.
       </p>
+      </details>
     </div>
   </section>
 
