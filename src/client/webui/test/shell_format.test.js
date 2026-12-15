@@ -29,7 +29,7 @@ test('shellDisplayCommand strips redundant shell -lc wrappers', () => {
 
 test('shellHtml highlights executables, wrappers, flags, paths, vars, operators, strings, and comments safely', () => {
   const html = shellHtml('FOO=1 sudo rg --line-number "x<y" src/main.zig | head -n 5 # note');
-  assert.match(html, /<span class="sh-var">FOO=1<\/span>/);
+  assert.match(html, /<span class="sh-assign">FOO=1<\/span>/);
   assert.match(html, /<span class="sh-exe">sudo<\/span>/);
   assert.match(html, /<span class="sh-exe">rg<\/span>/);
   assert.match(html, /<span class="sh-flag">--line-number<\/span>/);
@@ -39,6 +39,15 @@ test('shellHtml highlights executables, wrappers, flags, paths, vars, operators,
   assert.match(html, /<span class="sh-exe">head<\/span>/);
   assert.match(html, /<span class="sh-num">5<\/span>/);
   assert.match(html, /<span class="sh-com"># note<\/span>/);
+});
+
+test('shellHtml separates assignments from variable references and paths', () => {
+  const html = shellHtml('DIR="/tmp/my work" zig build; export CACHE=/tmp/cache; echo $DIR ./a=b');
+  assert.match(html, /<span class="sh-assign">DIR=&quot;\/tmp\/my work&quot;<\/span>/);
+  assert.match(html, /<span class="sh-exe">zig<\/span>/);
+  assert.match(html, /<span class="sh-assign">CACHE=\/tmp\/cache<\/span>/);
+  assert.match(html, /<span class="sh-var">\$DIR<\/span>/);
+  assert.match(html, /<span class="sh-path">\.\/a=b<\/span>/);
 });
 
 test('shellFileIntent and shellSummary classify cat/head/tail/sed/python heredoc file operations', () => {

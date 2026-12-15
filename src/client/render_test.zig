@@ -12,12 +12,21 @@ test {
     std.testing.refAllDecls(render);
 }
 
-test "Bash assignments, variables and numbers use the informational accent" {
+test "Bash assignments recede while the command and its arguments keep their accents" {
     var scratch = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer scratch.deinit();
-    const command = "ZIG_GLOBAL_CACHE_DIR=/tmp/cache zig build; export GOPROXY=off GOMAXPROCS=4; result=$?; echo $result 10";
+    const command = "ENV_VAR=stuff DIR=\"/tmp/my work\" zig build; export CACHE=/tmp/cache JOBS=4; result=$?; echo $result 10 ./a=b";
     const spans = try render.shellCommandSpans(scratch.allocator(), command, 0);
-    for ([_][]const u8{ "ZIG_GLOBAL_CACHE_DIR=/tmp/cache", "GOPROXY=off", "GOMAXPROCS=4", "result=$?", "$result", "10" }) |token| {
+    for ([_][]const u8{ "ENV_VAR=stuff", "DIR=\"/tmp/my work\"", "CACHE=/tmp/cache", "JOBS=4", "result=$?" }) |token| {
+        const start = std.mem.indexOf(u8, command, token).?;
+        for (start..start + token.len) |i| {
+            const style = render.syntaxForBytes(spans, i, i + 1) orelse return error.MissingShellStyle;
+            try std.testing.expect(vaxis.Color.eql(style.fg, .{ .rgb = .{ 0x77, 0x7a, 0x80 } }));
+        }
+    }
+    const zig = std.mem.indexOf(u8, command, "zig").?;
+    try std.testing.expect(vaxis.Color.eql(render.syntaxForBytes(spans, zig, zig + 1).?.fg, Palette.shell_executable.fg));
+    for ([_][]const u8{ "$result", "10", "./a=b" }) |token| {
         const start = std.mem.indexOf(u8, command, token).?;
         const style = render.syntaxForBytes(spans, start, start + token.len) orelse return error.MissingShellStyle;
         try std.testing.expect(vaxis.Color.eql(style.fg, Palette.soft_blue));

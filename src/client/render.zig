@@ -90,6 +90,7 @@ pub const Palette = struct {
     pub const shell_operator: vaxis.Style = .{ .fg = .{ .rgb = .{ 0xc7, 0x92, 0xea } }, .bold = true };
     pub const shell_string: vaxis.Style = .{ .fg = .{ .rgb = .{ 0xc3, 0xe8, 0x8d } } };
     pub const shell_path: vaxis.Style = .{ .fg = soft_blue };
+    pub const shell_assignment: vaxis.Style = .{ .fg = .{ .rgb = .{ 0x77, 0x7a, 0x80 } } };
     pub const shell_variable: vaxis.Style = .{ .fg = soft_blue };
     pub const shell_number: vaxis.Style = .{ .fg = soft_blue };
     pub const tool_out: vaxis.Style = .{ .fg = .{ .index = 8 }, .dim = true };
@@ -641,6 +642,30 @@ pub fn shellDisplayCommand(command: []const u8) []const u8 {
     return command;
 }
 
+fn shellQuoteEnd(command: []const u8, at: usize) usize {
+    const quote = command[at];
+    var end = at + 1;
+    while (end < command.len) {
+        if (command[end] == '\\' and quote != '\'') {
+            end = @min(end + 2, command.len);
+            continue;
+        }
+        if (command[end] == quote) {
+            end += 1;
+            break;
+        }
+        end += 1;
+    }
+    return end;
+}
+
+fn isShellAssignment(word: []const u8) bool {
+    const eq = std.mem.indexOfScalar(u8, word, '=') orelse return false;
+    if (eq == 0 or std.ascii.isDigit(word[0])) return false;
+    for (word[0..eq]) |c| if (!std.ascii.isAlphanumeric(c) and c != '_') return false;
+    return true;
+}
+
 /// Shell-aware styling for bash tool previews. This is deliberately lexical:
 /// it separates the landmarks people scan for (programs, flags, operators,
 /// strings, paths, and variables) without trying to execute or fully parse
@@ -664,19 +689,7 @@ pub fn shellCommandSpans(
         }
 
         if (command[at] == '"' or command[at] == '\'' or command[at] == '`') {
-            const quote = command[at];
-            var end = at + 1;
-            while (end < command.len) {
-                if (command[end] == '\\' and quote != '\'') {
-                    end = @min(end + 2, command.len);
-                    continue;
-                }
-                if (command[end] == quote) {
-                    end += 1;
-                    break;
-                }
-                end += 1;
-            }
+            const end = shellQuoteEnd(command, at);
             try appendSyntaxSpan(arena, &spans, at, end, offset, Palette.shell_string);
             expect_command = false;
             at = end;
@@ -713,10 +726,16 @@ pub fn shellCommandSpans(
             end += 1;
         }
         const word = command[at..end];
-        const assignment = std.mem.indexOfScalar(u8, word, '=') != null and word[0] != '-';
-
-        if (expect_command and assignment) {
-            try appendSyntaxSpan(arena, &spans, at, end, offset, Palette.shell_variable);
+        if (isShellAssignment(word)) {
+            // Keep quoted values and their suffixes with NAME= so a leading
+            // assignment leaves the following command highlighted.
+            while (end < command.len and command[end] != ' ' and command[end] != '\t' and !isShellOperator(command[end])) {
+                end = switch (command[end]) {
+                    '"', '\'', '`' => shellQuoteEnd(command, end),
+                    else => end + 1,
+                };
+            }
+            try appendSyntaxSpan(arena, &spans, at, end, offset, Palette.shell_assignment);
         } else if (isKeyword(.shell, word)) {
             try appendSyntaxSpan(arena, &spans, at, end, offset, Palette.syntax_keyword);
             expect_command = wordIn(word, "do elif else for function if select then time until while");
@@ -727,8 +746,6 @@ pub fn shellCommandSpans(
             try appendSyntaxSpan(arena, &spans, at, end, offset, Palette.shell_flag);
         } else if (isShellPath(word)) {
             try appendSyntaxSpan(arena, &spans, at, end, offset, Palette.shell_path);
-        } else if (assignment) {
-            try appendSyntaxSpan(arena, &spans, at, end, offset, Palette.shell_variable);
         } else if (std.ascii.isDigit(word[0])) {
             var all_numeric = true;
             for (word) |c| {

@@ -1644,8 +1644,8 @@ lifecycle.
   traffic shows a green up arrow; three quiet seconds change it to a red down
   arrow. When the active call is Bash, its command preview uses the same
   semantic shell highlighting as the durable tool row. Bash previews in the
-  TUI and web companion use soft blue for paths, assignments, variables and
-  numbers so ordinary commands stay visually distinct from failures.
+  TUI and web companion use dark grey for assignments and soft blue for
+  paths, variable references and numbers.
   Provisional assistant text wraps append-only and receives full Markdown treatment when
   its block finalizes. Inline links render as their label with HTTP(S) or
   file destinations attached as OSC 8 metadata. Relative file links resolve

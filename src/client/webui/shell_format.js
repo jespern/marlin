@@ -38,6 +38,23 @@ export function shellDisplayCommand(command) {
   return m[5];
 }
 
+function shellQuoteEnd(cmd, at) {
+  const c = cmd[at];
+  let end = at + 1;
+  while (end < cmd.length) {
+    if (cmd[end] === '\\' && c !== "'") {
+      end = Math.min(end + 2, cmd.length);
+      continue;
+    }
+    if (cmd[end] === c) {
+      end++;
+      break;
+    }
+    end++;
+  }
+  return end;
+}
+
 export function shellHtml(cmd) {
   let out = '';
   let at = 0;
@@ -56,18 +73,7 @@ export function shellHtml(cmd) {
       break;
     }
     if (c === '"' || c === "'" || c === '`') {
-      let end = at + 1;
-      while (end < cmd.length) {
-        if (cmd[end] === '\\' && c !== "'") {
-          end = Math.min(end + 2, cmd.length);
-          continue;
-        }
-        if (cmd[end] === c) {
-          end++;
-          break;
-        }
-        end++;
-      }
+      const end = shellQuoteEnd(cmd, at);
       span('str', at, end);
       expect = false;
       at = end;
@@ -95,9 +101,12 @@ export function shellHtml(cmd) {
     let end = at + 1;
     while (end < cmd.length && !' \t"\'`'.includes(cmd[end]) && !isShellOp(cmd[end])) end++;
     const word = cmd.slice(at, end);
-    const assignment = word.includes('=') && word[0] !== '-';
-    if (expect && assignment) span('var', at, end);
-    else if (SHELL_KEYWORDS.has(word)) {
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) {
+      while (end < cmd.length && !' \t'.includes(cmd[end]) && !isShellOp(cmd[end])) {
+        end = '"\'`'.includes(cmd[end]) ? shellQuoteEnd(cmd, end) : end + 1;
+      }
+      span('assign', at, end);
+    } else if (SHELL_KEYWORDS.has(word)) {
       span('kw', at, end);
       expect = SHELL_COMMAND_KEYWORDS.has(word);
     } else if (expect) {
@@ -105,7 +114,6 @@ export function shellHtml(cmd) {
       expect = SHELL_WRAPPERS.has(word);
     } else if (word.length > 1 && word[0] === '-') span('flag', at, end);
     else if (/^[.~/]/.test(word) || word.includes('/')) span('path', at, end);
-    else if (assignment) span('var', at, end);
     else if (/^\d+$/.test(word)) span('num', at, end);
     else out += escHtml(word);
     at = end;
