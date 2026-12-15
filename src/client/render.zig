@@ -130,8 +130,6 @@ pub const Palette = struct {
     pub const status_bg: vaxis.Color = .{ .index = 0 };
     pub const status_bar: vaxis.Style = .{ .bg = status_bg, .fg = .{ .index = 7 } };
     pub const status_sep: vaxis.Style = .{ .bg = status_bg, .fg = .{ .index = 8 }, .dim = true };
-    /// Guest sessions: Marlin sandbox/dnsblock do not apply. Dim+italic so
-    /// the slots stay visible but read as unavailable, not off-by-choice.
     pub const status_muted: vaxis.Style = .{ .bg = status_bg, .fg = .{ .index = 8 }, .dim = true, .italic = true };
     pub const status_idle: vaxis.Style = .{ .bg = status_bg, .fg = .{ .index = 2 } };
     pub const status_running: vaxis.Style = .{ .bg = status_bg, .fg = soft_blue, .bold = true };

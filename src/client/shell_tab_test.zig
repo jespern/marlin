@@ -381,7 +381,7 @@ test "a shell's status line shows where the shell is, without the branch its pro
 
     try tui.draw(&h.app, &vx, frame.allocator());
     const agent = try status_row(&vx, frame.allocator());
-    try std.testing.expect(std.mem.indexOf(u8, agent, "/work/proj · feature-x") != null);
+    try std.testing.expect(std.mem.indexOf(u8, agent, "/w/proj · feature-x") != null);
 
     try h.openShell("$ ");
     // The user ran `cd ..`; the daemon passes on the shell's report.
@@ -389,7 +389,7 @@ test "a shell's status line shows where the shell is, without the branch its pro
     try tui.draw(&h.app, &vx, frame.allocator());
     const shell = try status_row(&vx, frame.allocator());
     try std.testing.expect(std.mem.indexOf(u8, shell, " shell · /work ") != null);
-    try std.testing.expect(std.mem.indexOf(u8, shell, "/work/proj") == null);
+    try std.testing.expect(std.mem.indexOf(u8, shell, "/w/proj") == null);
     try std.testing.expect(std.mem.indexOf(u8, shell, "feature-x") == null);
 }
 

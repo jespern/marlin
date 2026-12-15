@@ -189,6 +189,7 @@ pub fn handle(self: *App, line: []u8) void {
             if (self.liveView(activity.sid)) |view|
                 view.replaceGuestActivity(self.gpa, activity.items) catch {};
         },
+        .guest_quota => |quota| self.quotas.set(quota.backend, quota),
         .status => |s| {
             const status_now = nowWallMs(self.io);
             const prior_state = if (self.sessionSummary(s.sid)) |summary|

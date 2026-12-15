@@ -27,6 +27,21 @@ pub const max_line_bytes: usize = 32 * 1024 * 1024;
 
 pub const PauseState = enum { none, pausing, paused };
 
+/// Last reported account usage for a guest on this daemon. Null means unreported.
+pub const QuotaWindow = struct {
+    minutes: ?u32 = null,
+    used_percent: u8,
+    resets_at: ?i64 = null,
+};
+
+pub const GuestQuota = struct {
+    backend: GuestBackend,
+    measured_at: i64 = 0,
+    windows: [2]?QuotaWindow = .{ null, null },
+};
+
+pub const QuotaCache = std.EnumArray(GuestBackend, ?GuestQuota);
+
 pub const SessionState = enum { idle, running, awaiting_approval, err, done };
 
 /// Coarse, lock-free turn phase used for cancellation diagnostics. This is
@@ -348,6 +363,8 @@ pub const ClientMsg = union(enum) {
         /// initial authoritative snapshot. Legacy watchers keep receiving
         /// complete snapshots on structural changes.
         incremental: bool = false,
+        /// This client displays guest account gauges.
+        guest_quota: bool = false,
     },
     session_kill: struct { sid: u64 },
     /// Hide/restore a durable session hierarchy without deleting its log.
@@ -796,6 +813,8 @@ pub const DaemonMsg = union(enum) {
     /// clears the tree. Subscribers and session watchers receive it, so the
     /// focused transcript, Ctrl+S, and `marlin top` share one process model.
     guest_activity: struct { sid: u64, items: []const GuestActivity },
+    /// Only sent to session watchers that requested account gauges.
+    guest_quota: GuestQuota,
     replay_done: struct {
         sid: u64,
         oldest_seq: u64 = 0,

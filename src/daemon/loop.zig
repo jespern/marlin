@@ -210,6 +210,7 @@ pub const RunOpts = struct {
     on_guest_activity: ?*const fn (ctx: ?*anyopaque, items: []const proto.GuestActivity) void = null,
     /// Guest billing state shared with the daemon and transition notification.
     usage_credits_live: ?*std.atomic.Value(bool) = null,
+    on_quota: ?*const fn (ctx: ?*anyopaque, quota: proto.GuestQuota) void = null,
     on_usage_credits: ?*const fn (ctx: ?*anyopaque, active: bool) void = null,
     /// A guest that runs as a long-lived server (Muse Code's `muse serve`)
     /// reports its process id when it starts and zero when it is gone.

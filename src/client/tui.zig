@@ -803,6 +803,10 @@ pub const App = struct {
     tab_hits: std.ArrayList(TabHit) = .empty,
     /// Click target for the status bar's `ctx %` segment from the latest frame.
     ctx_hit: ?CtxHit = null,
+    quotas: proto.QuotaCache = .initFill(null),
+    running_hit: ?CtxHit = null,
+    approval_hit: ?CtxHit = null,
+    approval_sid: u64 = 0,
     /// Session currently armed for click-to-compact (`compact?` in the status
     /// bar) and the wall-clock ms when the arm expires (0 = disarmed).
     compact_armed_sid: u64 = 0,
@@ -1175,9 +1179,13 @@ pub const App = struct {
     }
 
     pub fn ctxHitAtMouse(self: *const App, m: vaxis.Mouse) bool {
+        return self.statusHitAtMouse(self.ctx_hit, m);
+    }
+
+    pub fn statusHitAtMouse(self: *const App, target: ?CtxHit, m: vaxis.Mouse) bool {
         if (self.image_view_len > 0 or self.top_view != null or self.web_view) return false;
         if (m.row < 0 or m.col < 0) return false;
-        const hit = self.ctx_hit orelse return false;
+        const hit = target orelse return false;
         return hit.contains(@intCast(m.row), @intCast(m.col));
     }
 
@@ -4779,7 +4787,7 @@ pub fn statusModel(arena: std.mem.Allocator, model: []const u8) ![]const u8 {
             model["claudecode/".len..]
         else
             model;
-        return std.fmt.allocPrint(arena, "(guest) {s}", .{name});
+        return std.fmt.allocPrint(arena, "◇ {s}", .{name});
     }
     const gateway = "openrouter/";
     return if (std.mem.startsWith(u8, model, gateway)) model[gateway.len..] else model;
@@ -4818,8 +4826,19 @@ pub fn statusCwd(arena: std.mem.Allocator, cwd: []const u8, home: []const u8) ![
 pub fn statusLocation(arena: std.mem.Allocator, hostname: []const u8, cwd: []const u8, home: []const u8) ![]const u8 {
     const path = try statusCwd(arena, cwd, home);
     const host = hostname[0 .. std.mem.indexOfScalar(u8, hostname, '.') orelse hostname.len];
-    if (host.len == 0) return path;
-    return std.fmt.allocPrint(arena, "{s}:{s}", .{ host, path });
+    var out: std.ArrayList(u8) = .empty;
+    if (host.len > 0) try out.print(arena, "{s}:", .{host});
+    var rest = path;
+    while (std.mem.indexOfScalar(u8, rest, '/')) |slash| {
+        if (slash + 1 == rest.len) break;
+        const part = rest[0..slash];
+        const start: usize = if (std.mem.startsWith(u8, part, ".")) 1 else 0;
+        try out.appendSlice(arena, part[0..hardCellBreak(part, start, 1)]);
+        try out.append(arena, '/');
+        rest = rest[slash + 1 ..];
+    }
+    try out.appendSlice(arena, rest);
+    return out.items;
 }
 
 fn validCouncilName(name: []const u8) bool {
@@ -5422,7 +5441,7 @@ fn adoptReconnectedConn(app: *App, loop: *vaxis.Loop(Event), lines: *DaemonLines
     // Restore subscriptions before publishing the transport to App. A failed
     // replay request then leaves the dead connection as the sole owner and the
     // fresh connection can be destroyed without a reader thread racing it.
-    new_conn.send(.{ .session_watch = .{ .incremental = true } }) catch {
+    new_conn.send(.{ .session_watch = .{ .incremental = true, .guest_quota = true } }) catch {
         new_conn.deinit();
         return false;
     };
@@ -5481,6 +5500,7 @@ fn adoptReconnectedConn(app: *App, loop: *vaxis.Loop(Event), lines: *DaemonLines
     const old = app.conn;
     app.conn = new_conn;
     app.daemon_hostname = new_conn.hostname();
+    app.quotas = .initFill(null);
     app.reconnecting = false;
     app.git_supported = new_conn.git_status;
     app.pause_supported = new_conn.pause_resume;
@@ -5684,7 +5704,7 @@ pub fn dispatchEvent(
             if (app.local.state != null) return app.local.mouse(app, m);
             if (shell_tab.mouse(app, m)) return;
             app.hover_mouse = if (m.type == .motion and m.button == .none) m else null;
-            vx.setMouseShape(if (linkUriAtMouse(vx.window(), m) != null or (app.image_view_len == 0 and app.imageAtMouse(m) != null) or app.ctxHitAtMouse(m)) .pointer else .default);
+            vx.setMouseShape(if (linkUriAtMouse(vx.window(), m) != null or (app.image_view_len == 0 and app.imageAtMouse(m) != null) or app.ctxHitAtMouse(m) or app.statusHitAtMouse(app.running_hit, m) or app.statusHitAtMouse(app.approval_hit, m)) .pointer else .default);
             if (linkAtMouse(vx.window(), m, app.link_super_held)) |uri| {
                 openExternalLink(app, uri);
                 return;
@@ -5941,7 +5961,7 @@ pub const Host = struct {
         app.loop = loop;
         if (app.voiceOnDaemon()) app.requestRemoteVoice(.silent) else app.initVoiceFromConfig();
         const conn = app.conn;
-        try conn.send(.{ .session_watch = .{ .incremental = true } });
+        try conn.send(.{ .session_watch = .{ .incremental = true, .guest_quota = true } });
         if (conn.handover) conn.send(.{ .handover_watch = .{} }) catch {};
         conn.send(.{ .council_list = .{} }) catch {};
         h.rt = try std.Thread.spawn(.{}, readerThread, .{ app.gpa, conn, loop, &h.lines, false });

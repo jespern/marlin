@@ -296,8 +296,8 @@ generated entry, changing it, or removing it is the user's explicit policy.
 
 The daemon loads and refreshes configured feeds at startup. The TUI handshake
 reports whether policy was configured separately from whether rules loaded,
-shows compact DNS-block (`⊘`) and sandbox (`⛨`) status glyphs whose colors
-carry their state, and emits a short startup notice. A load failure is fail-open
+shows compact DNS-block (`⊘`) and sandbox (`⛨`) status glyphs for native
+sessions, and emits a short startup notice. Guest sessions omit both glyphs. A load failure is fail-open
 and is reported differently from an unconfigured policy.
 
 Runtime controls are session-scoped and in-memory:

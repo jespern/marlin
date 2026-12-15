@@ -1091,6 +1091,10 @@ pub fn runCodexTurn(
                             _ = try appendCodexToolCompleted(gpa, line_arena, ap, opts, item);
                         }
                     }
+                } else if (std.mem.eql(u8, notification.method, "account/rateLimits/updated")) {
+                    if (!replaying) if (opts.on_quota) |cb| {
+                        if (@import("quota.zig").codexUpdate(params)) |quota| cb(opts.on_delta_ctx, quota);
+                    };
                 } else if (std.mem.eql(u8, notification.method, "thread/tokenUsage/updated")) {
                     if (!primary_thread) continue;
                     if (codex.field(params, "tokenUsage")) |usage|

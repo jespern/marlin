@@ -207,6 +207,7 @@ pub const Event = union(enum) {
     /// Live work trees are useful outside the focused transcript: session
     /// watchers (Ctrl+S / `marlin top`) receive them for every live session.
     turn_activity: struct { sid: u64, line: []u8 },
+    guest_quota: ?proto.GuestQuota,
     turn_usage_credits: struct { sid: u64, active: bool },
     turn_guest_pid: struct { sid: u64, pid: u32 },
     turn_phase: struct { sid: u64, phase: proto.TurnPhase, started_at_ms: i64 },
@@ -385,6 +386,7 @@ pub const Client = struct {
     /// Receives refreshed session-list snapshots without subscribing to every
     /// session's block stream (M4 multiplexer/background activity contract).
     watches_sessions: bool = false,
+    watches_quota: bool = false,
     /// Woken with `attention` for each new attention-log moment.
     watches_attention: bool = false,
     /// Additive catalog events are opt-in for protocol-v1 compatibility.
@@ -800,6 +802,9 @@ pub const Daemon = struct {
     catalog_cancel: std.atomic.Value(bool) = .init(false),
     catalog_thread: ?std.Thread = null,
     /// The running `diagnostics --cost` scan; one at a time.
+    quotas: proto.QuotaCache = .initFill(null),
+    claude_usage_thread: ?std.Thread = null,
+    claude_usage_due: i64 = 0,
     cost_thread: ?std.Thread = null,
     profile_thread: ?std.Thread = null,
     plugin_thread: ?std.Thread = null,
@@ -1945,6 +1950,29 @@ pub const Daemon = struct {
             .turn_activity => |activity| {
                 defer self.gpa.free(activity.line);
                 self.fanOutActivityLine(activity.sid, activity.line);
+            },
+            .guest_quota => |update| {
+                if (update == null or update.?.backend == .claude_code) {
+                    if (self.claude_usage_thread) |thread| thread.join();
+                    self.claude_usage_thread = null;
+                }
+                var quota = update orelse return;
+                quota.measured_at = @divFloor(nowMs(self.io), 1000);
+                if (quota.backend == .claude_code) {
+                    for (quota.windows) |maybe| {
+                        const window = maybe orelse continue;
+                        const reset = window.resets_at orelse continue;
+                        if (reset > quota.measured_at) self.claude_usage_due = @min(self.claude_usage_due, reset);
+                    }
+                }
+                self.quotas.set(quota.backend, quota);
+                const line = try proto.encode(self.gpa, proto.DaemonMsg{ .guest_quota = quota });
+                defer self.gpa.free(line);
+                self.forEachClient(FanCtx{ .self = self, .sid = 0, .line = line }, struct {
+                    fn send(ctx: FanCtx, client: *Client) void {
+                        if (client.watches_quota) ctx.self.sendLine(client, ctx.line);
+                    }
+                }.send);
             },
             .turn_usage_credits => |usage| {
                 const session = self.sessions.get(usage.sid) orelse return;
@@ -3423,8 +3451,34 @@ pub const Daemon = struct {
             return err;
         };
         session.turn_thread = thread;
+        if (session.kind == .root and !guest_compact and attach == null and proto.guestBackend(session.model) == .claude_code)
+            self.maybeReadClaudeUsage();
         self.store.setSessionStatus(session.id, "running") catch {};
         self.broadcastStatus(session.id, .running);
+    }
+
+    fn hasQuotaWatcher(self: *Daemon) bool {
+        self.clients_mutex.lockUncancelable(self.io);
+        defer self.clients_mutex.unlock(self.io);
+        var it = self.clients.valueIterator();
+        while (it.next()) |client| {
+            if (client.*.watches_quota) return true;
+        }
+        return false;
+    }
+
+    // Only a new foreground turn can trigger a read. Share the result and
+    // the retry budget across all Claude sessions, including on failure.
+    pub fn maybeReadClaudeUsage(self: *Daemon) void {
+        const now = @divFloor(nowMs(self.io), 1000);
+        if (self.claude_usage_thread != null or now < self.claude_usage_due or !self.hasQuotaWatcher()) return;
+        self.claude_usage_due = now + 3600;
+        self.claude_usage_thread = std.Thread.spawn(.{}, claudeUsageMain, .{self}) catch null;
+    }
+
+    fn claudeUsageMain(self: *Daemon) void {
+        const quota = @import("guest/quota.zig").readClaude(self.gpa, self.io, self.environ) catch null;
+        self.events.push(self.io, .{ .guest_quota = quota }) catch {};
     }
 
     pub fn startHandover(self: *Daemon, session: *Session, guest_model: []const u8) !void {
@@ -3764,6 +3818,7 @@ pub const Daemon = struct {
             .on_phase = TurnHooks.onPhase,
             .on_guest_activity = TurnHooks.onGuestActivity,
             .usage_credits_live = &job.session.usage_credits,
+            .on_quota = TurnHooks.onQuota,
             .on_usage_credits = TurnHooks.onUsageCredits,
             .on_guest_process = TurnHooks.onGuestProcess,
             .on_delta_ctx = job,
@@ -4232,6 +4287,11 @@ pub const Daemon = struct {
         fn onGuestProcess(ctx: ?*anyopaque, pid: u32) void {
             const job: *TurnJob = @ptrCast(@alignCast(ctx.?));
             job.daemon.events.push(job.daemon.io, .{ .turn_guest_pid = .{ .sid = job.sid, .pid = pid } }) catch {};
+        }
+
+        fn onQuota(ctx: ?*anyopaque, quota: proto.GuestQuota) void {
+            const job: *TurnJob = @ptrCast(@alignCast(ctx.?));
+            job.daemon.events.push(job.daemon.io, .{ .guest_quota = quota }) catch {};
         }
 
         fn onUsageCredits(ctx: ?*anyopaque, active: bool) void {
@@ -5845,6 +5905,8 @@ pub const Daemon = struct {
         self.catalog_cancel.store(true, .release);
         if (self.catalog_thread) |thread| thread.join();
         self.catalog_thread = null;
+        if (self.claude_usage_thread) |thread| thread.join();
+        self.claude_usage_thread = null;
         if (self.profile_thread) |thread| thread.join();
         self.profile_thread = null;
         if (self.cost_thread) |thread| thread.join();
@@ -5958,7 +6020,7 @@ pub const Daemon = struct {
     fn discardShutdownEvent(self: *Daemon, event: Event) void {
         switch (event) {
             .client_msg => |value| self.gpa.free(value.msg_line),
-            .client_gone, .turn_resumed, .turn_usage_credits, .turn_guest_pid, .turn_phase, .turn_detached, .shell_exited, .shell_settled, .shell_foreground, .queue_changed, .shutdown => {},
+            .client_gone, .turn_resumed, .guest_quota, .turn_usage_credits, .turn_guest_pid, .turn_phase, .turn_detached, .shell_exited, .shell_settled, .shell_foreground, .queue_changed, .shutdown => {},
             .profile_done => |value| if (value.line) |line| self.gpa.free(line),
             .cost_report_done => |value| self.gpa.free(value.line),
             .handover_snapshot, .handover_closed, .handover_deadline, .handover_command => {},

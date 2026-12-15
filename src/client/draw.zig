@@ -857,6 +857,8 @@ pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
     win.clear();
     app.tab_hits.clearRetainingCapacity();
     app.ctx_hit = null;
+    app.running_hit = null;
+    app.approval_hit = null;
     app.image_rows.clearRetainingCapacity();
     const h = win.height;
     const w = win.width;
@@ -1276,6 +1278,64 @@ fn drawComposer(app: *App, win: vaxis.Window, arena: std.mem.Allocator, g: Compo
         try drawCommandMenu(app, win, arena, input_top, w);
 }
 
+fn segmentWidth(segments: []const vaxis.Segment) usize {
+    var width: usize = 0;
+    for (segments) |segment| width += displayWidth(segment.text);
+    return width;
+}
+
+fn drawCount(win: vaxis.Window, row: u16, col: *usize, label: []const u8, style: vaxis.Style) tui.CtxHit {
+    const start = col.* + 2;
+    col.* = start + displayWidth(label);
+    _ = win.child(.{ .x_off = @intCast(start), .width = @intCast(col.* - start) }).printSegment(.{ .text = label, .style = style }, .{ .wrap = .none });
+    return .{ .row = row, .start_col = start, .end_col = col.* };
+}
+
+fn quotaLabel(arena: std.mem.Allocator, window: proto.QuotaWindow) ![]const u8 {
+    // Claude's session meter does not specify a duration.
+    const minutes = window.minutes orelse return "sess";
+    if (minutes % 1440 == 0) return std.fmt.allocPrint(arena, "{d}d", .{minutes / 1440});
+    if (minutes % 60 == 0) return std.fmt.allocPrint(arena, "{d}h", .{minutes / 60});
+    return std.fmt.allocPrint(arena, "{d}m", .{minutes});
+}
+
+fn drawQuota(app: *App, win: vaxis.Window, arena: std.mem.Allocator, quota: proto.GuestQuota, row: u16, left: usize, right: usize) !?[]const u8 {
+    const now = @divFloor(nowWallMs(app.io), 1000);
+    var end = right;
+    var tooltip: ?[]const u8 = null;
+    var index = quota.windows.len;
+    while (index > 0) {
+        index -= 1;
+        const window = quota.windows[index] orelse continue;
+        if (window.resets_at) |reset| {
+            if (reset <= now) continue;
+        }
+        const label = try quotaLabel(arena, window);
+        const width = label.len + 1 + 6;
+        if (left + 2 + width > end) continue;
+        const start = end - width;
+        const used = @min(100, window.used_percent);
+        const filled: usize = if (used == 0) 0 else if (used == 100) 6 else std.math.clamp((@as(usize, used) * 6 + 50) / 100, 1, 5);
+        const style = if (used >= 90) Palette.status_context_hot else if (used >= 70) Palette.status_context_warn else Palette.status_context;
+        _ = win.child(.{ .x_off = @intCast(start), .width = @intCast(width) }).print(&.{
+            .{ .text = label, .style = Palette.status_bar },
+            .{ .text = " ", .style = Palette.status_bar },
+            .{ .text = "━━━━━━"[0 .. filled * "━".len], .style = style },
+            .{ .text = "┄┄┄┄┄┄"[0 .. (6 - filled) * "┄".len], .style = Palette.status_sep },
+        }, .{ .wrap = .none });
+        if (app.hover_mouse) |m| {
+            if (app.statusHitAtMouse(.{ .row = row, .start_col = start, .end_col = end }, m)) {
+                var reset_buf: [80]u8 = undefined;
+                const reset_text = if (window.resets_at) |reset| daybreak.formatLocalTimestamp(&reset_buf, reset *| 1000) else null;
+                const age = @divFloor(@max(0, now -| quota.measured_at), 60);
+                tooltip = try std.fmt.allocPrint(arena, "{s} {d}% used{s}{s} · {d}m ago", .{ label, used, if (reset_text != null) " · resets " else "", reset_text orelse "", @as(u64, @intCast(age)) });
+            }
+        }
+        end = start - 2;
+    }
+    return tooltip;
+}
+
 fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16, w: u16, hovered_timestamp: ?i64, timestamp_row: u16) !void {
     const status_win = win.child(.{ .y_off = h - 1, .height = 1, .width = w });
     status_win.fill(.{ .style = Palette.status_bar });
@@ -1323,7 +1383,9 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
     // A shell session shows where its shell is, which `cd` changes; the
     // session's own cwd stays the agent's.
     const shell_cwd: []const u8 = if (shell_tab.active(app)) if (app.sessionSummary(app.view.sid)) |summary| summary.shell_cwd else "" else "";
-    const cwd_txt = try statusLocation(arena, app.daemon_hostname, if (shell_cwd.len > 0) shell_cwd else app.view.cwd.items, app.home.items);
+    const cwd = if (shell_cwd.len > 0) shell_cwd else app.view.cwd.items;
+    const mark = if (app.host) |host| host.tab_mark else app.daemon_hostname;
+    const cwd_txt = try statusLocation(arena, mark, cwd, app.home.items);
     const scroll_txt = if (app.view.history_has_newer)
         if (app.view.scroll_up > 0)
             try std.fmt.allocPrint(arena, "↕ {d} (G: latest)", .{app.view.scroll_up})
@@ -1415,19 +1477,13 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
         if (focused_parent_sid != null and session.sid == focused_parent_sid.?) continue;
         switch (session.state) {
             .running => background_running += 1,
-            .awaiting_approval => background_approvals += 1,
+            .awaiting_approval => {
+                if (background_approvals == 0) app.approval_sid = session.sid;
+                background_approvals += 1;
+            },
             else => {},
         }
     }
-    const background_txt = if (background_running > 0 or background_approvals > 0)
-        try std.fmt.allocPrint(arena, "{d} running · {d} approval{s}", .{
-            background_running,
-            background_approvals,
-            if (background_approvals == 1) "" else "s",
-        })
-    else
-        "";
-
     var status_segments: [41]vaxis.Segment = undefined;
     var status_n: usize = 0;
     status_segments[status_n] = .{ .text = " ", .style = Palette.status_bar };
@@ -1455,8 +1511,7 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
         const ctx_clickable = !(guest and app.view.context_limit == 0);
         const armed = ctx_clickable and app.isCompactArmed();
         const shown_ctx_txt = if (armed) "compact?" else ctx_txt;
-        var ctx_start_col: usize = 0;
-        for (status_segments[0..status_n]) |seg| ctx_start_col += displayWidth(seg.text);
+        const ctx_start_col = segmentWidth(status_segments[0..status_n]);
         const ctx_end_col = @min(@as(usize, w), ctx_start_col + displayWidth(shown_ctx_txt));
         if (ctx_clickable and ctx_start_col < w and ctx_end_col > ctx_start_col) {
             app.ctx_hit = .{ .row = h - 1, .start_col = ctx_start_col, .end_col = ctx_end_col };
@@ -1482,6 +1537,7 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
     };
     status_segments[status_n] = .{ .text = " · ", .style = Palette.status_sep };
     status_n += 1;
+    const location_col = segmentWidth(status_segments[0..status_n]);
     status_segments[status_n] = .{ .text = cwd_txt, .style = Palette.status_cwd };
     status_n += 1;
     // A shell's own prompt shows its branch, for the directory it is in.
@@ -1523,66 +1579,26 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
         status_segments[status_n] = .{ .text = work_txt, .style = Palette.status_running };
         status_n += 1;
     }
-    if (background_txt.len > 0) {
-        status_segments[status_n] = .{ .text = " · ", .style = Palette.status_sep };
-        status_n += 1;
-        status_segments[status_n] = .{
-            .text = background_txt,
-            .style = if (background_approvals > 0) Palette.status_approval else Palette.status_running,
-        };
-        status_n += 1;
-    }
-    _ = status_win.print(status_segments[0..status_n], .{ .wrap = .none });
-
-    // Far-right indicators: shell sandbox state and DNS blocklist filtering.
-    // Their colors carry state; keeping them to one glyph apiece leaves room
-    // for the session-specific status. Guest sessions cannot use either, so
-    // both glyphs are muted rather than reading as toggled off.
-    const sandboxed_now = app.currentSandboxed();
-    const sandbox_txt = "⛨";
-    const sandbox_style = if (guest)
-        Palette.status_muted
-    else if (sandboxed_now)
-        Palette.status_running
-    else if (app.conn.sandbox_available)
-        Palette.status_context_warn
-    else
-        Palette.status_sep;
-    const sandbox_cols: u16 = @intCast(displayWidth(sandbox_txt));
-    const dns_available = app.conn.network_filtering;
-    const dns_on = app.currentNetworkFiltering();
-    const dns_txt = "⊘";
-    const dns_style = if (guest)
-        Palette.status_muted
-    else if (dns_on)
-        Palette.status_running
-    else if (dns_available or app.conn.network_configured)
-        Palette.status_context_warn
-    else
-        Palette.status_sep;
-    const dns_cols: u16 = @intCast(displayWidth(dns_txt));
+    // Reserve room for permissions and ongoing capture before laying out
+    // click targets. Guest processes own their own sandbox and DNS policy.
     const mode_txt: []const u8 = if (app.view.plan_mode) "PLAN" else if (app.view.permissions_full) "FULL ACCESS" else "";
     // Voice dictation state: shown only while a capture or transcription
     // is in flight. Armed-but-idle takes no room.
     var voice_buf: [24]u8 = undefined;
     var voice_txt: []const u8 = "";
-    var voice_cols: u16 = 0;
     var voice_style: vaxis.Style = Palette.status_sep;
     if (app.voice_rt.enabled) switch (app.voice_rt.phase) {
         .idle => {},
         .recording => if (!app.voice_rt.listening) {
             voice_txt = "○ mic…";
-            voice_cols = 6;
             voice_style = Palette.status_approval;
         } else {
             const secs = @divTrunc(@max(0, nowWallMs(app.io) - app.voice_rt.record_started_ms), 1000);
             voice_txt = std.fmt.bufPrint(&voice_buf, "● rec {d}s", .{secs}) catch "● rec";
-            voice_cols = @intCast(voice_txt.len - "●".len + 1);
             voice_style = Palette.status_approval;
         },
         .transcribing => {
             voice_txt = "… stt";
-            voice_cols = 5;
             voice_style = Palette.status_running;
         },
     };
@@ -1591,44 +1607,72 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
     // one telemetry state worth a louder color. Absent when off.
     const otel_on = app.conn.otel_enabled;
     const otel_style = if (app.conn.otel_content) Palette.status_approval else Palette.status_running;
-    var right_w: u16 = sandbox_cols + 1 + dns_cols + 3;
-    if (mode_txt.len > 0) right_w += @intCast(mode_txt.len + 3);
-    if (voice_txt.len > 0) right_w += voice_cols + 3;
-    if (otel_on) right_w += 1 + 3;
-    if (status_win.width > right_w) {
-        const right_win = status_win.child(.{
-            .x_off = @intCast(status_win.width - right_w),
-            .width = right_w,
-        });
-        var right_segments: [10]vaxis.Segment = undefined;
-        var right_n: usize = 0;
-        if (otel_on) {
-            right_segments[right_n] = .{ .text = "∿", .style = otel_style };
-            right_n += 1;
-            right_segments[right_n] = .{ .text = " · ", .style = Palette.status_sep };
-            right_n += 1;
+    var indicators: [10]vaxis.Segment = undefined;
+    var n: usize = 0;
+    for ([_]vaxis.Segment{
+        .{ .text = if (otel_on) "∿" else "", .style = otel_style },
+        .{ .text = voice_txt, .style = voice_style },
+        .{ .text = mode_txt, .style = if (app.view.plan_mode) Palette.plan_active else Palette.status_approval },
+        .{ .text = if (guest) "" else "⊘", .style = if (guest) Palette.status_sep else if (app.currentNetworkFiltering()) Palette.status_running else if (app.conn.network_filtering or app.conn.network_configured) Palette.status_context_warn else Palette.status_sep },
+        .{ .text = if (guest) "" else "⛨", .style = if (guest) Palette.status_sep else if (app.currentSandboxed()) Palette.status_running else if (app.conn.sandbox_available) Palette.status_context_warn else Palette.status_sep },
+    }) |item| {
+        if (item.text.len == 0) continue;
+        if (n != 0) {
+            indicators[n] = .{ .text = " · ", .style = Palette.status_sep };
+            n += 1;
         }
-        if (voice_txt.len > 0) {
-            right_segments[right_n] = .{ .text = voice_txt, .style = voice_style };
-            right_n += 1;
-            right_segments[right_n] = .{ .text = " · ", .style = Palette.status_sep };
-            right_n += 1;
+        indicators[n] = item;
+        n += 1;
+    }
+    const indicator_w = segmentWidth(indicators[0..n]);
+    var end: usize = w - 1;
+    if (indicator_w > 0 and indicator_w < end) {
+        end -= indicator_w;
+        _ = status_win.child(.{ .x_off = @intCast(end), .width = @intCast(indicator_w) }).print(indicators[0..n], .{ .wrap = .none });
+        end -|= 2;
+    }
+    const running = if (background_running > 0) try std.fmt.allocPrint(arena, "●{d}", .{background_running}) else "";
+    const approval = if (background_approvals > 0) try std.fmt.allocPrint(arena, "!{d}", .{background_approvals}) else "";
+    const left_w = segmentWidth(status_segments[0..status_n]);
+    const approval_w = if (approval.len > 0) approval.len + 2 else 0;
+    const running_w = if (running.len > 0) displayWidth(running) + 2 else 0;
+    const reserve = if (end >= approval_w + running_w + 9) approval_w + running_w else if (end >= approval_w + 9) approval_w else 0;
+    const left_end = @min(left_w, end - reserve);
+    if (left_end > 0) _ = status_win.child(.{ .width = @intCast(left_end) }).print(status_segments[0..status_n], .{ .wrap = .none });
+    if (app.ctx_hit) |hit| {
+        if (hit.end_col > left_end) app.ctx_hit = null;
+    }
+    var tooltip: ?[]const u8 = null;
+    const location_hit = tui.CtxHit{ .row = h - 1, .start_col = location_col, .end_col = @min(left_end, location_col + displayWidth(cwd_txt)) };
+    if (app.hover_mouse) |m| {
+        if (app.statusHitAtMouse(location_hit, m)) tooltip = if (app.daemon_hostname.len > 0)
+            try std.fmt.allocPrint(arena, "{s}:{s}", .{ app.daemon_hostname, cwd })
+        else
+            cwd;
+    }
+    var col = left_end;
+    if (running_w > 0 and reserve == running_w + approval_w) {
+        app.running_hit = drawCount(status_win, h - 1, &col, running, Palette.status_running);
+        if (app.hover_mouse) |m| {
+            if (app.statusHitAtMouse(app.running_hit, m)) tooltip = "Running sessions · Ctrl+S";
         }
-        if (mode_txt.len > 0) {
-            right_segments[right_n] = .{ .text = mode_txt, .style = if (app.view.plan_mode) Palette.plan_active else Palette.status_approval };
-            right_n += 1;
-            right_segments[right_n] = .{ .text = " · ", .style = Palette.status_sep };
-            right_n += 1;
+    }
+    if (approval_w > 0 and reserve >= approval_w) {
+        app.approval_hit = drawCount(status_win, h - 1, &col, approval, Palette.status_approval);
+        if (app.hover_mouse) |m| {
+            if (app.statusHitAtMouse(app.approval_hit, m)) tooltip = "Go to pending approval";
         }
-        right_segments[right_n] = .{ .text = dns_txt, .style = dns_style };
-        right_n += 1;
-        right_segments[right_n] = .{ .text = " · ", .style = Palette.status_sep };
-        right_n += 1;
-        right_segments[right_n] = .{ .text = sandbox_txt, .style = sandbox_style };
-        right_n += 1;
-        right_segments[right_n] = .{ .text = " ", .style = Palette.status_bar };
-        right_n += 1;
-        _ = right_win.print(right_segments[0..right_n], .{ .wrap = .none });
+    }
+    if (agent_segments) if (proto.guestBackend(app.view.model.items)) |backend| {
+        if (app.quotas.get(backend)) |quota| {
+            if (try drawQuota(app, status_win, arena, quota, h - 1, col, end)) |detail| tooltip = detail;
+        }
+    };
+    if (tooltip) |label| {
+        const width: u16 = @intCast(@min(w, displayWidth(label) + 2));
+        const badge = win.child(.{ .x_off = w - width, .y_off = h - 2, .width = width, .height = 1 });
+        badge.fill(.{ .style = Palette.timestamp });
+        _ = badge.printSegment(.{ .text = try std.fmt.allocPrint(arena, " {s}", .{label}), .style = Palette.timestamp }, .{ .wrap = .none });
     }
 
     // ---- model / reasoning-effort selector overlay ----

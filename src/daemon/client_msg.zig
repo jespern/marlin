@@ -515,6 +515,12 @@ fn handleSessionCatalogAndConfig(self: *Daemon, client: *Client, msg: proto.Clie
         .session_watch => |sw| {
             client.watches_sessions = true;
             client.watches_session_deltas = sw.incremental;
+            client.watches_quota = sw.guest_quota;
+            if (sw.guest_quota) {
+                for (self.quotas.values) |entry| {
+                    if (entry) |quota| self.sendTo(client, .{ .guest_quota = quota });
+                }
+            }
             try self.sendSessionList(client, false);
             self.sendPendingApprovals(client);
             var sessions = self.sessions.valueIterator();

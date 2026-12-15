@@ -46,8 +46,22 @@ and `/profile reflect` to review one. Only `/profile accept` adds a rule to
 the [portable profile](SKILLS.md#reviewed-preferences). Your handwritten
 file takes precedence and Marlin never edits it.
 
-Clicking the status bar's `ctx %` gauge triggers
-`/compact`. Agents can also display PNG/JPEG files inline in the transcript via
+The status bar marks guest models with `◇`. The location uses the tab's host
+mark (`⌂` for local) and shortens parent directories, e.g. `⌂:~/W/marlin`.
+Hover for the full hostname and path. Click `●2` to open the work tree or
+`!1` to jump to a session waiting on you. Zero counts disappear. Click
+`ctx %` twice to compact the current context.
+
+The small gauges on the right show **account usage**. Hover for the exact
+percentage, reset time when known, and age of the reading. Codex reports
+changes as you work. Claude uses a separate, unsaved `/usage` query on the
+first regular Claude turn with a TUI attached. The daemon shares that reading
+across sessions and refreshes on the next such turn after an hour or a
+reported reset, whichever comes first. Claude's unnamed session duration
+appears as `sess`. Only account-wide limits appear. Missing or expired windows
+and gauges that would crowd the row stay hidden.
+
+Agents can also display PNG/JPEG files inline in the transcript via
 `show_image`; clicking an inline image (or tapping it on the phone) opens it
 full size.
 

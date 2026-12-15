@@ -2825,11 +2825,11 @@ test "status metadata is compact without losing its identity" {
         try statusModel(arena, "openrouter/anthropic/claude-sonnet-4.5"),
     );
     try std.testing.expectEqualStrings(
-        "(guest) fable",
+        "◇ fable",
         try statusModel(arena, "claudecode/fable"),
     );
     try std.testing.expectEqualStrings(
-        "(guest) codex/default",
+        "◇ codex/default",
         try statusModel(arena, "codex/default"),
     );
     try std.testing.expectEqualStrings("ctx n/a", try statusContext(arena, true, false, 0, 0));
@@ -2854,7 +2854,10 @@ test "status location identifies the daemon host and strips its domain" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     try std.testing.expectEqualStrings("buildbox:~/project", try tui.statusLocation(arena, "buildbox.example.com", "/home/me/project", "/home/me"));
-    try std.testing.expectEqualStrings("laptop:/srv/project", try tui.statusLocation(arena, "laptop", "/srv/project", ""));
+    try std.testing.expectEqualStrings("laptop:/s/project", try tui.statusLocation(arena, "laptop", "/srv/project", ""));
+    try std.testing.expectEqualStrings("⌂:~/W/marlin", try tui.statusLocation(arena, "⌂", "/home/me/Work/marlin", "/home/me"));
+    try std.testing.expectEqualStrings("v:~/.c/日本語", try tui.statusLocation(arena, "v", "/home/me/.config/日本語", "/home/me"));
+    try std.testing.expectEqualStrings("~/日/project", try tui.statusLocation(arena, "", "/home/me/日本語/project", "/home/me"));
     try std.testing.expectEqualStrings("~/project", try tui.statusLocation(arena, "", "/home/me/project", "/home/me"));
 }
 
@@ -8659,6 +8662,85 @@ test "a --remote client names the host running another build, and a matching rec
     conn.daemon_version_len = build_options.version.len;
     app.checkDaemonBuild(null);
     try std.testing.expect(!app.build_mismatch);
+}
+
+fn paintedRow(arena: std.mem.Allocator, win: vaxis.Window, row: u16) ![]const u8 {
+    var line: std.ArrayList(u8) = .empty;
+    for (0..win.width) |col| try line.appendSlice(arena, win.readCell(@intCast(col), row).?.char.grapheme);
+    return line.items;
+}
+
+test "guest status separates gauges from live actions, hides expired and clipped windows" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var environ = std.process.Environ.Map.init(gpa);
+    defer environ.deinit();
+    var vx_out: std.Io.Writer.Allocating = .init(gpa);
+    defer vx_out.deinit();
+    var vx = try vaxis.init(threaded.io(), gpa, &environ, .{});
+    defer vx.deinit(gpa, &vx_out.writer);
+    try vx.resize(gpa, &vx_out.writer, .{ .rows = 12, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+
+    var wire_out: std.Io.Writer.Allocating = .init(gpa);
+    defer wire_out.deinit();
+    var conn: attach.Conn = undefined;
+    conn.gpa = gpa;
+    conn.writer = &wire_out.writer;
+    conn.sandbox_available = false;
+    conn.network_filtering = false;
+    conn.network_configured = false;
+
+    var app = App{ .gpa = gpa, .io = threaded.io(), .conn = &conn, .view = .{ .sid = 7, .editor = Editor.init(gpa) } };
+    defer app.deinit();
+    var scratch = std.heap.ArenaAllocator.init(gpa);
+    defer scratch.deinit();
+    const arena = scratch.allocator();
+    app.setModelStr("codex/default");
+    app.daemon_hostname = "b.example.com";
+    app.view.context_limit = 100;
+    app.view.context_used = 42;
+    app.replaceSessionSummaries(&.{
+        .{ .sid = 7, .title = "active", .cwd = "/Work/marlin", .model = "codex/default", .status = "idle", .state = .idle, .created_at = 1, .running = false },
+        .{ .sid = 8, .title = "run", .model = "m", .status = "running", .state = .running, .created_at = 2, .running = true },
+        .{ .sid = 9, .title = "ask", .model = "m", .status = "awaiting_approval", .state = .awaiting_approval, .created_at = 3, .running = true },
+    });
+    app.handleDaemonLine(try proto.encode(gpa, proto.DaemonMsg{ .guest_quota = .{
+        .backend = .codex,
+        .windows = .{
+            .{ .minutes = 300, .used_percent = 0 },
+            .{ .minutes = 10080, .used_percent = 83, .resets_at = 4102444800 },
+        },
+    } }));
+    try draw(&app, &vx, arena);
+    const line = try paintedRow(arena, vx.window(), 11);
+    for ([_][]const u8{ "◇ codex/default", "ctx 42%", "b:/W/marlin", "●1", "!1", "5h ┄┄┄┄┄┄", "7d ━━━━━┄" }) |label|
+        try std.testing.expect(std.mem.indexOf(u8, line, label) != null);
+    for ([_][]const u8{ "⊘", "⛨", "83%", "running", "approval" }) |label|
+        try std.testing.expect(std.mem.indexOf(u8, line, label) == null);
+    app.hover_mouse = .{ .type = .motion, .button = .none, .mods = .{}, .row = 11, .col = 78 };
+    try draw(&app, &vx, arena);
+    try std.testing.expect(std.mem.indexOf(u8, try paintedRow(arena, vx.window(), 10), "83% used · resets") != null);
+    app.hover_mouse = null;
+    const running_hit = app.running_hit.?;
+    handleMouse(&app, .{ .type = .press, .button = .left, .mods = .{}, .row = 11, .col = @intCast(running_hit.start_col) });
+    try std.testing.expect(app.top_view != null);
+    app.closeTop();
+    app.quotas.set(.codex, .{ .backend = .codex, .windows = .{ null, .{ .minutes = 10080, .used_percent = 83, .resets_at = 1 } } });
+    try draw(&app, &vx, arena);
+    try std.testing.expect(std.mem.indexOf(u8, try paintedRow(arena, vx.window(), 11), "7d") == null);
+    app.setModelStr("claudecode/fable");
+    app.quotas.set(.claude_code, .{ .backend = .claude_code, .windows = .{ null, .{ .minutes = 10080, .used_percent = 80 } } });
+    app.view.permissions_full = true;
+    try vx.resize(gpa, &vx_out.writer, .{ .rows = 12, .cols = 40, .x_pixel = 0, .y_pixel = 0 });
+    try draw(&app, &vx, arena);
+    const narrow = try paintedRow(arena, vx.window(), 11);
+    try std.testing.expect(std.mem.indexOf(u8, narrow, "FULL ACCESS") != null);
+    try std.testing.expect(std.mem.indexOf(u8, narrow, "7d") == null);
+    try std.testing.expect(app.ctx_hit == null);
+    const ask = app.approval_hit.?;
+    handleMouse(&app, .{ .type = .press, .button = .left, .mods = .{}, .row = 11, .col = @intCast(ask.start_col) });
+    try std.testing.expectEqual(9, app.view.sid);
 }
 
 test "clicking status bar ctx % arms compact? and a second click sends session_compact" {

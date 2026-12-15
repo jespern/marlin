@@ -226,8 +226,8 @@ The real hazard is **context continuity**, not mixing logs:
 - Picker and status name the regime: guest models keep their place in
   the list, prefixed `(guest)`. Status switches to the selected target as soon
   as `/model` is accepted, including while a native→guest handover is still
-  running. Guest status shows `(guest) {name}`, displays the guest's context
-  gauge when reported, and dims native-only sandbox/DNS glyphs. When Claude
+  running. Guest status shows `◇ {name}`, displays the guest's context
+  gauge when reported, and omits native-only sandbox/DNS glyphs. When Claude
   Code's structured rate-limit event reports overage use, the context slot
   shows `(using api credits)` and records each transition as a system note.
 - Permission bridge (`marlin cc_approve`) is mux: fail-closed to *ask*,
@@ -1486,11 +1486,24 @@ workspace, recency, and state. `/council` opens a filtered council list, while
 offers council actions and configured names for both `/council` and `/review`.
 Council create/edit reuses the model
 catalog as a filtered multi-select: Enter toggles seats, `Done` saves atomically
-through the daemon, and Esc discards the draft. The status bar
-shows the daemon's short hostname beside the cwd (`workstation:~/Work/marlin`),
-including over SSH. The hostname comes from the connection handshake, with no
-subprocess or polling; older daemons without this field retain the cwd-only label.
-It reports background sessions only when actionable (`2 running · 1 approval`).
+through the daemon, and Esc discards the draft. The status bar uses the tab host mark and
+shortens each parent directory to its first grapheme (`⌂:~/W/marlin`).
+Hover exposes the daemon hostname and full working directory. Background
+activity uses the tab symbols. Clicking `●` opens the live tree and `!` jumps
+to the first counted session awaiting approval.
+
+A TUI opts into `guest_quota` on `session_watch`. The dispatcher caches the
+latest account snapshot per guest backend in memory and sends it to new
+watchers. Codex supplies `account/rateLimits/updated`. Claude Code 2.1.337
+accepted a per-invocation status line but never invoked it under `-p`, even
+though the same settings ran in an interactive terminal. Instead, the first
+regular root Claude turn with an interested client starts a bounded, separate
+stream-JSON `/usage` query. It uses the scrubbed guest environment, disables
+hooks, tools, MCP and session persistence, and only reads the structured
+`usage_report`. No timer starts a process. A subsequent turn may refresh
+after an hour or a reported reset, including an hour's backoff on failure.
+Model-scoped rows never replace an account-wide weekly meter.
+
 A split pane identifies its session with a compact pane label.
 
 **Ctrl+S is one work tree, not a session picker plus a process inspector.**
