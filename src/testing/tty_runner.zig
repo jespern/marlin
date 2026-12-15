@@ -387,14 +387,14 @@ fn scenarioToolApprovalApproveAndDeny(ctx: *const Context) !void {
     // First turn: approve with `y`.
     try term.sendText("run approved command");
     try term.sendKey(.enter, .{});
-    try term.waitForText("APPROVED_EXEC_99", default_timeout_ms);
+    try term.waitForAll(&.{ "APPROVED_EXEC_99", "[y]es / [n]o" }, default_timeout_ms);
     try term.sendText("y");
     try term.waitForAll(&.{ "command succeeded after approval", "idle · local/testing" }, default_timeout_ms);
 
     // Second turn: deny with `n`.
     try term.sendText("run denied command");
     try term.sendKey(.enter, .{});
-    try term.waitForText("SHOULD_NOT_RUN", default_timeout_ms);
+    try term.waitForAll(&.{ "SHOULD_NOT_RUN", "[y]es / [n]o" }, default_timeout_ms);
     try term.sendText("n");
     try term.waitForAll(&.{ "understood, skipped denied command", "idle · local/testing" }, default_timeout_ms);
 
@@ -1011,6 +1011,8 @@ fn scenarioDriverProfile(ctx: *const Context) !void {
     try detachCleanly(term);
 }
 
+extern "c" fn mkfifo(path: [*:0]const u8, mode: std.c.mode_t) c_int;
+
 /// A real daemon and terminal, with an isolated fake Claude executable.
 fn scenarioMeditation(ctx: *const Context) !void {
     var arena = std.heap.ArenaAllocator.init(ctx.gpa);
@@ -1038,6 +1040,13 @@ fn scenarioMeditation(ctx: *const Context) !void {
     var sb = try Sandbox.create(ctx.gpa, ctx.io, ctx.marlin_bin, ctx.fakeprov_bin, "14", .{ .scenario_json = json });
     defer sb.deinit();
     const home = sb.env.get("HOME").?;
+    // Hold each guest response until the PTY has rendered the animation.
+    // Open both ends so the frame may arrive before the guest starts.
+    const path = try std.fs.path.joinZ(a, &.{ home, "release" });
+    if (mkfifo(path.ptr, 0o600) != 0) return error.CreateMeditationGate;
+    const gate = std.c.open(path.ptr, .{ .ACCMODE = .RDWR, .CLOEXEC = true });
+    if (gate < 0) return error.OpenMeditationGate;
+    defer _ = std.c.close(gate);
     const bin = try std.fs.path.join(a, &.{ home, "fake-claude" });
     try sb.env.put("MARLIN_CLAUDE_CODE_BIN", bin);
     try sb.env.put("USER", "meditation-user");
@@ -1062,7 +1071,7 @@ fn scenarioMeditation(ctx: *const Context) !void {
         \\  *"Keep replies brief and direct."*"I prefer more detail."*) n=1 ;;
         \\  *) exit 3 ;;
         \\esac
-        \\sleep 1
+        \\IFS= read -r _ < "$HOME/release"
         \\cat "$HOME/decision-$n"
         \\
     });
@@ -1076,6 +1085,7 @@ fn scenarioMeditation(ctx: *const Context) !void {
     try term.waitForText("Read request", default_timeout_ms);
     try term.sendText("/meditate\r");
     try term.waitForText("zZ", default_timeout_ms);
+    if (std.c.write(gate, "go\n", 3) != 3) return error.ReleaseMeditation;
     try term.waitForText("Keep replies brief and direct.", default_timeout_ms);
     try term.sendText("/profile reflect\r");
     try term.waitForText("No new messages", default_timeout_ms);
@@ -1084,6 +1094,7 @@ fn scenarioMeditation(ctx: *const Context) !void {
     // Unset auto must be enabled without an opt-in command.
     try term.sendText("I prefer more detail.\r");
     try term.waitForText("zZ", default_timeout_ms);
+    if (std.c.write(gate, "go\n", 3) != 3) return error.ReleaseMeditation;
     try term.waitForText("Meditation updated", default_timeout_ms);
     try term.sendText("/profile\r");
     try term.waitForText("Explain important reasoning", default_timeout_ms);
