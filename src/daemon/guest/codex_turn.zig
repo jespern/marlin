@@ -227,13 +227,8 @@ fn codexWaitResponse(
     reader: *Io.Reader,
     request_id: i64,
 ) !codex.Response {
-    // Response lines routinely exceed the reader's fixed buffer:
-    // thread/resume echoes the whole thread, and one real session crossed
-    // 4 MiB after a long turn, failing every subsequent turn (observed
-    // live). Accumulate like the event loop does, with the same 64 MiB
-    // ceiling; only a line beyond THAT is reported as too long — and
-    // distinctly from the process dying, since the two need opposite
-    // investigations.
+    // Even metadata and notifications can exceed the reader's fixed buffer.
+    // Keep the guest event limit and distinguish overflow from a dead peer.
     // Arena-owned, deliberately not deinited: the decoded Response may
     // reference these bytes, which therefore live until the turn arena does.
     var acc: std.ArrayList(u8) = .empty;
@@ -875,6 +870,9 @@ pub fn runCodexTurn(
     if (saved_thread_id) |saved| {
         try codexRequest(arena, writer, "thread/resume", next_request_id, trace, .{
             .threadId = saved,
+            // Codex keeps the context. Marlin has its own block log and
+            // needs only the id, even when resuming to run /compact.
+            .excludeTurns = true,
             .developerInstructions = instructions,
             .cwd = opts.cwd,
             .model = codexModel(opts),
@@ -886,22 +884,26 @@ pub fn runCodexTurn(
         });
         const resumed = try markServerExit(&server_exited, codexWaitResponse(arena, reader, next_request_id));
         next_request_id += 1;
-        if (codexRpcError(arena, resumed)) |message| {
-            if (guest_auth.isAuthFailure(message)) {
+        if (resumed.err) |rpc_error| {
+            const message = codexRpcError(arena, resumed) orelse "Codex could not resume the saved thread";
+            // Only a missing rollout permits a replacement. A rejected
+            // option or transient server failure must keep the original id.
+            const missing = "no rollout found for thread id ";
+            if (codex.intField(rpc_error, "code") != -32600 or
+                !std.mem.startsWith(u8, message, missing) or
+                !std.mem.eql(u8, message[missing.len..], saved))
+            {
                 setDelegateError(message);
                 _ = try ap.append(.{ .system_note = .{ .text = message } });
                 return error.DelegateFailed;
             }
-        }
-        if (resumed.err == null) {
+            try store.setCodexThreadId(opts.session_id, null);
+            thread_id = "";
+        } else {
             const result = resumed.result orelse return error.BadCodexResponse;
             const thread = codex.field(result, "thread") orelse return error.BadCodexResponse;
             thread_id = codex.strField(thread, "id") orelse return error.BadCodexResponse;
-        } else {
-            // The rollout may have been removed outside Marlin. Recreate it
-            // and atomically replace the stale mapping.
-            try store.setCodexThreadId(opts.session_id, null);
-            thread_id = "";
+            if (!std.mem.eql(u8, thread_id, saved)) return error.BadCodexResponse;
         }
     } else {
         thread_id = "";

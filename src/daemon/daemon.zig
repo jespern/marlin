@@ -3923,6 +3923,8 @@ pub const Daemon = struct {
             };
             err_text = if (delegate_detail) |detail|
                 std.fmt.allocPrint(self.gpa, "{s}", .{detail}) catch null
+            else if (e == error.CodexEventLineTooLong)
+                self.gpa.dupe(u8, "turn failed: a Codex reply exceeded Marlin's 64 MiB limit") catch null
             else if (e == error.ProviderEmptyResponse)
                 self.gpa.dupe(u8, "provider returned no user-visible answer or tool call after one recovery attempt") catch null
             else if (e == error.ProviderContentFiltered)
@@ -4123,18 +4125,19 @@ pub const Daemon = struct {
         // session or configuration pointer crosses the thread boundary.
         const model = self.cfg.model_compaction orelse
             (if (!proto.isGuestModel(session.model)) session.model else self.handoverAuthorModel() orelse "");
-        const endpoint: ?registry.Endpoint = if (model.len > 0 and !proto.isGuestModel(model))
+        const failed = session.state == .err;
+        const endpoint: ?registry.Endpoint = if (!failed and model.len > 0 and !proto.isGuestModel(model))
             registry.resolve(self.gpa, self.environ, self.cfg, model) catch null
         else
             null;
         errdefer if (endpoint) |ep| ep.deinit(self.gpa);
         self.recap_cancel.store(false, .release);
-        self.recap_thread = try std.Thread.spawn(.{}, recapMain, .{ self, client.id, sid, seq, endpoint });
+        self.recap_thread = try std.Thread.spawn(.{}, recapMain, .{ self, client.id, sid, seq, endpoint, failed });
     }
 
-    fn recapMain(self: *Daemon, client_id: u64, sid: u64, seq: u64, endpoint: ?registry.Endpoint) void {
+    fn recapMain(self: *Daemon, client_id: u64, sid: u64, seq: u64, endpoint: ?registry.Endpoint, failed: bool) void {
         defer if (endpoint) |ep| ep.deinit(self.gpa);
-        var result = self.generateRecap(sid, endpoint) catch RecapResult{
+        var result = self.generateRecap(sid, endpoint, failed) catch RecapResult{
             .client_id = client_id,
             .sid = sid,
             .seq = seq,
@@ -4147,11 +4150,18 @@ pub const Daemon = struct {
         self.events.push(self.io, .{ .recap_ready = result }) catch self.gpa.free(result.text);
     }
 
-    fn generateRecap(self: *Daemon, sid: u64, endpoint: ?registry.Endpoint) !RecapResult {
+    fn generateRecap(self: *Daemon, sid: u64, endpoint: ?registry.Endpoint, failed: bool) !RecapResult {
         var arena = std.heap.ArenaAllocator.init(self.gpa);
         defer arena.deinit();
         var blocks: std.ArrayList(block.Block) = .empty;
         try self.store.loadTailInto(arena.allocator(), &blocks, sid, 128);
+        if (failed) return .{
+            .client_id = 0,
+            .sid = sid,
+            .seq = 0,
+            .text = try recap_limits.plainText(self.gpa, try recap.failedExchange(arena.allocator(), blocks.items)),
+            .generated = false,
+        };
         const snapshot = try recap.snapshot(arena.allocator(), blocks.items);
         var text = snapshot.fallback;
         var generated = false;

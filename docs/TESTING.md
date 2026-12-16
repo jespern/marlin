@@ -79,6 +79,19 @@ missing or non-directory cwd from a missing executable for both backends;
 an unavailable cwd reports the path and `/cwd` recovery instructions. The Codex fixture
 covers initialize/account checks, durable `thread/resume`, item-to-block
 projection, approval responses, token usage, and secret-environment scrubbing.
+The resume peer returns a 65 MiB history if the client forgets `excludeTurns`.
+Both normal turns and `/compact` must resume without requesting history.
+Separate cases distinguish a missing thread from a rejected resume option.
+The provider-error and idle-recap scenarios verify local failure summaries
+and model-generated success summaries, respectively, including cache hits.
+
+To verify a Codex upgrade offline, use a temporary `CODEX_HOME` and a local
+Responses API fixture. Put distinct markers in an earlier user message and
+assistant reply, restart the app-server, resume the same ID with
+`excludeTurns`, then send a new marker. Check that the provider receives all
+three in its next request. With Codex 0.177.3 this passed. In a separate
+65-turn synthetic history the resume reply shrank from 68,184,912 to 2,328
+bytes and `thread/turns/list` still returned all 65 turns.
 
 ## Layer 3 — e2e scenarios
 

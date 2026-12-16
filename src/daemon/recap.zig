@@ -14,6 +14,28 @@ pub const prompt =
 
 pub const Snapshot = struct { transcript: []const u8, fallback: []const u8 };
 
+/// A failed turn has no trustworthy completion to summarize. Quote only
+/// the latest request from that turn, never an earlier answer or a partial
+/// result. The original error remains immediately above the recap.
+pub fn failedExchange(arena: std.mem.Allocator, blocks: []const block.Block) ![]const u8 {
+    const status = "The last turn failed.";
+    if (blocks.len == 0) return status;
+    const last = blocks[blocks.len - 1];
+    var i = blocks.len;
+    while (i > 0 and blocks[i - 1].turn_id == last.turn_id) {
+        i -= 1;
+        const request = switch (blocks[i].body) {
+            .user_msg => |u| if (u.synthetic) return status else u.display_text orelse u.text,
+            .steer => |s| s.display_text orelse s.text,
+            else => continue,
+        };
+        if (request.len == 0) return status;
+        const excerpt = limits.clipped(request, 380);
+        return std.fmt.allocPrint(arena, status ++ " The request was “{s}{s}”", .{ excerpt, if (excerpt.len < request.len) "…" else "" });
+    }
+    return status;
+}
+
 pub fn snapshot(arena: std.mem.Allocator, blocks: []const block.Block) !Snapshot {
     var request: []const u8 = "";
     var answer: []const u8 = "";

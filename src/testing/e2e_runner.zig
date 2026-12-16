@@ -141,6 +141,7 @@ const Check = struct {
     hook_output_contains: ?[]const u8 = null,
     session_handle_flow: bool = false,
     recap_contains: ?[]const u8 = null,
+    recap_generated: bool = true,
     git_status_flow: bool = false,
     skill_invocation_flow: bool = false,
     plugin_flow: bool = false,
@@ -613,7 +614,7 @@ fn runScenario(
         }
     }
 
-    if (sf.check.recap_contains) |expected| try checkRecap(gpa, io, &env, expected);
+    if (sf.check.recap_contains) |expected| try checkRecap(gpa, io, &env, expected, sf.check.recap_generated);
     if (sf.check.git_status_flow) try checkGitStatus(gpa, io, &env, state_dir);
     if (sf.check.skill_invocation_flow) try checkSkillInvocation(gpa, io, &env, state_dir);
     if (sf.check.runtime_flow) try checkRuntime(gpa, io, &env);
@@ -2691,7 +2692,7 @@ fn checkRuntime(gpa: std.mem.Allocator, io: Io, env: *const std.process.Environ.
     if (uintField(untouched, "max_runtime_ms") != 14_400_000) return error.RuntimeLeakedAcrossSessions;
 }
 
-fn checkRecap(gpa: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map, expected: []const u8) !void {
+fn checkRecap(gpa: std.mem.Allocator, io: Io, env: *const std.process.Environ.Map, expected: []const u8, expect_generated: bool) !void {
     const conn = try connectProtocol(gpa, io, env);
     defer conn.deinit();
     var arena_state = std.heap.ArenaAllocator.init(gpa);
@@ -2717,7 +2718,7 @@ fn checkRecap(gpa: std.mem.Allocator, io: Io, env: *const std.process.Environ.Ma
         const text = stringField(result, "text") orelse return error.RecapMissing;
         if (std.mem.indexOf(u8, text, expected) == null) return error.RecapMissing;
         const generated = result.get("generated") orelse return error.RecapMissing;
-        if (generated != .bool or !generated.bool) return error.RecapNotGenerated;
+        if (generated != .bool or generated.bool != expect_generated) return error.UnexpectedRecapSource;
     }
 }
 

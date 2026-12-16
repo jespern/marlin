@@ -10,6 +10,8 @@
     "argv": ["run", "--quiet", "--model", "local/testing", "trigger an error"],
     "exit_code": 1,
     "stderr_contains": ["turn failed"],
+    "recap_contains": "The last turn failed.",
+    "recap_generated": false,
     "db_kinds": ["user_msg", "system_note"]
   }
 }

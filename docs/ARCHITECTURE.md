@@ -103,7 +103,12 @@ sits behind `src/daemon/guest/` and implements this explicit contract:
 2. **Durable block truth + live deltas:** map structured events into Marlin's
    append-only SQLite blocks and ephemeral live channels (streaming text,
    thinking, tool activity). Oversized lines (up to 64 MiB) are assembled
-   intact (`guest/shared.zig` `takeEventLine`).
+   intact (`guest/shared.zig` `takeEventLine`). When resuming a saved thread
+   for a prompt or `/compact`, Marlin requests `excludeTurns = true`. Codex
+   retains its thread context and Marlin renders its own block log. The
+   resume response stays small even when the full transcript exceeds the
+   line limit. Only an explicit missing-rollout error for the requested ID
+   lets Marlin replace the thread. Other errors preserve the saved ID.
 3. **Resilience & control:** interrupt, pause/resume, kept turns across
    `/reboot` (`keeper.zig` / `kept.zig`), runtime ceilings (`/runtime`),
    `/effort`, `/compact` (where the vendor supports it), and live mid-turn
@@ -1838,9 +1843,12 @@ lifecycle.
 Idle recaps: the TUI requests a recap after three minutes without transcript
 changes or user input following turn completion. A bounded daemon worker makes
 one tool-free summarization request, using the compaction model or a native
-session/default model. Recaps are cached by session and transcript sequence
-(up to 64 entries per daemon lifetime), kept outside the block log and model
-context, and discarded if work resumes before the result arrives. Provider
+session/default model. For a failed turn, Marlin skips the model and
+reports the failure with the latest request from that turn when available.
+Earlier answers and partial results are excluded. Recaps are cached by
+session and transcript sequence (up to 64 entries per daemon lifetime),
+kept outside the block log and model context, and discarded if work
+resumes before the result arrives. Provider
 failure or unavailable native credentials falls back to a labeled last-exchange
 excerpt. Recaps appear as local transcript notes and remain in scrollback when
 the next turn starts. Escape retains its normal Vim behavior. Old daemons

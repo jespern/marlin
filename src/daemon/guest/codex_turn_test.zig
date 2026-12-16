@@ -187,6 +187,18 @@ test "Git defaults and saved project roots select the vendor sandbox on fresh an
         \\        result = {"account": {"type": "chatgpt"}}
         \\    elif method in ("thread/start", "thread/resume"):
         \\        assert method == expected["method"]
+        \\        if method == "thread/resume":
+        \\            assert params["threadId"] == "project-thread"
+        \\            if params.get("excludeTurns") is not True:
+        \\                # A long rollout exceeds the event cap in one resume reply.
+        \\                # Stream the synthetic history only on regression.
+        \\                turn = {"text": "x" * (1024 * 1024)}
+        \\                payload = {"thread": {"id": "project-thread", "turns": [turn] * 65}}
+        \\                json.dump({"id": request["id"], "result": payload}, sys.stdout)
+        \\                print(flush=True)
+        \\                continue
+        \\        else:
+        \\            assert "excludeTurns" not in params
         \\        assert params["approvalPolicy"] == expected["approval"]
         \\        if expected["scoped"]:
         \\            assert params["permissions"] == "marlin_project" and params["sandbox"] is None
@@ -566,7 +578,9 @@ test "Codex /compact compacts the saved thread in a turn of its own, and never s
         \\  case "$line" in
         \\    *'"method":"initialize"'*) echo '{"id":1,"result":{}}' ;;
         \\    *'"method":"account/read"'*) echo '{"id":2,"result":{"account":{"type":"chatgpt"}}}' ;;
-        \\    *'"method":"thread/resume"'*) echo '{"id":3,"result":{"thread":{"id":"saved-thread"}}}' ;;
+        \\    *'"method":"thread/resume"'*)
+        \\      case "$line" in *'"excludeTurns":true'*) ;; *) exit 11 ;; esac
+        \\      echo '{"id":3,"result":{"thread":{"id":"saved-thread"}}}' ;;
         \\    *'"method":"thread/start"'*) echo started > thread-started; echo '{"id":3,"result":{"thread":{"id":"new-thread"}}}' ;;
         \\    *'"method":"turn/start"'*) echo prompted > prompted; exit 9 ;;
         \\    *'"method":"thread/compact/start"'*)
@@ -668,4 +682,69 @@ test "failed Codex MCP call shows the error message when result is null" {
     }, .{});
     const item = try std.json.parseFromSliceLeaky(std.json.Value, arena, encoded, .{});
     try std.testing.expectEqualStrings(message, try codex_turn.codexToolBody(arena, item));
+}
+
+test "Codex replaces a missing thread but preserves the id on other resume failures" {
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    const loop = @import("../loop.zig");
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var temp = try @import("../../testing/temp_dir.zig").Dir.initFromProcess(gpa, io, "marlin-codex-resume");
+    defer temp.deinit();
+    const script =
+        \\#!/usr/bin/env python3
+        \\import json, sys
+        \\for line in sys.stdin:
+        \\    request = json.loads(line)
+        \\    method = request["method"]
+        \\    if method == "initialized":
+        \\        continue
+        \\    response = {"id": request["id"], "result": {}}
+        \\    if method == "account/read":
+        \\        response["result"] = {"account": {"type": "chatgpt"}}
+        \\    elif method == "thread/resume":
+        \\        assert request["params"]["excludeTurns"] is True
+        \\        thread = request["params"]["threadId"]
+        \\        message = "no rollout found for thread id missing" if thread == "missing" else "unexpected option"
+        \\        response = {"id": request["id"], "error": {"code": -32600, "message": message}}
+        \\    elif method == "thread/start":
+        \\        response["result"] = {"thread": {"id": "replacement"}}
+        \\    elif method == "turn/start":
+        \\        assert request["params"]["threadId"] == "replacement"
+        \\        response["result"] = {"turn": {"id": "turn"}}
+        \\    print(json.dumps(response), flush=True)
+        \\    if method == "turn/start":
+        \\        print(json.dumps({"method":"item/completed", "params":{"item":{"id":"answer","type":"agentMessage","text":"OK","phase":"final_answer"}}}), flush=True)
+        \\        print(json.dumps({"method":"turn/completed","params":{"turn":{"id":"turn","status":"completed"}}}), flush=True)
+    ;
+    const peer = try std.fs.path.joinZ(gpa, &.{ temp.path, "peer" });
+    defer gpa.free(peer);
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = peer, .data = script });
+    _ = std.c.chmod(peer, 0o755);
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    try env.put(codex.binary_env, peer);
+    try env.put("PATH", "/usr/bin:/bin");
+    var store = try Store.open(gpa, null);
+    defer store.close();
+    for ([_][]const u8{ "existing", "missing" }, 1..) |saved, sid| {
+        try store.createSession(sid, 0, temp.path, "codex/default", .auto);
+        try store.setCodexThreadId(sid, saved);
+        const result = loop.runTurn(gpa, io, &store, .{
+            .session_id = sid,
+            .cwd = temp.path,
+            .endpoint = .{ .url = "", .bearer = null, .model = "default", .backend = .{ .guest = .codex } },
+            .cfg = config.defaults(),
+            .tool_environ = &env,
+        }, "continue", &.{});
+        defer if (result) |answer| gpa.free(answer.text) else |_| {};
+        if (sid == 1) {
+            try std.testing.expectError(error.DelegateFailed, result);
+        } else {
+            try std.testing.expectEqualStrings("OK", (try result).text);
+        }
+        const id = (try store.getCodexThreadId(sid)).?;
+        defer gpa.free(id);
+        try std.testing.expectEqualStrings(if (sid == 1) saved else "replacement", id);
+    }
 }
