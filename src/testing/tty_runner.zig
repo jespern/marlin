@@ -416,7 +416,7 @@ fn scenarioToolApprovalApproveAndDeny(ctx: *const Context) !void {
 
 /// 6. Transcript-driven daily flow (2,925 steers across 63 sessions):
 /// exercises all queued-message behaviors live in a real PTY:
-/// - pinned at top with shortcut hint, dissipates on delivery
+/// - inline below the active prompt with shortcut hint, dissipates on delivery
 /// - Ctrl+X cancels without filling the composer
 /// - Up pulls back to edit without duplicate
 /// - switching tabs while a queued steer completes never ghost-reappears
@@ -484,11 +484,15 @@ fn scenarioMidturnSteerEditAndInterrupt(ctx: *const Context) !void {
     try term.sendKey(.enter, .{});
     try sb.waitForGateReady("turn1", default_timeout_ms);
 
-    // Queue a message, verify it pins at top with hint, and cancel via Ctrl+X.
+    // Queue a message, verify it follows the prompt, and cancel via Ctrl+X.
     try term.sendText("drop me with ctrl-x");
     try term.sendKey(.enter, .{});
-    try term.waitForTopRowsContain(8, "Queued", default_timeout_ms);
-    try term.waitForTopRowsContain(8, "drop me with ctrl-x", default_timeout_ms);
+    try term.waitForAll(&.{ "Queued", "drop me with ctrl-x", "Ctrl+X cancel" }, default_timeout_ms);
+    const screen = try term.screenText(ctx.gpa);
+    defer ctx.gpa.free(screen);
+    const prompt = std.mem.indexOf(u8, screen, "start long work") orelse return error.MissingPrompt;
+    const queued = std.mem.indexOf(u8, screen, "Queued") orelse return error.MissingQueued;
+    if (queued <= prompt) return error.PrematurelyPinnedQueue;
     _ = try countSessions(&sb);
     try term.sendKey(.key_x, .{ .ctrl = true });
     try term.waitForAbsent("drop me with ctrl-x", default_timeout_ms);
@@ -504,14 +508,14 @@ fn scenarioMidturnSteerEditAndInterrupt(ctx: *const Context) !void {
     // Queue a steer, press Up in empty composer to edit it, and re-submit.
     try term.sendText("initial draft steer");
     try term.sendKey(.enter, .{});
-    try term.waitForTopRowsContain(8, "initial draft steer", default_timeout_ms);
+    try term.waitForAll(&.{ "Queued", "initial draft steer" }, default_timeout_ms);
     _ = try countSessions(&sb);
     try term.sendKey(.arrow_up, .{});
     try term.waitForAbsent("Queued", default_timeout_ms);
     try term.sendKey(.key_u, .{ .ctrl = true });
     try term.sendText("edited steer message");
     try term.sendKey(.enter, .{});
-    try term.waitForTopRowsContain(8, "edited steer message", default_timeout_ms);
+    try term.waitForAll(&.{ "Queued", "edited steer message" }, default_timeout_ms);
 
     // Switch away to tab 2, let turn 1 consume the steer and finish, then switch
     // back to tab 1: the delivered steer must NOT ghost-reappear as Queued.
@@ -528,7 +532,7 @@ fn scenarioMidturnSteerEditAndInterrupt(ctx: *const Context) !void {
     try sb.waitForGateReady("turn2", default_timeout_ms);
     try term.sendText("urgent preempt message");
     try term.sendKey(.enter, .{ .ctrl = true });
-    try term.waitForTopRowsContain(8, "Sending now", default_timeout_ms);
+    try term.waitForText("Sending now", default_timeout_ms);
     try sb.releaseGate("turn2");
     try term.waitForAll(&.{ "urgent reply landed", "idle · local/testing" }, default_timeout_ms);
 

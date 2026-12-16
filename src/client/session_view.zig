@@ -107,7 +107,7 @@ pub const PlanItemOwned = struct {
     duration_ms: u64 = 0,
 };
 
-/// A queued mid-turn steering input shown pinned at the top of the viewport.
+/// A queued mid-turn steering input shown inline until it reaches the top.
 pub const QueuedEntry = layout.QueuedEntry;
 
 pub fn hasUnfinishedPlan(items: anytype) bool {
@@ -143,7 +143,7 @@ pub const SessionView = struct {
     /// scrollback so pagination, selection and copy retain their coordinates.
     outside_prompt: ?RenderBlock = null,
     prompt_layout: LayoutCache = .{},
-    /// Live queued inputs pinned at the top of the viewport until delivered.
+    /// Live queued inputs, separate from the durable transcript until delivered.
     queued: std.ArrayList(QueuedEntry) = .empty,
     delta: std.ArrayList(u8) = .empty,
     reasoning_delta: std.ArrayList(u8) = .empty,

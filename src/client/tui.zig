@@ -299,49 +299,49 @@ pub fn replaceQueuedEntries(
     entries: *std.ArrayList(layout_mod.QueuedEntry),
     items: []const proto.QueuedInput,
     last_seq: u64,
+    stream_rows: usize,
     now_ms: i64,
 ) void {
-    const claimed = gpa.alloc(bool, items.len) catch return;
-    defer gpa.free(claimed);
-    @memset(claimed, false);
-    const item_immediate = gpa.alloc(bool, items.len) catch return;
-    defer gpa.free(item_immediate);
-    @memset(item_immediate, false);
-
-    var i: usize = 0;
-    while (i < entries.items.len) {
-        const entry = &entries.items[i];
-        var listed = false;
-        if (entry.id != 0) {
-            listed = true;
-            if (entry.immediate) {
-                for (items, item_immediate) |item, *imm| {
-                    if (item.id == entry.id) {
-                        imm.* = true;
-                        break;
-                    }
-                }
+    // Match by daemon id first. Only the remaining slots can acknowledge
+    // optimistic echoes, including repeated messages with identical text.
+    const Position = struct {
+        anchor: layout_mod.QueuedEntry.Anchor,
+        timestamp_ms: i64,
+        immediate: bool,
+    };
+    const positions = gpa.alloc(?Position, items.len) catch return;
+    defer gpa.free(positions);
+    @memset(positions, null);
+    for ([_]bool{ false, true }) |optimistic| {
+        var i: usize = 0;
+        while (i < entries.items.len) {
+            const entry = &entries.items[i];
+            if ((entry.id == 0) != optimistic) {
+                i += 1;
+                continue;
             }
-        } else {
-            for (items, claimed, item_immediate) |item, *taken, *imm| {
-                if (!taken.* and entry.image_count == item.input.attachments.len and
-                    std.mem.eql(u8, entry.text, queuedText(item.input)))
-                {
-                    taken.* = true;
-                    if (entry.immediate) imm.* = true;
-                    listed = true;
-                    break;
-                }
+            for (items, positions) |item, *pos| {
+                if (pos.* != null) continue;
+                if (optimistic) {
+                    if (entry.image_count != item.input.attachments.len or
+                        !std.mem.eql(u8, entry.text, queuedText(item.input))) continue;
+                } else if (item.id != entry.id) continue;
+                pos.* = .{ .anchor = entry.anchor, .timestamp_ms = entry.timestamp_ms, .immediate = entry.immediate };
+                break;
+            } else if (optimistic) {
+                i += 1;
+                continue;
             }
+            entry.deinit(gpa);
+            _ = entries.orderedRemove(i);
         }
-        if (!listed) {
-            i += 1;
-            continue;
-        }
-        entry.deinit(gpa);
-        _ = entries.orderedRemove(i);
     }
-    for (items, item_immediate) |item, imm| {
+    for (items, positions) |item, position| {
+        const pos = position orelse Position{
+            .anchor = .{ .seq = last_seq, .stream_rows = stream_rows },
+            .timestamp_ms = now_ms,
+            .immediate = false,
+        };
         const text = gpa.dupe(u8, queuedText(item.input)) catch return;
         const label = if (item.input.from) |from|
             gpa.dupe(u8, from) catch {
@@ -365,9 +365,10 @@ pub fn replaceQueuedEntries(
             .image_count = item.input.attachments.len,
             .from_agent = item.input.from != null,
             .sent = item.sent,
-            .immediate = imm,
+            .immediate = pos.immediate,
+            .anchor = pos.anchor,
             .after_seq = last_seq,
-            .timestamp_ms = now_ms,
+            .timestamp_ms = pos.timestamp_ms,
         }) catch {
             gpa.free(text);
             gpa.free(label);
@@ -2579,6 +2580,7 @@ pub const App = struct {
             .image_count = image_count,
             .immediate = immediate,
             .after_seq = self.view.last_seq,
+            .anchor = .{ .seq = self.view.last_seq, .stream_rows = self.view.stream_layout_cache.shown_rows },
             .timestamp_ms = nowWallMs(self.io),
         };
         const res = if (immediate)
@@ -2593,7 +2595,7 @@ pub const App = struct {
 
     pub fn applyQueued(self: *App, sid: u64, items: []const proto.QueuedInput) void {
         const view = if (sid == self.view.sid) &self.view else self.saved_views.get(sid) orelse return;
-        replaceQueuedEntries(self.gpa, &view.queued, items, view.last_seq, nowWallMs(self.io));
+        replaceQueuedEntries(self.gpa, &view.queued, items, view.last_seq, view.stream_layout_cache.shown_rows, nowWallMs(self.io));
         // Its answer was lost (a reconnect) and the entry is gone: Up is free.
         if (self.unqueue_pending.sid == sid and !queueHas(items, self.unqueue_pending.queue_id))
             self.unqueue_pending = .{};
@@ -4988,6 +4990,7 @@ pub fn transcriptView(app: *App) Transcript {
     return .{
         .io = app.io,
         .blocks = app.view.blocks.items,
+        .queued = if (shell_tab.active(app) or app.view.history_has_newer) &.{} else app.view.queued.items,
         .show_tool_transcript = app.view.show_tool_transcript,
         .state = app.view.state,
         .layout_epoch = app.view.layout_epoch,

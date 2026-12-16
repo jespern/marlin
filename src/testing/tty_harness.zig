@@ -414,36 +414,6 @@ pub const PtyTerm = struct {
         }
     }
 
-    /// Wait until the screen contains `needle` in one of the first `max_rows`
-    /// rows below the tab bar (used to verify pinned prompts/queued banners).
-    pub fn waitForTopRowsContain(self: *PtyTerm, max_rows: usize, needle: []const u8, timeout_ms: u32) !void {
-        const deadline_ns = Io.Timestamp.now(self.io, .awake).nanoseconds +
-            @as(i96, timeout_ms) * std.time.ns_per_ms;
-        self.mutex.lockUncancelable(self.io);
-        defer self.mutex.unlock(self.io);
-        while (true) {
-            const screen = try self.screenTextLocked(self.gpa);
-            defer self.gpa.free(screen);
-            var it = std.mem.splitScalar(u8, screen, '\n');
-            var i: usize = 0;
-            while (it.next()) |line| : (i += 1) {
-                if (i >= max_rows) break;
-                if (std.mem.indexOf(u8, line, needle) != null) return;
-            }
-            if (self.exited) {
-                self.dumpScreenLocked(needle);
-                return error.ProcessExited;
-            }
-            const now_ns = Io.Timestamp.now(self.io, .awake).nanoseconds;
-            if (now_ns >= deadline_ns) {
-                self.dumpScreenLocked(needle);
-                return error.WaitTimedOut;
-            }
-            const rem_ms: u64 = @intCast(@max(@divTrunc(deadline_ns - now_ns, std.time.ns_per_ms), 1));
-            self.cond.waitTimeout(self.io, &self.mutex, .{ .duration = .{ .raw = .fromMilliseconds(@intCast(@min(rem_ms, 500))), .clock = .awake } }) catch {};
-        }
-    }
-
     pub fn waitForExit(self: *PtyTerm, timeout_ms: u32) !shell_pty.Status {
         const deadline_ns = Io.Timestamp.now(self.io, .awake).nanoseconds +
             @as(i96, timeout_ms) * std.time.ns_per_ms;

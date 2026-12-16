@@ -1588,8 +1588,12 @@ lifecycle.
   grapheme boundaries. Up/Down navigation follows the same display rows.
 - **Scrollback**: virtual list over the block log. While following the bottom
   of a running turn, the initiating user prompt scrolls normally until it
-  reaches the top, then stays there above the growing live tail. Scrolling up
-  restores ordinary contiguous scrollback. While reading above the bottom,
+  reaches the top, then stays there above the growing live tail. Queued
+  inputs follow the same rule below the active prompt. Each appears where
+  the client first saw it, including partway through a streamed reply.
+  Queue refreshes preserve this position. Delivery replaces the transient
+  card with the recorded input at the point the agent received it. Scrolling
+  up restores ordinary contiguous scrollback. While reading above the bottom,
   the first visible row stays fixed as live output/activity rows grow or shrink,
   including when composer or plan height changes the available viewport.
   At the client history-window limit, new output stays in the daemon's log

@@ -83,6 +83,8 @@ pub const LayoutCache = struct {
 /// frames simply append their ephemeral lines. This keeps frame cost O(1)
 /// with respect to even a very large active turn.
 pub const TailLayoutCache = struct {
+    /// End row for each block in the tail. Folded groups share a boundary.
+    block_ends: []usize = &.{},
     arena_state: ?*std.heap.ArenaAllocator = null,
     lines: std.ArrayList(Line) = .empty,
     start: usize = 0,
@@ -125,6 +127,7 @@ pub const TailLayoutCache = struct {
 /// shows only once every complete row is revealed, so text never appears
 /// out of order.
 pub const StreamLayoutCache = struct {
+    shown_rows: usize = 0,
     arena_state: ?*std.heap.ArenaAllocator = null,
     /// Settled Markdown rows.
     lines: std.ArrayList(Line) = .empty,
@@ -420,11 +423,19 @@ pub const RenderBlock = struct {
 
 pub const ImageRef = struct { hash: []u8 };
 
-/// A queued mid-turn steering input shown pinned at the top of the viewport
-/// until the agent consumes it (or the user edits/cancels it). Kept separate
-/// from durable `blocks` so queued messages never scroll away with output and
-/// dissipate cleanly once delivered.
+/// Transient until the daemon records the delivered input. Keep the visual
+/// position independent of the replay frontier, which advances on refresh.
 pub const QueuedEntry = struct {
+    pub const Anchor = struct {
+        seq: u64,
+        stream_rows: usize,
+
+        fn before(_: void, a: QueuedEntry, b: QueuedEntry) bool {
+            if (a.anchor.seq != b.anchor.seq) return a.anchor.seq < b.anchor.seq;
+            return a.anchor.stream_rows < b.anchor.stream_rows;
+        }
+    };
+    anchor: Anchor = .{ .seq = 0, .stream_rows = 0 },
     /// Daemon queue id (`proto.QueuedInput.id`); 0 while awaiting daemon echo.
     id: u64 = 0,
     /// Client input request_id while awaiting `.ok`/`.err`; 0 once acked.
@@ -787,8 +798,7 @@ pub fn wrapPromptCard(
     return wrapInputCard(arena, lines, text, width, false, "");
 }
 
-/// Format pinned queued messages for the top of the viewport. Bounded to
-/// `max_rows` so long queues never crowd out the live transcript below.
+/// One queue card for adjacent inputs. Only the pinned copy is height limited.
 pub fn layoutQueuedLines(
     arena: std.mem.Allocator,
     queued: []const QueuedEntry,
@@ -2212,6 +2222,7 @@ pub const QuestionView = struct {
 pub const Transcript = struct {
     io: Io,
     blocks: []const RenderBlock,
+    queued: []const QueuedEntry = &.{},
     show_tool_transcript: bool,
     state: proto.SessionState,
     /// Inline images; null draws labels only (no Kitty graphics).
@@ -2502,6 +2513,20 @@ pub fn layoutBlockRange(
     last_tool_label: *[]const u8,
     allow_fold: bool,
 ) !void {
+    return layoutIndexedRange(alloc, transcript, lines, start, end, w, last_tool_label, allow_fold, &.{});
+}
+
+fn layoutIndexedRange(
+    alloc: std.mem.Allocator,
+    transcript: *const Transcript,
+    lines: *std.ArrayList(Line),
+    start: usize,
+    end: usize,
+    w: usize,
+    last_tool_label: *[]const u8,
+    allow_fold: bool,
+    block_ends: []usize,
+) !void {
     // A corrupt or unexpectedly pathological transcript must degrade to a
     // visible truncation, never an unbounded allocation loop in the TUI.
     const max_layout_steps = (end - start) *| 2 +| 1_024;
@@ -2525,6 +2550,10 @@ pub fn layoutBlockRange(
         layout_steps += 1;
         const rb = transcript.blocks[block_idx];
         const block_start = lines.items.len;
+        const first_block = block_idx;
+        defer if (block_ends.len != 0) {
+            @memset(block_ends[first_block - start .. @min(block_idx + 1, end) - start], lines.items.len);
+        };
         defer stampOutputLines(lines.items[block_start..], rb.timestamp_ms);
         if (!transcript.show_tool_transcript and !transcript.guest and rb.kind == .tool_call) {
             const blocks_all = transcript.blocks;
@@ -3091,6 +3120,69 @@ pub const LineView = struct {
     count: usize = 0,
     total_len: usize = 0,
 
+    cards: []const QueueCard = &.{},
+    queued: []const QueuedEntry = &.{},
+
+    /// Inline inserts reference frame memory only. Neither cached lines nor
+    /// durable blocks hold pointers into the replaceable daemon queue.
+    pub const QueueCard = struct {
+        start: usize,
+        header: usize,
+        body_rows: usize,
+        rows: []const Line,
+        count: usize,
+    };
+
+    fn insertQueued(self: *LineView, arena: std.mem.Allocator, t: *const Transcript, w: usize, tail_start: usize, stream_start: usize) !void {
+        const entries = try arena.dupe(QueuedEntry, t.queued);
+        std.sort.insertion(QueuedEntry, entries, {}, QueuedEntry.Anchor.before);
+        const tail = t.tail_layout_cache;
+        var cards_list: std.ArrayList(QueueCard) = .empty;
+        var added: usize = 0;
+        var block_index = tail.start;
+        // A queue snapshot may arrive before the first prompt on attach.
+        if (block_index < tail.end and t.blocks[block_index].kind == .user_msg) block_index += 1;
+        var i: usize = 0;
+        while (i < entries.len) {
+            const anchor = entries[i].anchor;
+            var end = i + 1;
+            while (end < entries.len and std.meta.eql(entries[end].anchor, anchor)) end += 1;
+            // Keep the card after what was visible at submit time, even
+            // while the same answer continues streaming below it.
+            while (block_index < tail.end and t.blocks[block_index].seq <= anchor.seq) block_index += 1;
+            var pos = tail_start + tail.lines.items.len;
+            if (block_index < tail.end) {
+                const offset = block_index - tail.start;
+                const prev = if (offset > 0) tail.block_ends[offset - 1] else 0;
+                pos = tail_start + @min(prev, tail.lines.items.len);
+                const next = t.blocks[block_index];
+                if (anchor.stream_rows > 0 and (next.kind == .assistant_msg or next.kind == .reasoning))
+                    pos = @min(tail_start + @min(tail.block_ends[offset], tail.lines.items.len), pos + 1 + anchor.stream_rows);
+            } else if (anchor.stream_rows > 0) {
+                pos = stream_start + @min(anchor.stream_rows, t.stream_layout_cache.shown_rows);
+            }
+            var card = try layoutQueuedLines(arena, entries[i..end], w, max_layout_lines);
+            const body_rows = card.items.len - 2; // header and bottom padding
+            const before = pos > 0 and !isPlainBlank(self.at(pos - 1));
+            const after = pos < self.len() and !isPlainBlank(self.at(pos));
+            if (before) try card.insert(arena, 0, plain_blank_line[0]);
+            if (after) try card.append(arena, plain_blank_line[0]);
+            try resolveLineLinks(arena, card.items);
+            try cards_list.append(arena, .{
+                .start = pos + added,
+                .header = pos + added + @as(usize, @intFromBool(before)),
+                .body_rows = body_rows,
+                .rows = card.items,
+                .count = end - i,
+            });
+            added += card.items.len;
+            i = end;
+        }
+        self.queued = entries;
+        self.cards = cards_list.items;
+        self.total_len += added;
+    }
+
     pub const empty: LineView = .{};
 
     pub fn push(self: *LineView, slice: []const Line) void {
@@ -3106,6 +3198,11 @@ pub const LineView = struct {
 
     pub fn at(self: LineView, index: usize) Line {
         var remaining = index;
+        for (self.cards) |card| {
+            if (index < card.start) break;
+            if (index - card.start < card.rows.len) return card.rows[index - card.start];
+            remaining -= card.rows.len;
+        }
         for (self.segments[0..self.count]) |seg| {
             if (remaining < seg.len) return seg[remaining];
             remaining -= seg.len;
@@ -3114,15 +3211,17 @@ pub const LineView = struct {
     }
 
     pub fn last(self: LineView) ?Line {
-        if (self.count == 0) return null;
-        const seg = self.segments[self.count - 1];
-        return seg[seg.len - 1];
+        return if (self.total_len == 0) null else self.at(self.total_len - 1);
     }
 
     pub fn copyRange(self: LineView, arena: std.mem.Allocator, start: usize, end: usize) ![]Line {
         const clamped_end = @min(end, self.total_len);
         if (start >= clamped_end) return &.{};
         const out = try arena.alloc(Line, clamped_end - start);
+        if (self.cards.len != 0) {
+            for (out, start..) |*row, index| row.* = self.at(index);
+            return out;
+        }
         var out_idx: usize = 0;
         var pos: usize = 0;
         for (self.segments[0..self.count]) |seg| {
@@ -3141,12 +3240,7 @@ pub const LineView = struct {
     }
 
     pub fn toArrayList(self: LineView, arena: std.mem.Allocator) !std.ArrayList(Line) {
-        var out: std.ArrayList(Line) = .empty;
-        try out.ensureTotalCapacity(arena, self.total_len);
-        for (self.segments[0..self.count]) |seg| {
-            out.appendSliceAssumeCapacity(seg);
-        }
-        return out;
+        return .fromOwnedSlice(try self.copyRange(arena, 0, self.total_len));
     }
 };
 
@@ -3220,7 +3314,9 @@ pub fn layoutView(
         if (tail_cache.start < tail_cache.end) {
             const tail_alloc = try tail_cache.allocator(gpa);
             var label_state = cache.label_state;
-            try layoutBlockRange(tail_alloc, transcript, &tail_cache.lines, tail_cache.start, tail_cache.end, w, &label_state, true);
+            tail_cache.block_ends = try tail_alloc.alloc(usize, tail_cache.end - tail_cache.start);
+            @memset(tail_cache.block_ends, max_layout_lines);
+            try layoutIndexedRange(tail_alloc, transcript, &tail_cache.lines, tail_cache.start, tail_cache.end, w, &label_state, true, tail_cache.block_ends);
             try resolveLineLinks(tail_alloc, tail_cache.lines.items);
         }
     }
@@ -3230,11 +3326,14 @@ pub fn layoutView(
     // boundaries, so the seam is always a section start, never mid-group.
     if (rangeSeamNeedsBlank(cache.lines.items, tail_cache.lines.items))
         view.push(&resolved_blank_line);
+    const tail_start = view.len();
     view.push(tail_cache.lines.items);
 
     const prefix_last = view.last();
     var ephemeral: std.ArrayList(Line) = .empty;
     const live_timestamp: ?i64 = if (transcript.phase_started_ms > 0) transcript.phase_started_ms else if (transcript.turn_started_ms > 0) transcript.turn_started_ms else if (transcript.blocks.len > 0) transcript.blocks[transcript.blocks.len - 1].timestamp_ms else null;
+    var stream_start = view.len();
+    transcript.stream_layout_cache.shown_rows = 0;
     // Live thinking follows the latest few wrapped lines. Expanded transcripts
     // expose the full stream, just as they do for completed reasoning.
     if (transcript.reasoning_delta.len > 0) {
@@ -3251,7 +3350,9 @@ pub fn layoutView(
         defer stampOutputLines(ephemeral.items[first..], live_timestamp);
         try blankLineAfter(arena, prefix_last, &ephemeral);
         try transcript.stream_layout_cache.updateIn(gpa, transcript.delta, w, transcript.cwd);
+        stream_start += ephemeral.items.len;
         try transcript.stream_layout_cache.appendTo(arena, &ephemeral, transcript.stream_reveal_rows);
+        transcript.stream_layout_cache.shown_rows = view.len() + ephemeral.items.len - stream_start;
     } else if (transcript.state == .running and transcript.show_working_ticker and
         (transcript.reasoning_delta.len == 0 or transcript.guest_activity.len > 0))
     {
@@ -3339,6 +3440,8 @@ pub fn layoutView(
         }
         view.push(transcript.extra_lines);
     }
+    if (transcript.queued.len > 0 and w >= 12)
+        try view.insertQueued(arena, transcript, w, tail_start, stream_start);
     return view;
 }
 

@@ -1064,18 +1064,33 @@ pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
     else
         try app.view.outsidePromptLines(app.gpa, w);
     const pin_prompt = prompt_lines.len > 0;
-    const total_pinned_budget = if (has_queued)
-        @min(@as(usize, 14), @min(h / 2, view_h / 2))
-    else
-        pinned_budget;
+    // A queued card joins the sticky prompt only once its own header
+    // reaches the first available body row. Scrolling up restores the
+    // original contiguous rows for reading and selection.
+    const queue_budget = @min(@as(usize, 14), @min(h / 2, view_h / 2));
+    var pin_count: usize = 0;
+    var queued_end_abs: usize = 0;
+    const prompt_limit = if (pin_prompt) @min(prompt_lines.len, pinned_budget - 1) else 0;
+    // If there is no room for a three-row prompt and a queued card,
+    // keep the pending message and its controls visible.
+    const shared_limit = if (queue_budget >= 7) @min(prompt_limit, queue_budget - 4) else 0;
+    if (app.view.scroll_up == 0 and queue_budget >= 4) {
+        var pinned_height = prompt_limit + @intFromBool(pin_prompt);
+        var queue_body: usize = 0;
+        for (lines.cards) |card| {
+            if (card.header + view_h > total + pinned_height) break;
+            pin_count += card.count;
+            queued_end_abs = card.start + card.rows.len;
+            // Pinned entries share one header, bottom padding and separator.
+            queue_body += card.body_rows;
+            pinned_height = @min(queue_budget, shared_limit + queue_body + 3);
+        }
+    }
 
     var prompt_rows: usize = 0;
     var prompt_end_abs: usize = 0;
-    if (pin_prompt) {
-        const max_prompt_rows = if (has_queued and total_pinned_budget > 4)
-            @min(pinned_budget - 1, total_pinned_budget - 4)
-        else
-            pinned_budget - 1;
+    const max_prompt_rows = if (pin_count > 0) shared_limit else prompt_limit;
+    if (max_prompt_rows > 0) {
         const displayed_len = @min(prompt_lines.len, max_prompt_rows);
         const truncated = displayed_len < prompt_lines.len;
         const copied_len = displayed_len - @intFromBool(truncated);
@@ -1105,9 +1120,8 @@ pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
     }
 
     var queued_rows: usize = 0;
-    if (has_queued and total_pinned_budget > prompt_rows + 2) {
-        const queued_budget = total_pinned_budget - prompt_rows - 1;
-        const queued_lines = try layout_mod.layoutQueuedLines(arena, app.view.queued.items, w, queued_budget);
+    if (pin_count > 0) {
+        const queued_lines = try layout_mod.layoutQueuedLines(arena, lines.queued[0..pin_count], w, queue_budget - prompt_rows - 1);
         for (queued_lines.items) |ql| {
             try visible.append(arena, .{ .line = ql, .abs_line = prompt_end_abs, .selectable = false });
         }
@@ -1124,12 +1138,7 @@ pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
         });
         const pinned_rows = prompt_rows + queued_rows + 1;
         const body_capacity = view_h -| pinned_rows;
-        const body_first = if (pin_prompt)
-            @max(prompt_end_abs, total -| body_capacity)
-        else blk: {
-            const body_max_scroll = total -| body_capacity;
-            break :blk body_max_scroll -| @min(app.view.scroll_up, body_max_scroll);
-        };
+        const body_first = @max(prompt_end_abs, queued_end_abs, total -| body_capacity);
         const body_end = @min(body_first + body_capacity, total);
         for (body_first..body_end) |abs_line| {
             try visible.append(arena, .{ .line = lines.at(abs_line), .abs_line = abs_line, .selectable = true });
