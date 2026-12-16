@@ -744,6 +744,8 @@ pub const App = struct {
     /// Council detail overlay. The name is owned so daemon cache refreshes do
     /// not invalidate an open detail view.
     council_detail_name: std.ArrayList(u8) = .empty,
+    /// Only plain editor operations can redraw without the transcript.
+    composer_edited: bool = false,
     /// Highlighted row in the command/shortcut autocomplete menu. The menu
     /// itself is derived from editor text and therefore needs no open flag.
     command_selection: usize = 0,
@@ -1895,35 +1897,35 @@ pub const App = struct {
         if (h) |host| host.workspace.focus = host;
     }
 
-    fn workspaceTab(self: *App, index: ?usize, direction: i8) bool {
+    pub fn rootIndices(self: *const App, arena: std.mem.Allocator) ![]const usize {
+        if (self.root_tabs.capacity >= self.sessions.items.len) return self.root_tabs.items;
+        // Retry in temporary storage if the catalog couldn't allocate its index.
+        var roots: std.ArrayList(usize) = .empty;
+        try orderRootTabs(arena, self.sessions.items, &roots);
+        return roots.items;
+    }
+
+    fn cycleWorkspaceTab(self: *App, direction: i8) bool {
         const h = self.host orelse return false;
         if (h.workspace.hosts.items.len < 2) return false;
         var arena = std.heap.ArenaAllocator.init(self.gpa);
         defer arena.deinit();
         const tabs = drawing.tabCandidates(arena.allocator(), self) catch return true;
         if (tabs.len == 0) return true;
-        const selected = if (index) |number| blk: {
-            if (number == 0 or number > tabs.len) {
-                self.setNotice("no tab {d}", .{number});
-                return true;
-            }
-            break :blk number - 1;
-        } else blk: {
-            const current = for (tabs, 0..) |tab, n| {
-                if (tab.active) break n;
-            } else 0;
-            break :blk if (direction > 0) (current + 1) % tabs.len else (current + tabs.len - 1) % tabs.len;
-        };
+        const current = for (tabs, 0..) |tab, n| {
+            if (tab.active) break n;
+        } else 0;
+        const selected = if (direction > 0) (current + 1) % tabs.len else (current + tabs.len - 1) % tabs.len;
         const tab = tabs[selected];
         self.chooseTab(tab.host, tab.sid, tab.local_id);
         return true;
     }
 
     pub fn cycleTab(self: *App, direction: i8) void {
-        if (self.workspaceTab(null, direction)) return;
+        if (self.cycleWorkspaceTab(direction)) return;
         if (self.local.cycle(self, direction)) return;
         const active_root = self.rootSessionId(self.view.sid);
-        const sid = nextRootTabSid(self.sessions.items, active_root, direction) orelse return;
+        const sid = nextRootTabSid(self, active_root, direction) orelse return;
         self.switchSession(sid, true) catch self.setNotice("could not switch tab", .{});
     }
 
@@ -1931,22 +1933,34 @@ pub const App = struct {
     /// order (1-based), from any mode. From a focused child
     /// this also jumps to its own root (the highlighted tab).
     pub fn jumpToTab(self: *App, index: usize) void {
-        if (self.workspaceTab(index, 0)) return;
-        if (self.local.catalog.len != 0) {
-            var roots: usize = 0;
-            for (self.sessions.items) |*session| {
-                if (session.parent_sid == null and session.kind == .root) roots += 1;
+        if (index == 0) return self.setNotice("no tab {d}", .{index});
+        var arena = std.heap.ArenaAllocator.init(self.gpa);
+        defer arena.deinit();
+        var number = index;
+        const hosts = if (self.host) |h| h.workspace.hosts.items else &.{};
+        if (hosts.len > 1) {
+            for (hosts) |host| {
+                const roots = host.app.rootIndices(arena.allocator()) catch return;
+                // The strip reserves one placeholder for a host without a catalog.
+                if (number <= @max(roots.len, 1)) {
+                    const sid = rootTabSidAtIndex(&host.app, roots, number) orelse host.app.view.sid;
+                    return self.chooseTab(host, sid, null);
+                }
+                number -= @max(roots.len, 1);
             }
-            if (roots == 0 and index == 1) return self.local.leave(self);
-            const n = index -| @max(roots, 1);
-            if (n > 0 and n <= self.local.catalog.len) return self.local.select(self, self.local.catalog[n - 1].shell_id);
+        } else {
+            const roots = self.rootIndices(arena.allocator()) catch return;
+            if (rootTabSidAtIndex(self, roots, number)) |sid| {
+                self.local.leave(self);
+                self.switchSession(sid, true) catch self.setNotice("could not switch tab", .{});
+                return;
+            }
+            if (roots.len == 0 and number == 1 and self.local.catalog.len != 0) return self.local.leave(self);
+            number -|= @max(roots.len, 1);
         }
-        const sid = rootTabSidAtIndex(self.sessions.items, index) orelse {
-            self.setNotice("no tab {d}", .{index});
-            return;
-        };
-        self.local.leave(self);
-        self.switchSession(sid, true) catch self.setNotice("could not switch tab", .{});
+        if (number > 0 and number <= self.local.catalog.len)
+            return self.local.select(self, self.local.catalog[number - 1].shell_id);
+        self.setNotice("no tab {d}", .{index});
     }
 
     /// Ngt: jump to the Nth most-recent session (1 = current top of the
@@ -5274,34 +5288,20 @@ fn rootTabPrecedes(a: *const SessionSummary, b: *const SessionSummary) bool {
 
 /// Return the adjacent root in the tab strip's order, wrapping
 /// at either edge. Child sessions never become standalone keyboard targets.
-pub fn nextRootTabSid(sessions: []const SessionSummary, active_sid: u64, direction: i8) ?u64 {
-    var first: ?*const SessionSummary = null;
-    var last: ?*const SessionSummary = null;
-    var active: ?*const SessionSummary = null;
-
-    for (sessions) |*session| {
-        if (session.parent_sid != null or session.kind != .root) continue;
-        if (first == null or rootTabPrecedes(session, first.?)) first = session;
-        if (last == null or rootTabPrecedes(last.?, session)) last = session;
-        if (session.sid == active_sid) active = session;
+pub fn nextRootTabSid(app: *const App, active_sid: u64, direction: i8) ?u64 {
+    var arena = std.heap.ArenaAllocator.init(app.gpa);
+    defer arena.deinit();
+    const roots = app.rootIndices(arena.allocator()) catch return null;
+    if (roots.len == 0) return null;
+    for (roots, 0..) |i, n| {
+        if (app.sessions.items[i].sid != active_sid) continue;
+        const next = if (direction < 0) (n + roots.len - 1) % roots.len else (n + 1) % roots.len;
+        return app.sessions.items[roots[next]].sid;
     }
-    const current = active orelse return if (direction < 0) (last orelse return null).sid else (first orelse return null).sid;
-
-    var adjacent: ?*const SessionSummary = null;
-    for (sessions) |*session| {
-        if (session.parent_sid != null or session.kind != .root or session.sid == current.sid) continue;
-        if (direction < 0) {
-            if (rootTabPrecedes(session, current) and
-                (adjacent == null or rootTabPrecedes(adjacent.?, session))) adjacent = session;
-        } else {
-            if (rootTabPrecedes(current, session) and
-                (adjacent == null or rootTabPrecedes(session, adjacent.?))) adjacent = session;
-        }
-    }
-    return if (adjacent) |session| session.sid else if (direction < 0) last.?.sid else first.?.sid;
+    return app.sessions.items[if (direction < 0) roots[roots.len - 1] else roots[0]].sid;
 }
 
-pub fn orderRootTabs(gpa: std.mem.Allocator, sessions: []const SessionSummary, roots: *std.ArrayList(usize)) !void {
+fn orderRootTabs(gpa: std.mem.Allocator, sessions: []const SessionSummary, roots: *std.ArrayList(usize)) !void {
     roots.clearRetainingCapacity();
     try roots.ensureTotalCapacity(gpa, sessions.len);
     for (sessions, 0..) |*session, i| {
@@ -5354,23 +5354,10 @@ pub fn tabPositionAfterMove(order: []const u64, sid: u64, before: ?u64) usize {
     return position;
 }
 
-/// The Nth root tab (1-based) in the same order the strip renders:
-/// rootTabPrecedes over root sessions. Null when index is 0 or off the end.
-pub fn rootTabSidAtIndex(sessions: []const SessionSummary, index: usize) ?u64 {
-    if (index == 0) return null;
-    for (sessions) |*candidate| {
-        if (candidate.parent_sid != null or candidate.kind != .root) continue;
-        var preceding: usize = 0;
-        for (sessions) |*other| {
-            if (other.parent_sid != null or other.kind != .root or other == candidate) continue;
-            if (rootTabPrecedes(other, candidate)) {
-                preceding += 1;
-                if (preceding >= index) break;
-            }
-        }
-        if (preceding == index - 1) return candidate.sid;
-    }
-    return null;
+/// One-based position in this host's tab strip.
+pub fn rootTabSidAtIndex(app: *const App, roots: []const usize, index: usize) ?u64 {
+    if (index == 0 or index > roots.len) return null;
+    return app.sessions.items[roots[index - 1]].sid;
 }
 
 pub fn terminalTitle(buf: []u8, cwd: []const u8, state: proto.SessionState, spinner_frame: usize) []const u8 {
@@ -6745,6 +6732,11 @@ pub fn run(
         // -- main event loop --
         while (!app.should_quit) {
             const event = try loop.nextEvent();
+            app.composer_edited = false;
+            var edit_rows = if (event == .key_press and app.paste_collect == null and ws.connecting.items.len == 0)
+                drawing.editRows(app, &vx)
+            else
+                0;
             const current = app.host.?;
             try dispatchEvent(app, &vx, &tty, gpa, event, &current.verdicts);
             while (app.paste_collect != null) {
@@ -6755,8 +6747,10 @@ pub fn run(
             // A wakeup is shared. Each host drains only its own queue and
             // applies transport changes to its own pinned App.
             for (ws.hosts.items) |h| {
-                if (h.lines.woken.load(.acquire) and ws.focus == null)
+                if (h.lines.woken.load(.acquire) and ws.focus == null) {
+                    edit_rows = 0;
                     try pumpDaemonLines(&h.app, app, &vx, &tty, gpa, &loop, &h.lines, &h.verdicts);
+                }
                 h.processTransport() catch |err| {
                     if (ws.hosts.items.len == 1) {
                         daemon_disconnect_reason = @errorName(err);
@@ -6765,6 +6759,7 @@ pub fn run(
                 };
             }
             if (ws.focus != null) {
+                edit_rows = 0;
                 app = ws.activate(app);
                 try loop.postEvent(.daemon_ready);
             }
@@ -6858,11 +6853,13 @@ pub fn run(
             try updateTerminalWorkingDirectory(app, writer);
             try updateTerminalProgress(app, writer);
             try flushTerminalNotification(app, writer, frame_arena.allocator());
-            try draw(app, &vx, frame_arena.allocator());
-            try vx.render(writer);
-            screenshot.takePending(app, &vx.screen);
-            if (app.kitty_graphics) shell_tab.showImages(app, writer, frame_arena.allocator()) catch {};
-            if (app.kitty_graphics) app.showTranscriptImages(writer, frame_arena.allocator()) catch {};
+            if (!app.composer_edited or !try drawing.renderEdit(app, &vx, writer, edit_rows)) {
+                try draw(app, &vx, frame_arena.allocator());
+                try vx.render(writer);
+                screenshot.takePending(app, &vx.screen);
+                if (app.kitty_graphics) shell_tab.showImages(app, writer, frame_arena.allocator()) catch {};
+                if (app.kitty_graphics) app.showTranscriptImages(writer, frame_arena.allocator()) catch {};
+            }
             if (app.bell_pending) {
                 app.bell_pending = false;
                 try writer.writeAll("\x07");

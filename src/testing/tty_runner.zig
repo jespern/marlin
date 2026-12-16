@@ -259,9 +259,18 @@ fn scenarioMultilineAndLargePaste(ctx: *const Context) !void {
     try term.waitForAltScreen(true, default_timeout_ms);
     try term.waitForText("testing", default_timeout_ms);
 
-    try term.sendText("line one");
+    try term.sendText("line on");
+    try term.waitForText("line on", default_timeout_ms);
+    try term.sendText("e");
+    try term.waitForText("line one", default_timeout_ms);
     try term.sendKey(.enter, .{ .shift = true });
-    try term.sendText("line two ");
+    try term.sendText("line two");
+    try term.waitForText("line two", default_timeout_ms);
+    try term.sendText("界");
+    try term.waitForText("line two界", default_timeout_ms);
+    try term.sendKey(.backspace, .{});
+    try term.waitForAbsent("界", default_timeout_ms);
+    try term.sendText(" ");
     const big_paste =
         "PASTE_LINE_1: diagnostic log payload padding to exceed chip threshold 0123456789abcdef\n" ++
         "PASTE_LINE_2: diagnostic log payload padding to exceed chip threshold 0123456789abcdef\n" ++

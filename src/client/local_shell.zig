@@ -295,7 +295,6 @@ pub const Tabs = struct {
     pub fn cycle(self: *Tabs, app: *App, direction: i8) bool {
         const tabs = self.catalog;
         if (tabs.len == 0) return false;
-        const sessions = app.sessions.items;
         if (self.state) |state| {
             if (state.shell_id) |id| if (self.indexOf(id)) |i| {
                 if ((direction > 0 and i + 1 < tabs.len) or (direction < 0 and i > 0)) {
@@ -304,11 +303,11 @@ pub const Tabs = struct {
                 }
             };
             self.leave(app);
-            const target = tui.nextRootTabSid(sessions, 0, direction) orelse return true;
+            const target = tui.nextRootTabSid(app, 0, direction) orelse return true;
             app.switchSession(target, true) catch app.setNotice("could not switch tab", .{});
             return true;
         }
-        const edge = tui.nextRootTabSid(sessions, 0, -direction);
+        const edge = tui.nextRootTabSid(app, 0, -direction);
         if (edge != null and edge.? != app.rootSessionId(app.view.sid)) return false;
         self.select(app, tabs[if (direction > 0) 0 else tabs.len - 1].shell_id);
         return true;

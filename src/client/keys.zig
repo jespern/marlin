@@ -570,9 +570,11 @@ pub fn handleKey(app: *App, key: vaxis.Key) !void {
             } else if (editCommand(key)) |command| {
                 applyEditCommand(ed, command);
                 app.command_selection = 0;
+                app.composer_edited = true;
             } else if (key.text) |text| {
                 ed.insertSlice(text);
                 app.command_selection = 0;
+                app.composer_edited = true;
             }
         },
         .normal => {

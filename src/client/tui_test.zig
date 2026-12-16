@@ -4556,6 +4556,18 @@ test "mixed hosts use one cell each and preserve the tab label and click target"
     try std.testing.expectEqualStrings("v", narrow.items[1].mark);
     try std.testing.expectEqual(2, narrow.items[1].index);
     try std.testing.expect(narrow.items[1].host == app.host and narrow.items[1].active);
+
+    // A host waiting on its catalog occupies the same slot for Alt+N.
+    app.jumpToTab(1);
+    try std.testing.expect(ws.focus == &hosts[0]);
+    hosts[0].app.replaceSessionSummaries(&.{
+        .{ .sid = 2, .title = "later", .model = "m", .status = "idle", .created_at = 2, .running = false },
+        .{ .sid = 1, .title = "first", .model = "m", .status = "idle", .created_at = 1, .running = false },
+    });
+    app.jumpToTab(3);
+    try std.testing.expect(ws.focus == &hosts[1]);
+    app.jumpToTab(1);
+    try std.testing.expect(ws.focus == &hosts[0]);
 }
 
 test "tab bar marks shell tabs apart from agent tabs and sizes for the glyph" {
@@ -4639,19 +4651,19 @@ test "tab navigation follows chronological roots and wraps" {
 
     // Alt+N indexing matches the rendered strip order: children never get a
     // slot, ties break on sid, and out-of-range indices are null (notice).
-    try std.testing.expectEqual(@as(?u64, 10), rootTabSidAtIndex(app.sessions.items, 1));
-    try std.testing.expectEqual(@as(?u64, 20), rootTabSidAtIndex(app.sessions.items, 2));
-    try std.testing.expectEqual(@as(?u64, 40), rootTabSidAtIndex(app.sessions.items, 3));
-    try std.testing.expectEqual(@as(?u64, null), rootTabSidAtIndex(app.sessions.items, 4));
-    try std.testing.expectEqual(@as(?u64, null), rootTabSidAtIndex(app.sessions.items, 0));
+    try std.testing.expectEqual(@as(?u64, 10), rootTabSidAtIndex(&app, app.root_tabs.items, 1));
+    try std.testing.expectEqual(@as(?u64, 20), rootTabSidAtIndex(&app, app.root_tabs.items, 2));
+    try std.testing.expectEqual(@as(?u64, 40), rootTabSidAtIndex(&app, app.root_tabs.items, 3));
+    try std.testing.expectEqual(@as(?u64, null), rootTabSidAtIndex(&app, app.root_tabs.items, 4));
+    try std.testing.expectEqual(@as(?u64, null), rootTabSidAtIndex(&app, app.root_tabs.items, 0));
 
     // Focused children navigate relative to their highlighted root. Equal
     // timestamps use sid as the same deterministic tie-break as the renderer.
-    try std.testing.expectEqual(@as(?u64, 40), nextRootTabSid(app.sessions.items, app.rootSessionId(30), 1));
-    try std.testing.expectEqual(@as(?u64, 10), nextRootTabSid(app.sessions.items, app.rootSessionId(30), -1));
-    try std.testing.expectEqual(@as(?u64, 20), nextRootTabSid(app.sessions.items, 10, 1));
-    try std.testing.expectEqual(@as(?u64, 40), nextRootTabSid(app.sessions.items, 10, -1));
-    try std.testing.expectEqual(@as(?u64, 10), nextRootTabSid(app.sessions.items, 40, 1));
+    try std.testing.expectEqual(@as(?u64, 40), nextRootTabSid(&app, app.rootSessionId(30), 1));
+    try std.testing.expectEqual(@as(?u64, 10), nextRootTabSid(&app, app.rootSessionId(30), -1));
+    try std.testing.expectEqual(@as(?u64, 20), nextRootTabSid(&app, 10, 1));
+    try std.testing.expectEqual(@as(?u64, 40), nextRootTabSid(&app, 10, -1));
+    try std.testing.expectEqual(@as(?u64, 10), nextRootTabSid(&app, 40, 1));
 
     // With a draft in insert mode, Option-arrows are the composer's word
     // motions and never leave the session.
@@ -7015,6 +7027,7 @@ test "git status polling is throttled, capability gated and rejects stale cwd re
     app.maybeRequestGitStatus(6000);
     try std.testing.expectEqual(request_len * 2, output.written().len);
     app.handleDaemonLine(try proto.encode(gpa, proto.DaemonMsg{ .session_git_status = .{ .sid = 42, .cwd = "/repo", .branch = "main", .counts = .{ .ahead = 2, .behind = 3 } } }));
+    try std.testing.expect(!app.refresh_requested);
     try std.testing.expectEqualStrings("main", app.git_label.items);
     app.setCwdStr("/elsewhere");
     app.maybeRequestGitStatus(6001);
@@ -7409,6 +7422,7 @@ test "plugin skill completion owns catalog data, navigates names and preserves a
             .{ .name = "mirador:submit-pr", .description = "Submit a PR" },
         },
     } }));
+    try std.testing.expect(!app.refresh_requested);
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     app.view.editor.insertSlice("/mi");
@@ -7990,6 +8004,61 @@ fn cachedTabApp(gpa: std.mem.Allocator, io: Io, conn: *attach.Conn) !App {
     return app;
 }
 
+test "an editor-only render leaves the same grid and cursor as a full frame" {
+    const gpa = std.testing.allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    var output: Io.Writer.Allocating = .init(gpa);
+    defer output.deinit();
+    var vx = try vaxis.init(threaded.io(), gpa, &env, .{});
+    defer vx.deinit(gpa, &output.writer);
+    try vx.enterAltScreen(&output.writer);
+    try vx.resize(gpa, &output.writer, .{ .rows = 12, .cols = 40, .x_pixel = 0, .y_pixel = 0 });
+    var conn: attach.Conn = undefined;
+    conn.gpa = gpa;
+    conn.writer = &output.writer;
+    conn.sandbox_available = false;
+    conn.network_filtering = false;
+    conn.network_configured = false;
+    var app = try cachedTabApp(gpa, threaded.io(), &conn);
+    defer app.deinit();
+    const drawing = @import("draw.zig");
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    for ([_][]const u8{ "", "first\nsecond" }) |draft| {
+        app.view.editor.clear();
+        app.view.editor.insertSlice(draft);
+        try draw(&app, &vx, arena.allocator());
+        try vx.render(&output.writer);
+        const rows = drawing.editRows(&app, &vx);
+        try std.testing.expect(rows != 0);
+        _ = arena.reset(.free_all);
+        for ([_][]const u8{ "é", "界", "?", "" }) |edit| {
+            if (edit.len == 0) app.view.editor.deleteBefore() else app.view.editor.insertSlice(edit);
+            output.clearRetainingCapacity();
+            try std.testing.expect(try drawing.renderEdit(&app, &vx, &output.writer, rows));
+            try std.testing.expect(output.written().len > 0);
+            output.clearRetainingCapacity();
+            try draw(&app, &vx, arena.allocator());
+            try vx.render(&output.writer);
+            try std.testing.expectEqualStrings("", output.written());
+        }
+        app.view.editor.insertNewline();
+        try std.testing.expect(!try drawing.renderEdit(&app, &vx, &output.writer, rows));
+    }
+    app.view.editor.clear();
+    app.view.editor.insertSlice("/mo");
+    try std.testing.expectEqual(0, drawing.editRows(&app, &vx));
+    app.view.editor.clear();
+    app.otel_header_prompt = true;
+    try std.testing.expectEqual(0, drawing.editRows(&app, &vx));
+    app.otel_header_prompt = false;
+    vx.queueRefresh();
+    try std.testing.expectEqual(0, drawing.editRows(&app, &vx));
+}
+
 fn recapBlocks(app: *const App) usize {
     var count: usize = 0;
     for (app.view.blocks.items) |rb| {
@@ -8042,8 +8111,8 @@ test "the tab strip, Alt+N and /move follow tab_order, with unmoved tabs last by
     const order = try tui.rootTabOrder(gpa, app.sessions.items);
     defer gpa.free(order);
     try std.testing.expectEqualSlices(u64, &.{ 2, 1, 4, 3 }, order);
-    try std.testing.expectEqual(@as(?u64, 4), tui.rootTabSidAtIndex(app.sessions.items, 3));
-    try std.testing.expectEqual(@as(?u64, 4), tui.nextRootTabSid(app.sessions.items, 1, 1));
+    try std.testing.expectEqual(@as(?u64, 4), tui.rootTabSidAtIndex(&app, app.root_tabs.items, 3));
+    try std.testing.expectEqual(@as(?u64, 4), tui.nextRootTabSid(&app, 1, 1));
 
     var frame = std.heap.ArenaAllocator.init(gpa);
     defer frame.deinit();

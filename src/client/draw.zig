@@ -67,13 +67,8 @@ fn tabLabel(app: *const App, summary: ?*const SessionSummary) []const u8 {
 
 fn appendRoots(arena: std.mem.Allocator, app: *const App, candidates: *std.ArrayList(TabCandidate)) !void {
     const states = try app.tabStates(arena);
-    var roots = app.root_tabs;
-    // Retry in frame storage if the catalog couldn't allocate its index.
-    if (roots.capacity < app.sessions.items.len) {
-        roots = .empty;
-        try tui.orderRootTabs(arena, app.sessions.items, &roots);
-    }
-    for (roots.items) |i| {
+    const roots = try app.rootIndices(arena);
+    for (roots) |i| {
         const session = &app.sessions.items[i];
         const state = states[i];
         try candidates.append(arena, .{
@@ -84,7 +79,7 @@ fn appendRoots(arena: std.mem.Allocator, app: *const App, candidates: *std.Array
             .shell = session.shell_id != 0,
         });
     }
-    if (roots.items.len == 0) {
+    if (roots.len == 0) {
         try candidates.append(arena, .{
             .sid = app.view.sid,
             .label = tabLabel(app, null),
@@ -893,6 +888,65 @@ pub fn drawWebLine(win: vaxis.Window, arena: std.mem.Allocator, text: []const u8
     });
 }
 
+const insert_prompt = "❯ ";
+
+/// A plain editor change can only affect the existing input rows. Check both
+/// sides of the edit so opening or dismissing a menu still paints the frame.
+pub fn editRows(app: *const App, vx: *const vaxis.Vaxis) u16 {
+    if (!vx.state.alt_screen or vx.refresh or !vx.screen_last.cursor_vis or
+        vx.screen.cursor_secondary.len != 0 or vx.state.cursor_secondary.len != 0 or
+        vx.screen.width < 20 or app.mode != .insert or app.view.plan_mode or
+        app.local.state != null or app.web_view or shell_tab.active(app) or
+        app.top_view != null or app.image_view_len != 0 or app.picker != null or
+        app.council_detail_name.items.len != 0 or app.shortcut_help or app.history_search.active or
+        app.setup.prompt != .none or app.otel_header_prompt or app.hover_mouse != null or
+        app.screensaver_active or app.ui_animation != null or app.refresh_requested or
+        app.screenshot_request != null or commandQuery(&app.view.editor) != null) return 0;
+    const rows = app.view.editor.displayHeight(vx.screen.width - 2 - displayWidth(insert_prompt));
+    if (vx.screen.height < inputPanelHeight(rows) + 1) return 0;
+    return @intCast(rows);
+}
+
+/// Borrow just the editor rows from both grids. Vaxis's inline mode positions
+/// relative to the previous cursor, so its diff never visits the transcript.
+/// Only the last-screen cells own their strings between frames.
+pub fn renderEdit(app: *App, vx: *vaxis.Vaxis, writer: *std.Io.Writer, rows: u16) !bool {
+    if (rows == 0 or editRows(app, vx) != rows) return false;
+    const top = vx.screen.height - 2 - rows;
+    if (vx.state.cursor.row < top or vx.state.cursor.row >= top + rows) return false;
+    const start = @as(usize, top) * vx.screen.width;
+    const end = start + @as(usize, rows) * vx.screen.width;
+    var region: vaxis.Vaxis = .{
+        .io = vx.io,
+        .env_map = vx.env_map,
+        .screen = vx.screen,
+        .screen_last = vx.screen_last,
+        .caps = vx.caps,
+        .sgr = vx.sgr,
+        .enable_workarounds = vx.enable_workarounds,
+        .cursor_position_requests = .{ .io = vx.io },
+    };
+    region.screen.buf = vx.screen.buf[start..end];
+    region.screen_last.buf = vx.screen_last.buf[start..end];
+    region.screen.height = rows;
+    region.screen_last.height = rows;
+    region.state.cursor = vx.state.cursor;
+    region.state.cursor.row -= top;
+    // Keep graphics outside the composer in place.
+    region.caps.kitty_graphics = false;
+    region.screen.cursor_vis = false;
+    const win = region.window();
+    win.fill(.{ .style = Palette.prompt_panel });
+    app.view.editor.draw(win.child(.{ .x_off = 1, .width = win.width - 2, .height = rows }), insert_prompt, Palette.prompt_mark, Palette.prompt_text);
+    if (!region.screen.cursor_vis) return false;
+    try region.render(writer);
+    vx.screen.cursor = region.screen.cursor;
+    vx.screen.cursor.row += top;
+    vx.state.cursor = region.state.cursor;
+    vx.state.cursor.row += top;
+    return true;
+}
+
 pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
     const win = vx.window();
     win.clear();
@@ -954,7 +1008,7 @@ pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
     else if (app.view.plan_mode)
         if (app.mode == .insert) "PLAN ❯ " else "PLAN : "
     else if (app.mode == .insert)
-        "❯ "
+        insert_prompt
     else
         ": ";
     const panel_inner_w = w -| 2; // one cell of horizontal padding

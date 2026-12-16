@@ -70,6 +70,52 @@ insertions per tab count measured 65, 67 and 75 µs at p95 for 2, 250 and
 among 250 tabs measured 107 and 95 µs at p95 from key dispatch to flush.
 Neither trace saw a daemon message processed during those key frames.
 
+### Incremental composition and cached tab navigation on 2026-12-16
+
+For an ordinary edit with unchanged composer height, the [renderer](../src/client/draw.zig)
+borrows only the editor rows from the current and previous Vaxis cell
+grids. Vaxis positions the cursor relative to its last position for this
+update. The terminal stays on the alternate screen. A full frame follows
+when wrapping changes height, a menu opens or closes, an overlay is active,
+or the same event drains daemon messages. This preserves application
+updates and keeps screenshot capture on a complete frame.
+
+Numbered shortcuts use the catalog's sorted root indices. Each host
+contributes its displayed roots or one placeholder, then local shells
+follow. Switching to a cached session still resubscribes for missed work.
+Skill and Git replies use ordinary cell comparison. Forcing a complete
+repaint on receipt of either can turn a tab change into a full screen of
+redundant terminal writes.
+
+[Unit coverage](../src/client/tui_test.zig) compares the grid and cursor
+against a fresh full render after Unicode edits and covers tab order
+across hosts. The [terminal test](../src/testing/tty_runner.zig) waits
+for visible edits on the first and second lines and checks deletion of
+a wide character before pasting.
+
+Two paired rounds measured key handling through output flush with
+temporary monotonic timestamps in safe builds. Each round ran bd449e0,
+the candidate twice and bd449e0 again at 120×36 with 10,000 blocks in
+each of two warm tabs. After 20 warmups per run, pool 1,000 insertions
+or 500 alternating Alt+2 and Alt+1 switches per build. Each cell below
+gives the median and p95 in µs. Both rounds ran under variable host load.
+
+| Action | bd449e0 round 1 | Candidate round 1 | bd449e0 round 2 | Candidate round 2 |
+|---|---:|---:|---:|---:|
+| Insert, 250 tabs | 104 / 362 | 8 / 40 | 118 / 390 | 10 / 30 |
+| Switch, 250 tabs | 281 / 1,059 | 76 / 147 | 485 / 4,865 | 201 / 1,211 |
+| Insert, 1,000 tabs | 104 / 406 | 5 / 33 | 149 / 361 | 7 / 20 |
+| Switch, 1,000 tabs | 1,167 / 3,964 | 85 / 216 | 1,114 / 3,626 | 84 / 257 |
+
+The uninstrumented binary grew by 16,416 bytes to 9,869,688 bytes.
+A separate 50-sample [terminal run](TESTING.md#terminal-performance)
+at 250 tabs included PTY transport and emulation. Local typing measured
+0.08 ms median and 1.75 ms p95. Tab switching measured 0.68 ms median
+and 4.39 ms p95. A concurrent build competed for CPU. Local attach
+and pipe tab and page p95 exceeded their targets. Repeat on a quiet
+host before publishing terminal numbers. Verification passed 1,274
+unit tests with one skip, 63 end-to-end scenarios and 14 terminal scenarios.
+
 ## Binary size and memory on 2026-12-16
 
 The homepage uses the installed arm64 executables on an Apple M5 running

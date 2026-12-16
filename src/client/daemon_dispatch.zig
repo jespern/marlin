@@ -435,11 +435,12 @@ pub fn handle(self: *App, line: []u8) void {
                 },
             );
         },
+        // Daemon messages already trigger a draw. Catalog and branch replies
+        // change ordinary cells and must not force a full terminal repaint.
         .session_skills => |result| {
             const view = self.liveView(result.sid) orelse self.saved_views.get(result.sid) orelse return;
             view.replaceSkills(self.gpa, result.cwd, result.skills) catch return;
             if (result.sid == self.view.sid) self.command_selection = 0;
-            self.refresh_requested = true;
         },
         .session_cwd_completions => |result| {
             if (result.request_id != self.cwd_completion_request or result.sid != self.view.sid or
@@ -466,7 +467,6 @@ pub fn handle(self: *App, line: []u8) void {
                     if (result.counts) |counts| self.git_label.print(self.gpa, " ↑{d} ↓{d}", .{ counts.ahead, counts.behind }) catch {};
                 }
             }
-            self.refresh_requested = true;
         },
         .session_recap => |result| {
             const view = self.liveView(result.sid) orelse self.saved_views.get(result.sid) orelse return;
