@@ -61,8 +61,11 @@ pub fn handle(self: *App, line: []u8) void {
             // Keep the bounded reading window intact instead of evicting
             // its first blocks underneath the reader. Existing forward
             // paging and G can catch up with the durable tail later.
-            if (!view.history_loading and view.scroll_up > 0 and
-                view.blocks.items.len >= tui.history_window_blocks and b.b.seq > view.last_seq)
+            // This also applies during forward reconnect replay. A pending
+            // echo still needs to see its matching durable delivery.
+            if (view.scroll_up > 0 and view.blocks.items.len >= tui.history_window_blocks and
+                b.b.seq > view.last_seq and (!view.history_loading or
+                (view.history_before_seq == 0 and !tui.hasPendingInput(view.blocks.items))))
             {
                 view.history_has_newer = true;
                 view.releaseStreamingBuffers(self.gpa);

@@ -387,6 +387,13 @@ address change: recovery opens a fresh pipe and reloads durable session state.
 This does not improve packet-loss latency on a live TCP connection, and an
 unacknowledged command is not automatically resent.
 
+The TUI repaints on remote disconnect and reconnect because the first SSH
+process can write diagnostics directly to the terminal. At the live edge it
+loads a bounded tail. When reading older output or waiting for a pending
+input to be acknowledged, it replays forward from the last applied sequence
+in bounded pages. Recovering a long gap can take more round trips, but the
+reader keeps the same transcript window.
+
 `marlin` must be installed on the remote, in ~/.local/bin or on the login
 shell's PATH (the connect error says how to test). Source-built installations
 get scoped self-hosting rebuilds: bare `!rb` rebuilds the side hosting the

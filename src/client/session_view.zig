@@ -138,6 +138,9 @@ pub const SessionView = struct {
     /// The draft text the daemon holds for this session, as last sent or
     /// received, so a sync sends only a change (App.syncDraft).
     draft_synced: std.ArrayList(u8) = .empty,
+    /// Suppress a delayed subscription echo even after syncing a deletion.
+    /// Keep no copy of the deleted text. A different draft replaces it.
+    cleared_draft_hash: ?u64 = null,
     blocks: std.ArrayList(RenderBlock) = .empty,
     /// The opening message can precede the loaded window. Keep it out of
     /// scrollback so pagination, selection and copy retain their coordinates.

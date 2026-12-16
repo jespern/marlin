@@ -1566,6 +1566,38 @@ test "bang command captures a local one-shot and keeps its history" {
 // Case: a half-written prompt was gone after a reboot. The client hands the
 // daemon each tab's draft when the tab is parked and before it exits; the
 // daemon hands it back on the next attach.
+test "a late subscription echo cannot undo clearing a restored draft" {
+    const gpa = std.testing.allocator;
+    var output: Io.Writer.Allocating = .init(gpa);
+    defer output.deinit();
+    var conn: attach.Conn = undefined;
+    conn.gpa = gpa;
+    conn.writer = &output.writer;
+    var app = App{ .gpa = gpa, .io = std.testing.io, .conn = &conn, .view = .{ .sid = 1, .editor = Editor.init(gpa) } };
+    defer app.deinit();
+    app.view.editor.insertSlice("parked draft");
+    try app.saveActiveView();
+    const saved = app.saved_views.fetchRemove(1).?.value;
+    app.restoreSavedView(saved);
+    gpa.destroy(saved);
+    app.view.editor.clear();
+    app.restoreDraft(1, "parked draft");
+    try std.testing.expect(app.view.editor.isEmpty());
+    output.clearRetainingCapacity();
+    try app.saveActiveView();
+    try std.testing.expect(output.written().len > 0);
+    app.view.sid = 2;
+    // The old reply can also arrive after sending the deletion and leaving
+    // the tab. It must not be visible on a later visit.
+    app.restoreDraft(1, "parked draft");
+    const again = app.saved_views.fetchRemove(1).?.value;
+    app.restoreSavedView(again);
+    gpa.destroy(again);
+    try std.testing.expect(app.view.editor.isEmpty());
+    app.restoreDraft(1, "new draft from the other laptop");
+    try std.testing.expectEqualStrings("new draft from the other laptop", app.view.editor.text.items);
+}
+
 test "drafts go to the daemon when a tab is parked or the client leaves, and come back" {
     const gpa = std.testing.allocator;
     var threaded: std.Io.Threaded = .init(gpa, .{});
@@ -3686,6 +3718,8 @@ test "live output cannot evict a full scrollback window while reading" {
     }
     app.view.scroll_up = 20;
     for (history_window_blocks + 1..history_window_blocks + 101) |seq| {
+        // First block arrives during forward replay, the rest arrive live.
+        app.view.history_loading = seq == history_window_blocks + 1;
         app.handleDaemonLine(try proto.encode(gpa, proto.DaemonMsg{ .blk = .{ .sid = 7, .b = .{
             .id = seq,
             .session_id = 7,
@@ -8293,6 +8327,12 @@ test "remote reconnect snapshots only the focused tab and preserves pending inpu
     const warm = tui.reconnectSubscription(&app.view);
     try std.testing.expectEqual(0, warm.from_seq);
     try std.testing.expectEqual(tui.initial_replay_blocks, warm.tail_limit);
+    app.view.scroll_up = 20;
+    const reading = tui.reconnectSubscription(&app.view);
+    try std.testing.expectEqual(11, reading.from_seq);
+    try std.testing.expectEqual(0, reading.tail_limit);
+    try std.testing.expectEqual(tui.initial_replay_blocks, reading.replay_limit);
+    app.view.scroll_up = 0;
     app.pushInputEcho(.steer, "keep this pending", 1, null);
     const pending = tui.reconnectSubscription(&app.view);
     try std.testing.expectEqual(17, pending.sid);

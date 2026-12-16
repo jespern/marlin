@@ -478,7 +478,7 @@ fn acknowledgeInputInBlocks(blocks: []RenderBlock, request_id: u64) bool {
     return false;
 }
 
-fn hasPendingInput(blocks: []const RenderBlock) bool {
+pub fn hasPendingInput(blocks: []const RenderBlock) bool {
     for (blocks) |rendered| if (rendered.pending_echo) return true;
     return false;
 }
@@ -1668,6 +1668,7 @@ pub const App = struct {
         const text = if (self.remote_transport and commands.isLocalShellInput(draft)) "" else draft;
         if (std.mem.eql(u8, text, view.draft_synced.items)) return;
         self.conn.send(.{ .session_draft = .{ .sid = view.sid, .text = text } }) catch return;
+        view.cleared_draft_hash = if (text.len == 0) std.hash.Wyhash.hash(0, view.draft_synced.items) else null;
         view.draft_synced.clearRetainingCapacity();
         view.draft_synced.appendSlice(self.gpa, text) catch {};
     }
@@ -1685,6 +1686,12 @@ pub const App = struct {
         if (self.remote_transport and commands.isLocalShellInput(text)) return;
         const view = if (sid == self.view.sid) &self.view else self.saved_views.get(sid) orelse return;
         if (view.editor.text.items.len > 0 or view.editor.draft != null) return;
+        // Returning to a cached tab can display its draft before the
+        // subscription reply. An empty editor now means the user cleared it.
+        // Leave the synced copy intact so the next sync sends the deletion.
+        if (std.mem.eql(u8, view.draft_synced.items, text)) return;
+        if (view.cleared_draft_hash) |hash| if (hash == std.hash.Wyhash.hash(0, text)) return;
+        view.cleared_draft_hash = null;
         view.editor.insertSlice(text);
         view.draft_synced.clearRetainingCapacity();
         view.draft_synced.appendSlice(self.gpa, text) catch {};
@@ -5511,12 +5518,12 @@ pub const ReconnectSchedule = struct {
     }
 };
 
-/// Snapshot on the UI thread. A pending echo needs ordered catch-up
-/// from the last applied block, otherwise reload just the newest window.
+/// A reader needs the same window and line anchor. A pending echo needs
+/// ordered delivery. At the live edge we can still take a bounded snapshot.
 pub fn reconnectSubscription(view: *const SessionView) attach.Subscription {
     var sub = tui_attach.subscription(view.sid);
     if (view.last_seq == 0) return sub;
-    if (hasPendingInput(view.blocks.items)) {
+    if (view.scroll_up > 0 or hasPendingInput(view.blocks.items)) {
         sub.from_seq = view.last_seq +| 1;
         sub.replay_limit = initial_replay_blocks;
         sub.tail_limit = 0;
@@ -5589,12 +5596,15 @@ fn adoptReconnectedConn(app: *App, loop: *vaxis.Loop(Event), lines: *DaemonLines
         return false;
     };
     if (app.view.last_seq != 0) {
+        // An interrupted page belongs to the old subscription. Its buffered
+        // blocks must never be merged into this replay.
+        app.clearHistoryBackfill();
         app.view.history_loading = true;
-        if (sub.tail_limit != 0) {
-            app.view.history_tail_reload = true;
-            app.view.history_before_seq = 0;
-            app.view.history_after_seq = 0;
-        }
+        app.view.history_tail_reload = sub.tail_limit != 0;
+        app.view.history_before_seq = 0;
+        app.view.history_after_seq = 0;
+        app.view.history_catch_up = false;
+        app.view.history_page_failed = false;
     }
 
     // Start the replacement reader against its explicit Conn before swapping
@@ -5610,6 +5620,7 @@ fn adoptReconnectedConn(app: *App, loop: *vaxis.Loop(Event), lines: *DaemonLines
     app.daemon_hostname = new_conn.hostname();
     app.quotas = .initFill(null);
     app.reconnecting = false;
+    if (app.remote_transport) app.refresh_requested = true;
     app.git_supported = new_conn.git_status;
     app.pause_supported = new_conn.pause_resume;
     app.git_next_poll_ms = 0;
@@ -6169,6 +6180,9 @@ pub const Host = struct {
         h.verdicts = .{};
         if (verdicts.conn_lost != null and !app.should_quit and h.reconnect_thread == null) {
             app.reconnecting = true;
+            // OpenSSH inherits stderr for authentication prompts. Diagnostics
+            // can scroll the real terminal behind the diff renderer's back.
+            if (app.remote_transport) app.refresh_requested = true;
             search_mod.lost(h);
             if (app.handover_token_len == 0) app.setNotice("connection lost — reconnecting…", .{});
             try h.reconnect();
