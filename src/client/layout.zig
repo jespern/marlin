@@ -1347,8 +1347,12 @@ fn repeatedToolRun(
             .tool_call => {
                 if (!isFoldableRepeatCall(blocks, i)) break;
                 const res = pairedToolResult(blocks, i);
-                const name = toolDisplayNameFor(arena, b.label, b.text);
-                const arg = (try completedToolDisplayArg(arena, b, res, cwd)) orelse "";
+                // Compact previews can coincide even for distinct commands.
+                const name = toolDisplayName(b.label);
+                const arg = if (std.ascii.eqlIgnoreCase(b.label, "bash"))
+                    rawShellCommand(arena, b.text) orelse b.text
+                else
+                    (try completedToolDisplayArg(arena, b, res, cwd)) orelse "";
                 try seq.append(arena, .{ .call_idx = i, .last_block = i, .name = name, .arg = arg });
             },
             .tool_result => {
@@ -1620,6 +1624,35 @@ pub fn questionAnswer(alloc: std.mem.Allocator, body: []const u8) []const u8 {
 /// string: the frame arena for the live tail, the layout cache's arena for
 /// baked completed turns. `allow_fold` enables the running-command fold,
 /// which reads live session state and therefore applies only to the tail.
+/// Ctrl+T exposes the recorded script verbatim, including setup, quoting and
+/// heredocs. Hard wrapping keeps indentation and spaces intact when copied.
+fn appendShellScript(arena: std.mem.Allocator, lines: *std.ArrayList(Line), raw: []const u8, width: usize) !void {
+    const header = "  ⚙ Bash ";
+    const prefix = if (width > displayWidth(header) + 2) header else "";
+    const indent = try spaces(arena, displayWidth(prefix));
+    const cells = @max(1, width -| (displayWidth(prefix) + 2));
+    var first = true;
+    var it = std.mem.splitScalar(u8, raw, '\n');
+    while (it.next()) |row| {
+        var start: usize = 0;
+        while (true) {
+            const end = hardCellBreak(row, start, cells);
+            const head = if (first) prefix else indent;
+            try lines.append(arena, .{
+                .text = head,
+                .style = Palette.tool,
+                .text2 = row[start..end],
+                .style2 = Palette.shell_command,
+                .syntax = try shellCommandSpans(arena, row[start..end], head.len),
+                .copy = if (start > 0) render.continuationCopy(indent.len, false) else .{ .content_col = @intCast(indent.len) },
+            });
+            first = false;
+            if (end >= row.len) break;
+            start = end;
+        }
+    }
+}
+
 /// The collapsed-transcript machinery renders call/result pairs from two
 /// places (the sequential walk and batch-failure expansion); one renderer
 /// each keeps them identical.
@@ -1641,16 +1674,21 @@ pub fn appendToolCallLine(
     defer stampOutputLines(lines.items[output_start..], rb.timestamp_ms);
     // Keep the machinery subdued. Bash commands receive semantic shell
     // roles; for file tools the emphasized value is a path.
-    const hi = try completedToolDisplayArg(alloc, rb, completed_result, cwd);
-    const name = toolDisplayNameFor(alloc, rb.label, rb.text);
+    const preview = try callPreview(alloc, rb, completed_result, cwd);
+    const name = preview.name;
     const head = try std.fmt.allocPrint(alloc, "  ⚙ {s} ", .{name});
     const note_text: []const u8 = if (note) |n|
         try std.fmt.allocPrint(alloc, " · {s}", .{n})
     else
         "";
-    if (hi) |h| {
+    if (preview.arg.len > 0) {
+        const h = preview.arg;
         const available = w -| (displayWidth(head) + displayWidth(note_text) + 2);
-        const hi_capped = h[0..hardCellBreak(h, 0, available)];
+        const end = hardCellBreak(h, 0, available);
+        const hi_capped = if (end < h.len and available > 0 and std.ascii.eqlIgnoreCase(rb.label, "bash"))
+            try std.mem.concat(alloc, u8, &.{ h[0..hardCellBreak(h, 0, available - 1)], "…" })
+        else
+            h[0..end];
         const is_bash = std.mem.eql(u8, name, "Bash");
         try lines.append(alloc, .{
             .text = head,
@@ -2283,14 +2321,36 @@ pub fn workingDetail(arena: std.mem.Allocator, transcript: *const Transcript) !W
         @max(0, @divTrunc(now_ms - transcript.phase_started_ms, 1000))
     else
         0;
-    const elapsed = try std.fmt.allocPrint(arena, " · {s} total · {s} here", .{
-        try secondsAlloc(arena, elapsed_s),
-        try secondsAlloc(arena, phase_s),
-    });
+    // A guest can run dozens of tools without leaving its provider phase.
+    // Use the last durable result as the clock between calls, also on reattach.
+    const inflight = currentInflightCall(transcript.blocks);
+    const last_tool: ?i64 = if (transcript.guest and transcript.turn_phase == .provider and inflight == null) blk: {
+        var i = transcript.blocks.len;
+        while (i > 0) {
+            i -= 1;
+            const item = transcript.blocks[i];
+            if (item.kind == .user_msg or item.kind == .steer) break;
+            if (item.kind == .tool_result) {
+                const ts = item.timestamp_ms orelse break;
+                if (ts >= transcript.turn_started_ms and ts >= transcript.phase_started_ms and ts <= now_ms) break :blk ts;
+                break;
+            }
+        }
+        break :blk null;
+    } else null;
+    const elapsed = if (last_tool) |ts|
+        try std.fmt.allocPrint(arena, " · {s} total · {s} since tool", .{ try secondsAlloc(arena, elapsed_s), try secondsAlloc(arena, @divTrunc(now_ms - ts, 1000)) })
+    else if (transcript.guest and transcript.turn_phase == .provider)
+        try std.fmt.allocPrint(arena, " · {s} total", .{try secondsAlloc(arena, elapsed_s)})
+    else
+        try std.fmt.allocPrint(arena, " · {s} total · {s} here", .{
+            try secondsAlloc(arena, elapsed_s),
+            try secondsAlloc(arena, phase_s),
+        });
 
     var detail = WorkingDetail{ .text = elapsed };
     const stream_fresh = streamStatusFresh(transcript, now_ms);
-    if (stream_fresh and currentInflightCall(transcript.blocks) == null) {
+    if (stream_fresh and inflight == null) {
         const quiet_s = transcript.stream_quiet_ms / 1000;
         if (transcript.stream_bytes == 0) {
             detail.text = try std.fmt.allocPrint(arena, "{s} · waiting for provider · {s}", .{
@@ -2306,9 +2366,10 @@ pub fn workingDetail(arena: std.mem.Allocator, transcript: *const Transcript) !W
             });
         }
     }
-    if (currentInflightCall(transcript.blocks)) |cur| {
+    if (inflight) |cur| {
         const said = try marlinToolStatus(arena, cur.rb.*, transcript.sessions);
-        const arg_full = if (said != null) "" else (try toolDisplayArgDecoded(arena, cur.rb.label, cur.rb.text, transcript.cwd)) orelse "";
+        const preview = if (said) |status| Preview{ .name = status, .arg = "" } else try callPreview(arena, cur.rb.*, null, transcript.cwd);
+        const arg_full = preview.arg;
         const arg = arg_full[0..utf8Floor(arg_full, @min(arg_full.len, 60))];
         const call_s: i64 = if (transcript.call_started_ms > 0)
             @max(0, @divTrunc(nowWallMs(transcript.io) - transcript.call_started_ms, 1000))
@@ -2319,7 +2380,7 @@ pub fn workingDetail(arena: std.mem.Allocator, transcript: *const Transcript) !W
             try std.fmt.allocPrint(arena, " (+{d} queued)", .{cur.queued})
         else
             "";
-        const tool_name = said orelse toolDisplayNameFor(arena, cur.rb.label, cur.rb.text);
+        const tool_name = preview.name;
         const tool_prefix = try std.fmt.allocPrint(arena, "{s} · {s}{s}", .{
             elapsed, tool_name, sep,
         });
@@ -2369,13 +2430,14 @@ fn appendGuestActivityChildren(
             "├─";
         const elapsed_s: i64 = if (item.started_at_ms > 0) @max(0, @divTrunc(now_ms - item.started_at_ms, 1000)) else 0;
         const said = try marlinActivityLabel(arena, item, blocks, sessions);
-        const item_detail = if (said != null)
-            ""
+        const preview = if (said) |status|
+            Preview{ .name = status, .arg = "" }
         else if (std.ascii.eqlIgnoreCase(item.name, "bash"))
-            shellDisplayCommand(item.detail)
+            try shellPreview(arena, item.detail, "")
         else
-            item.detail;
-        const activity_head = try std.fmt.allocPrint(arena, "{s}{s} {s}", .{ indent, icon, said orelse item.name });
+            Preview{ .name = item.name, .arg = item.detail };
+        const item_detail = preview.arg;
+        const activity_head = try std.fmt.allocPrint(arena, "{s}{s} {s}", .{ indent, icon, preview.name });
         const detail = if (item_detail.len > 0) try std.fmt.allocPrint(arena, " · {s}", .{item_detail}) else "";
         const activity_text = try std.fmt.allocPrint(arena, "{s}{s}", .{ activity_head, detail });
         try lines.append(arena, .{
@@ -2389,7 +2451,7 @@ fn appendGuestActivityChildren(
             else
                 try std.fmt.allocPrint(arena, " · {s}", .{try secondsAlloc(arena, elapsed_s)}),
             .style3 = Palette.collapse_hint,
-            .syntax = if (std.ascii.eqlIgnoreCase(item.name, "bash") and item_detail.len > 0)
+            .syntax = if (std.ascii.eqlIgnoreCase(preview.name, "bash") and item_detail.len > 0)
                 try shellCommandSpans(arena, item_detail, 2 + activity_head.len + " · ".len)
             else
                 &.{},
@@ -2534,10 +2596,11 @@ pub fn layoutBlockRange(
                     if (try marlinToolStatus(alloc, call, transcript.sessions)) |said| {
                         hint = try std.fmt.allocPrint(alloc, " · {s}", .{said});
                     } else {
-                        const hi = (try toolDisplayArgDecoded(alloc, call.label, call.text, transcript.cwd)) orelse "";
+                        const preview = try callPreview(alloc, call, null, transcript.cwd);
+                        const hi = preview.arg;
                         const capped = hi[0..utf8Floor(hi, @min(hi.len, 60))];
                         hint = try std.fmt.allocPrint(alloc, " · {s} {s}{s}", .{
-                            toolDisplayNameFor(alloc, call.label, call.text),
+                            preview.name,
                             capped,
                             if (capped.len < hi.len) "…" else "",
                         });
@@ -2657,6 +2720,12 @@ pub fn layoutBlockRange(
                             try appendCallLine(alloc, lines, call_rb, transcript.cwd, transcript.sessions, w, count_note, call_res);
                         }
                         block_idx = run.last;
+                        continue;
+                    }
+                }
+                if (transcript.show_tool_transcript and std.ascii.eqlIgnoreCase(rb.label, "bash")) {
+                    if (rawShellCommand(alloc, rb.text)) |raw| {
+                        try appendShellScript(alloc, lines, raw, w);
                         continue;
                     }
                 }
@@ -3302,28 +3371,50 @@ fn isFileTool(tool_name: []const u8) bool {
         std.ascii.eqlIgnoreCase(tool_name, "edit");
 }
 
-/// A Bash call that only reads or changes files (shell_intent.zig): its
-/// files and what it did to them. Null for everything else.
-pub fn shellFileIntent(arena: std.mem.Allocator, tool_name: []const u8, args_json: []const u8) ?shell_intent.Intent {
-    if (!std.ascii.eqlIgnoreCase(tool_name, "bash")) return null;
-    const parsed = std.json.parseFromSliceLeaky(struct { command: ?[]const u8 = null }, arena, args_json, .{ .ignore_unknown_fields = true }) catch return null;
-    return shell_intent.classify(arena, shellDisplayCommand(parsed.command orelse return null)) catch null;
+const Preview = struct { name: []const u8, arg: []const u8 };
+
+fn rawShellCommand(arena: std.mem.Allocator, args: []const u8) ?[]const u8 {
+    const fields = std.json.parseFromSliceLeaky(struct { command: ?[]const u8 = null }, arena, args, .{ .ignore_unknown_fields = true }) catch return null;
+    return fields.command;
 }
 
-/// A Bash command that touches files, as what it did. All file steps: their
-/// files and lines ("layout.zig:2370-2520, main.zig:1-10"), under a Read,
-/// Write, or Edit name. Mixed with other commands: each step in turn
-/// ("read layout.zig:2370-2520 · zig build test"), filters after their read.
-/// Null when no step touches files (the command shows as typed).
-pub fn shellSummary(arena: std.mem.Allocator, command: []const u8, cwd: []const u8) !?[]const u8 {
-    const actions = (try shell_intent.describe(arena, command)) orelse return null;
-    var files: usize = 0;
-    for (actions) |action| {
-        if (action.kind != null) files += 1;
+fn callPreview(arena: std.mem.Allocator, call: RenderBlock, result: ?RenderBlock, cwd: []const u8) !Preview {
+    if (std.ascii.eqlIgnoreCase(call.label, "bash")) {
+        if (rawShellCommand(arena, call.text)) |raw| return shellPreview(arena, raw, cwd);
     }
-    if (files == 0) return null;
+    return .{ .name = toolDisplayName(call.label), .arg = (try completedToolDisplayArg(arena, call, result, cwd)) orelse "" };
+}
+
+fn shellPreview(arena: std.mem.Allocator, raw: []const u8, cwd: []const u8) !Preview {
+    const command = try shell_intent.previewCommand(arena, raw);
+    const plain = Preview{ .name = "Bash", .arg = command };
+    const actions = (try shell_intent.describe(arena, command)) orelse return plain;
+    if (actions.len == 1) {
+        if (actions[0].search) |arg| return .{ .name = "Search", .arg = arg };
+    }
+    var reads = false;
+    var writes = false;
+    var mixed = false;
+    var remote: ?usize = null;
+    for (actions, 0..) |action, index| {
+        if (action.remote != null and remote == null) remote = index;
+        const kind = action.kind orelse {
+            mixed = true;
+            continue;
+        };
+        reads = reads or kind != .write;
+        writes = writes or kind != .read;
+    }
+    if (remote) |index| {
+        if (actions.len == 1) return .{ .name = "SSH", .arg = actions[index].remote.? };
+    } else if (!reads and !writes) return plain;
+    const name: []const u8 = if (mixed) "Bash" else if (!writes) "Read" else if (!reads) "Write" else "Edit";
+    return .{ .name = name, .arg = try shellSummary(arena, actions, mixed, remote, cwd) };
+}
+
+fn shellSummary(arena: std.mem.Allocator, actions: []const shell_intent.Action, mixed: bool, remote: ?usize, cwd: []const u8) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
-    if (files == actions.len) {
+    if (!mixed) {
         var seen: std.ArrayList([]const u8) = .empty;
         for (actions) |action| for (action.paths) |path| {
             const item = try filePlace(arena, path, action.range, cwd);
@@ -3337,8 +3428,16 @@ pub fn shellSummary(arena: std.mem.Allocator, command: []const u8, cwd: []const 
         };
         return out.items;
     }
-    for (actions) |action| {
+    // Lead with the remote target even when it follows a long list of
+    // local steps. Retain all other operations, including further SSH calls.
+    if (remote) |index| try out.print(arena, "SSH {s}", .{actions[index].remote.?});
+    for (actions, 0..) |action, index| {
+        if (remote == index) continue;
         if (out.items.len > 0) try out.appendSlice(arena, " · ");
+        if (action.remote) |detail| {
+            try out.print(arena, "SSH {s}", .{detail});
+            continue;
+        }
         const kind = action.kind orelse {
             try out.appendSlice(arena, action.text);
             continue;
@@ -3363,14 +3462,10 @@ fn filePlace(arena: std.mem.Allocator, path: []const u8, range: ?[]const u8, cwd
     return if (range) |r| try std.fmt.allocPrint(arena, "{s}:{s}", .{ shown, r }) else shown;
 }
 
-/// The tool's name as the transcript shows it, seeing through Bash calls
-/// that are file reads or edits ("Edit", not "Bash").
 pub fn toolDisplayNameFor(arena: std.mem.Allocator, tool_name: []const u8, args_json: []const u8) []const u8 {
-    if (shellFileIntent(arena, tool_name, args_json)) |intent| return switch (intent.kind) {
-        .read => "Read",
-        .write => "Write",
-        .edit => "Edit",
-    };
+    if (std.ascii.eqlIgnoreCase(tool_name, "bash")) {
+        if (rawShellCommand(arena, args_json)) |raw| return (shellPreview(arena, raw, "") catch return "Bash").name;
+    }
     return toolDisplayName(tool_name);
 }
 
@@ -3459,7 +3554,7 @@ pub fn toolDisplayArgDecoded(
     };
     // A Bash call that reads or edits files says so, step by step.
     if (std.ascii.eqlIgnoreCase(tool_name, "bash")) if (parsed.command) |command| {
-        if (try shellSummary(arena, shellDisplayCommand(command), cwd)) |summary| return summary;
+        return (try shellPreview(arena, command, cwd)).arg;
     };
 
     if (isFileEditTool(tool_name)) {

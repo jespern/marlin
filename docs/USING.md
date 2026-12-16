@@ -122,7 +122,9 @@ is unavailable.
   `/search <query>` searches across sessions; `!c` copies the last reply's text and `!co` the last full tool output.
 - **A clear view of ongoing work.** Root tabs roll up child activity and
   approvals. The activity row distinguishes model wait, streaming, tools,
-  delegation, and compaction. `/diagnostics` separates provider latency,
+  delegation, and compaction. In the terminal, compact shell rows show
+  the operation and SSH destination ahead of routine setup. Press Ctrl+T to
+  see the full recorded commands and results. `/diagnostics` separates provider latency,
   time to first token, tool time, and failures.
 - **Approvals you can return to.** Permission requests are protocol events.
   Attach from another terminal or use the optional phone client to answer a

@@ -1620,7 +1620,9 @@ lifecycle.
   the session cannot emit a spurious running status and dismiss its selector;
   answering or cancelling the request controls that lifecycle transition.
   The live activity row names that work and shows total plus current-phase
-  elapsed time. A blank line separates live thinking/activity indicators from
+  elapsed time. Guests often stay in the provider phase throughout a turn.
+  During that phase the TUI shows total time and, between calls, time since
+  the last tool result in the current turn. A blank line separates live thinking/activity indicators from
   the preceding output, including guest tool activity rows.
   Live reasoning shows the latest three word-wrapped lines in the default
   view; Ctrl+T shows the full stream. Completed guest thinking/summaries have
@@ -1638,6 +1640,13 @@ lifecycle.
   assistant text (full length, no dot rail), and their tool calls show as a
   one-line `⚙` trail instead of folding into "Ran N commands"; successful
   result bodies stay hidden except authored diffs, failures always show.
+  Shell previews unwrap a single quoted script, fold simple leading directory
+  and environment setup, and surface file ranges, searches and SSH targets.
+  Mixed local/remote calls lead with SSH. Database excerpts are literal hints
+  from command text. They make no claim about execution or success. Repeated
+  shell calls fold only when their original commands match. Ctrl+T wraps the
+  full recorded command, including setup and multiline scripts. Compact
+  previews never feed command execution or the approval prompt.
   Edit rows include available filenames and green/red `+added -removed`
   counts, including guest diffs without a native intro line. Codex paths are
   read from its `changes` list; the adapter retains per-file headers and turns

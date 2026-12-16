@@ -610,35 +610,39 @@ fn isShellCommandFlag(word: []const u8) bool {
         std.mem.indexOfScalar(u8, word[1..], 'c') != null;
 }
 
+pub fn shellPayload(command: []const u8) ?[]const u8 {
+    const trimmed = std.mem.trim(u8, command, " \t");
+    var at: usize = 0;
+    const launcher = shellWord(trimmed, &at) orelse return null;
+    if (!isShellLauncher(launcher)) return null;
+
+    while (shellWord(trimmed, &at)) |arg| {
+        if (!isShellCommandFlag(arg)) {
+            if (arg.len == 0 or arg[0] != '-') return null;
+            continue;
+        }
+        return std.mem.trim(u8, trimmed[at..], " \t");
+    }
+    return null;
+}
+
 /// Remove a redundant `zsh -lc "…"`-style launcher from a command PREVIEW.
 /// This is intentionally strict: only a wholly quoted payload is unwrapped,
 /// so arguments after the script (which become $0/$1) are never hidden. The
 /// durable tool input and the command Claude/Codex executed remain untouched.
 pub fn shellDisplayCommand(command: []const u8) []const u8 {
-    const trimmed = std.mem.trim(u8, command, " \t");
-    var at: usize = 0;
-    const launcher = shellWord(trimmed, &at) orelse return command;
-    if (!isShellLauncher(launcher)) return command;
-
-    while (shellWord(trimmed, &at)) |arg| {
-        if (!isShellCommandFlag(arg)) {
-            if (arg.len == 0 or arg[0] != '-') return command;
-            continue;
-        }
-        const payload = std.mem.trim(u8, trimmed[at..], " \t");
-        if (payload.len >= 2 and
-            ((payload[0] == '"' and payload[payload.len - 1] == '"') or
-                (payload[0] == '\'' and payload[payload.len - 1] == '\'')))
-            return payload[1 .. payload.len - 1];
-        // The allocation-free fallback used outside transcript layout still
-        // reads raw JSON, where an outer double quote appears as \" at both
-        // ends.
-        if (payload.len >= 4 and
-            ((std.mem.startsWith(u8, payload, "\\\"") and std.mem.endsWith(u8, payload, "\\\"")) or
-                (std.mem.startsWith(u8, payload, "\\'") and std.mem.endsWith(u8, payload, "\\'"))))
-            return payload[2 .. payload.len - 2];
-        return command;
-    }
+    const payload = shellPayload(command) orelse return command;
+    if (payload.len >= 2 and
+        ((payload[0] == '"' and payload[payload.len - 1] == '"') or
+            (payload[0] == '\'' and payload[payload.len - 1] == '\'')))
+        return payload[1 .. payload.len - 1];
+    // The allocation-free fallback used outside transcript layout still
+    // reads raw JSON, where an outer double quote appears as \" at both
+    // ends.
+    if (payload.len >= 4 and
+        ((std.mem.startsWith(u8, payload, "\\\"") and std.mem.endsWith(u8, payload, "\\\"")) or
+            (std.mem.startsWith(u8, payload, "\\'") and std.mem.endsWith(u8, payload, "\\'"))))
+        return payload[2 .. payload.len - 2];
     return command;
 }
 
@@ -659,7 +663,7 @@ fn shellQuoteEnd(command: []const u8, at: usize) usize {
     return end;
 }
 
-fn isShellAssignment(word: []const u8) bool {
+pub fn isShellAssignment(word: []const u8) bool {
     const eq = std.mem.indexOfScalar(u8, word, '=') orelse return false;
     if (eq == 0 or std.ascii.isDigit(word[0])) return false;
     for (word[0..eq]) |c| if (!std.ascii.isAlphanumeric(c) and c != '_') return false;

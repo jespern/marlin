@@ -31,6 +31,8 @@ pub const Action = struct {
     range: ?[]const u8 = null,
     /// For a file action, the filters its output went through ("| head -4").
     text: []const u8 = "",
+    remote: ?[]const u8 = null,
+    search: ?[]const u8 = null,
 };
 
 /// Null unless every step of `command` is a file read or change.
@@ -106,7 +108,16 @@ pub fn describe(arena: std.mem.Allocator, command: []const u8) !?[]const Action 
                 .range = found.?.range,
                 .text = if (pipeline.len > 1) firstLine(command[pipeline[1].start..pipeline[pipeline.len - 1].end]) else "",
             });
-        } else try actions.append(arena, .{ .kind = null, .text = whole });
+        } else {
+            const ssh = std.mem.eql(u8, name, "ssh");
+            const search = plain and std.mem.eql(u8, name, "rg") and head.words.len >= 2;
+            try actions.append(arena, .{
+                .kind = null,
+                .text = whole,
+                .remote = if (ssh) try sshDetail(arena, head.words) else null,
+                .search = if (search) try searchDetail(arena, head.words) else null,
+            });
+        }
     }
     return actions.items;
 }
@@ -364,6 +375,7 @@ const Lexer = struct {
     src: []const u8,
     at: usize = 0,
     failed: bool = false,
+    preview: bool = false,
 
     fn step(self: *Lexer) !?Step {
         if (self.failed) return null;
@@ -471,18 +483,30 @@ const Lexer = struct {
             const c = self.src[self.at];
             switch (c) {
                 ' ', '\t', '\n', ';', '|', '&', '<', '>', '(', ')' => break,
-                '$', '`' => return null,
+                '$' => {
+                    if (!self.preview or std.mem.startsWith(u8, self.src[self.at..], "$(")) return null;
+                    try out.append(self.arena, c);
+                    self.at += 1;
+                },
+                '`' => return null,
                 '\'' => {
                     const end = std.mem.indexOfScalarPos(u8, self.src, self.at + 1, '\'') orelse return null;
                     try out.appendSlice(self.arena, self.src[self.at + 1 .. end]);
                     self.at = end + 1;
                 },
                 '"' => {
-                    const end = std.mem.indexOfScalarPos(u8, self.src, self.at + 1, '"') orelse return null;
-                    const inner = self.src[self.at + 1 .. end];
-                    if (std.mem.indexOfAny(u8, inner, "$`\\") != null) return null;
-                    try out.appendSlice(self.arena, inner);
-                    self.at = end + 1;
+                    self.at += 1;
+                    while (self.at < self.src.len and self.src[self.at] != '"') : (self.at += 1) {
+                        const ch = self.src[self.at];
+                        if (ch == '`' or (ch == '$' and (!self.preview or std.mem.startsWith(u8, self.src[self.at..], "$(")))) return null;
+                        if (ch == '\\') {
+                            if (!self.preview or self.at + 1 >= self.src.len) return null;
+                            if (std.mem.indexOfScalar(u8, "\\\"$`", self.src[self.at + 1]) != null) self.at += 1;
+                        }
+                        try out.append(self.arena, self.src[self.at]);
+                    }
+                    if (self.at >= self.src.len) return null;
+                    self.at += 1;
                 },
                 '\\' => {
                     if (self.at + 1 >= self.src.len) return null;
@@ -499,3 +523,110 @@ const Lexer = struct {
         return if (any) out.items else null;
     }
 };
+
+/// Only presentation uses this pass. A launcher must have exactly one script
+/// argument. Codex joins single- and double-quoted segments in that word.
+pub fn previewCommand(arena: std.mem.Allocator, raw: []const u8) ![]const u8 {
+    const render = @import("render.zig");
+    var command = raw;
+    if (render.shellPayload(raw)) |payload| {
+        var shell = Lexer{ .arena = arena, .src = payload, .preview = true };
+        const script = (try shell.word()) orelse return raw;
+        if (shell.at != payload.len) return raw;
+        command = script;
+    }
+    return skipSetup(arena, command);
+}
+
+/// Skip only complete, simple setup steps before another command. Dynamic
+/// execution, redirects and conditional fallbacks stay visible.
+fn skipSetup(arena: std.mem.Allocator, command: []const u8) ![]const u8 {
+    const render = @import("render.zig");
+    var lex = Lexer{ .arena = arena, .src = command, .preview = true };
+    var start: usize = 0;
+    while (true) {
+        lex.skipBlanks();
+        const at = lex.at;
+        const word = (try lex.word()) orelse break;
+        if (std.mem.eql(u8, word, "cd")) {
+            lex.skipBlanks();
+            _ = (try lex.word()) orelse break;
+        } else if (std.mem.eql(u8, word, "export")) {
+            var count: usize = 0;
+            while (true) {
+                lex.skipBlanks();
+                const arg = (try lex.word()) orelse break;
+                if (!render.isShellAssignment(arg)) return command[start..];
+                count += 1;
+            }
+            if (count == 0) break;
+        } else if (render.isShellAssignment(word)) {
+            lex.skipBlanks();
+            if (lex.at < command.len and std.mem.indexOfScalar(u8, ";&|\n<>()", command[lex.at]) == null) continue;
+        } else return command[at..];
+        lex.skipBlanks();
+        if (lex.at == command.len) break;
+        if (std.mem.startsWith(u8, command[lex.at..], "&&")) {
+            lex.at += 2;
+        } else if (command[lex.at] == ';' or command[lex.at] == '\n') {
+            lex.at += 1;
+        } else break;
+        lex.skipBlanks();
+        if (lex.at >= command.len) break;
+        start = lex.at;
+    }
+    return command[start..];
+}
+
+fn sshDetail(arena: std.mem.Allocator, words: []const []const u8) !?[]const u8 {
+    var i: usize = 1;
+    while (i < words.len and std.mem.startsWith(u8, words[i], "-")) : (i += 1) {
+        const option = words[i];
+        if (std.mem.eql(u8, option, "--")) {
+            i += 1;
+            break;
+        }
+        for (option[1..], 1..) |flag, pos| {
+            if (std.mem.indexOfScalar(u8, "BbcDEeFIiJLlmOoPpQRSWw", flag) != null) {
+                if (pos + 1 == option.len) i += 1;
+                break;
+            }
+            if (std.mem.indexOfScalar(u8, "46AaCfGgKkMNnqsTtVvXxYy", flag) == null) return null;
+        }
+    }
+    if (i >= words.len) return null;
+    const host = words[i];
+    if (i + 1 == words.len) return host;
+    const raw = if (i + 2 == words.len) words[i + 1] else try std.mem.join(arena, " ", words[i + 1 ..]);
+    const remote = try skipSetup(arena, raw);
+    return try std.fmt.allocPrint(arena, "{s} · {s}", .{ host, try remotePreview(arena, remote) });
+}
+
+fn searchDetail(arena: std.mem.Allocator, words: []const []const u8) !?[]const u8 {
+    // Preserve flags that affect the meaning of the search, and avoid
+    // confusing an option's operand with the pattern.
+    var i: usize = 1;
+    if (std.mem.eql(u8, words[i], "-n")) i += 1;
+    if (i == words.len or std.mem.startsWith(u8, words[i], "-")) return null;
+    return try std.mem.join(arena, " ", words[i..]);
+}
+
+/// Keep the remote program visible. For long psql invocations (including
+/// inline scripts), excerpt the relation from the literal SQL when present.
+/// This is a text preview, never a classification of a query as read-only.
+fn remotePreview(arena: std.mem.Allocator, remote: []const u8) ![]const u8 {
+    const line = firstLine(remote);
+    const psql = std.mem.indexOf(u8, remote, "psql") orelse return line;
+    const first = line[0 .. std.mem.indexOfAny(u8, line, " \t") orelse line.len];
+    const prefix: []const u8 = if (psql == 0) "" else if (@import("render.zig").isShellAssignment(first)) "… " else try std.fmt.allocPrint(arena, "{s} … ", .{first});
+    var words = std.mem.tokenizeAny(u8, remote[psql..], " \t\r\n;'\"\\()");
+    var verb: ?[]const u8 = null;
+    while (words.next()) |word| {
+        if (std.ascii.eqlIgnoreCase(word, "select") or std.ascii.eqlIgnoreCase(word, "delete")) verb = word;
+        if (verb == null or !std.ascii.eqlIgnoreCase(word, "from")) continue;
+        const table = words.next() orelse break;
+        for (table) |ch| if (!std.ascii.isAlphanumeric(ch) and ch != '_' and ch != '.') return line;
+        return try std.fmt.allocPrint(arena, "{s}psql … {s} … {s} {s} …", .{ prefix, verb.?, word, table });
+    }
+    return line;
+}

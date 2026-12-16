@@ -941,6 +941,13 @@ test "working activity names each operational phase" {
     try std.testing.expect(std.mem.indexOf(u8, detail.text, " total") != null);
     try std.testing.expect(std.mem.indexOf(u8, detail.text, " here") != null);
     try std.testing.expect(std.mem.indexOf(u8, detail.text, "streaming ↑ 4.0KiB") != null);
+    transcript.guest = true;
+    transcript.phase_started_ms = transcript.turn_started_ms;
+    transcript.stream_status_at_ms = 0;
+    transcript.blocks = &.{.{ .kind = .tool_result, .text = &.{}, .label = &.{}, .timestamp_ms = nowWallMs(transcript.io) - 2000 }};
+    const after_tool = try workingDetail(arena, &transcript);
+    try std.testing.expect(std.mem.indexOf(u8, after_tool.text, "2s since tool") != null);
+    try std.testing.expect(std.mem.indexOf(u8, after_tool.text, " here") == null);
 }
 
 test "guest activity renders a nested agent and process tree" {
@@ -1845,6 +1852,10 @@ test "guest transcript groups consecutive and alternating repeated tool calls wi
 }
 
 fn questionTranscriptText(arena: std.mem.Allocator, blocks: []const RenderBlock, guest: bool) ![]const u8 {
+    return transcriptText(arena, blocks, guest, false, 100);
+}
+
+fn transcriptText(arena: std.mem.Allocator, blocks: []const RenderBlock, guest: bool, expanded: bool, width: u16) ![]const u8 {
     const gpa = std.testing.allocator;
     var threaded: std.Io.Threaded = .init(gpa, .{});
     defer threaded.deinit();
@@ -1857,7 +1868,7 @@ fn questionTranscriptText(arena: std.mem.Allocator, blocks: []const RenderBlock,
     var transcript = Transcript{
         .io = threaded.io(),
         .blocks = blocks,
-        .show_tool_transcript = false,
+        .show_tool_transcript = expanded,
         .state = .idle,
         .layout_epoch = 0,
         .delta = "",
@@ -1874,7 +1885,7 @@ fn questionTranscriptText(arena: std.mem.Allocator, blocks: []const RenderBlock,
         .tail_layout_cache = &tail,
         .stream_layout_cache = &stream,
     };
-    const lines = try layoutLines(arena, gpa, &transcript, 100);
+    const lines = try layoutLines(arena, gpa, &transcript, width);
     var out: std.ArrayList(u8) = .empty;
     for (lines.items) |line| {
         try out.appendSlice(arena, try lineText(arena, line));
@@ -2621,4 +2632,60 @@ test "profile show wraps the entire profile beyond the ordinary system note limi
     const rendered = try questionTranscriptText(a, &.{.{ .kind = .system_note, .turn_id = 1, .label = @constCast("profile"), .text = body }}, true);
     try std.testing.expect(std.mem.indexOf(u8, rendered, "Handwritten preferences") != null);
     try std.testing.expect(std.mem.indexOf(u8, rendered, "Use muted blue.") != null);
+}
+
+test "guest activity shows the operation after quoted shell setup and expands the original" {
+    var state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const prefix =
+        \\/bin/zsh -lc 'cd ~/Work/checkout; export GOPROXY=off PATH="$PWD/bin:$HOME/bin:$PATH";
+    ;
+    const cases = [_]struct { cmd: []const u8, preview: []const u8 }{
+        .{ .cmd = prefix ++ " sed -n " ++ "'\"'590,629p' src/service.go\"", .preview = "Read src/service.go:590-629" },
+        .{ .cmd = prefix ++ " rg -n " ++ "'\"'graph|navigation' src\"", .preview = "Search graph|navigation" },
+        .{ .cmd = prefix ++ " go test ./...'", .preview = "Bash go test ./..." },
+        .{ .cmd = prefix ++ " /opt/bin/ssh -o BatchMode=yes -p 22 user@host " ++ "'\"'cd /app; psql -X -c \\\"SELECT id FROM drafts\\\"'\"", .preview = "SSH user@host · psql" },
+    };
+    for (cases) |case| {
+        const blocks = [_]RenderBlock{.{ .kind = .tool_call, .text = try std.json.Stringify.valueAlloc(arena, .{ .command = case.cmd }, .{}), .label = try arena.dupe(u8, "Bash") }};
+        const compact = try transcriptText(arena, &blocks, true, false, 44);
+        try std.testing.expect(std.mem.indexOf(u8, compact, case.preview) != null);
+        try std.testing.expect(std.mem.indexOf(u8, compact, "GOPROXY") == null);
+        const expanded = try transcriptText(arena, &blocks, true, true, 44);
+        try std.testing.expect(std.mem.indexOf(u8, expanded, "/bin/zsh -lc") != null);
+        try std.testing.expect(std.mem.indexOf(u8, expanded, "GOPROXY") != null);
+    }
+}
+
+test "compact rows distinguish different setup and preserve shell fallbacks" {
+    var state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    var blocks: [2]RenderBlock = undefined;
+    for ([_][]const u8{ "cd /work/a && go test ./...", "cd /work/b && go test ./..." }, &blocks) |command, *call| {
+        call.* = .{
+            .kind = .tool_call,
+            .text = try std.json.Stringify.valueAlloc(arena, .{ .command = command }, .{}),
+            .label = try arena.dupe(u8, "Bash"),
+        };
+    }
+    const compact = try transcriptText(arena, &blocks, true, false, 80);
+    try std.testing.expectEqual(2, std.mem.count(u8, compact, "go test ./..."));
+    try std.testing.expect(std.mem.indexOf(u8, compact, "×2") == null);
+
+    const cases = [_]struct { cmd: []const u8, preview: []const u8 }{
+        .{ .cmd = "bash -c 'cat a' 'positional'", .preview = "bash -c 'cat a' 'positional'" },
+        .{ .cmd = "cd /work || exit 1", .preview = "cd /work || exit 1" },
+        .{ .cmd = "export A=$(make prepare); go test", .preview = "export A=$(make prepare); go test" },
+        .{ .cmd = "export ONLY=one", .preview = "export ONLY=one" },
+        .{ .cmd = "A=b B=c make check", .preview = "make check" },
+        .{ .cmd = "ssh -i key -oBatchMode=yes host 'cd /project && git status'", .preview = "host · git status" },
+        .{ .cmd = "cat a; ssh host 'psql -c \"DELETE FROM drafts\"'; git status", .preview = "SSH host · psql … DELETE … FROM drafts … · read a · git status" },
+        .{ .cmd = "ssh -p 123 host 'psql -c \"SELECT id FROM drafts\"'", .preview = "host · psql … SELECT … FROM drafts …" },
+    };
+    for (cases) |case| {
+        const args = try std.json.Stringify.valueAlloc(arena, .{ .command = case.cmd }, .{});
+        try std.testing.expectEqualStrings(case.preview, (try toolDisplayArgDecoded(arena, "Bash", args, "")).?);
+    }
 }
