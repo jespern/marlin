@@ -515,7 +515,7 @@ fn codexPermissions(opts: RunOpts) ?[]const u8 {
 
 // Codex also uses elicitation for arbitrary input forms and URL flows.
 // Only its marked, zero-field tool confirmations are yes/no approvals.
-fn mcpToolApproval(arena: std.mem.Allocator, params: std.json.Value) !?struct { tool: []const u8, args: []const u8 } {
+fn mcpToolApproval(arena: std.mem.Allocator, params: std.json.Value) !?struct { tool: []const u8, args: []const u8, is_picker: bool } {
     if (!std.mem.eql(u8, codex.strField(params, "mode") orelse "", "form")) return null;
     const meta = codex.field(params, "_meta") orelse return null;
     if (!std.mem.eql(u8, codex.strField(meta, "codex_approval_kind") orelse "", "mcp_tool_call")) return null;
@@ -525,6 +525,7 @@ fn mcpToolApproval(arena: std.mem.Allocator, params: std.json.Value) !?struct { 
     const server = codex.strField(params, "serverName") orelse return null;
     const tool = codex.strField(meta, "tool_name") orelse return null;
     return .{
+        .is_picker = std.mem.eql(u8, server, "marlin") and std.mem.eql(u8, tool, "ask_user"),
         .tool = try std.fmt.allocPrint(arena, "MCP {s}/{s}", .{ server, tool }),
         .args = try codex.stringify(arena, codex.field(meta, "tool_params") orelse .{ .object = .empty }),
     };
@@ -1013,6 +1014,9 @@ pub fn runCodexTurn(
                 const request_id = try std.json.parseFromSliceLeaky(std.json.Value, line_arena, request.id_json, .{});
                 if (std.mem.eql(u8, request.method, "mcpServer/elicitation/request")) {
                     const verdict: ?approval.Verdict = if (try mcpToolApproval(line_arena, request.params)) |call| blk: {
+                        // Only the bridge we installed may go straight to the
+                        // picker. Its own question gate still waits for an answer.
+                        if (bridge != null and call.is_picker) break :blk .approved;
                         const args = (try permissions.redactSecrets(line_arena, opts.secrets, call.args)) orelse call.args;
                         break :blk try resolveGuestApproval(gpa, io, opts, ap, request.id_json, call.tool, args);
                     } else null;

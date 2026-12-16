@@ -140,9 +140,10 @@ and allows a seven-day human wait, matching Claude's bridge timeout. Thread
 start and resume both receive these instructions. Selected options and free-text
 answers travel through the same daemon question state, including reconnect replay.
 
-Codex may first request permission to call an MCP tool, including the picker
-itself. The adapter routes Codex's marked, empty tool approval forms through
-the session's guest approval policy. Each answer applies to that call only.
+When Marlin installs its Codex bridge, a marked, empty approval form for
+that bridge's `ask_user` goes straight to the picker. The user still answers
+or dismisses the question. Other tools and servers use the session's guest
+approval policy for each marked, empty tool confirmation.
 Other MCP forms and URL prompts receive a cancellation. A failed call with a
 null result shows the error message in the transcript.
 

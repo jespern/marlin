@@ -953,7 +953,7 @@ test "codex guest persists app-server items and resumes its durable thread" {
     defer temp.deinit();
     const script =
         \\#!/bin/sh
-        \\case "$*" in "-c sandbox_workspace_write.network_access=true app-server --listen stdio://") ;; *) exit 9 ;; esac
+        \\case "$*" in "-c sandbox_workspace_write.network_access=true -c mcp_servers.marlin="*" app-server --listen stdio://") ;; *) exit 9 ;; esac
         \\[ -z "$OPENAI_API_KEY" ] || exit 7
         \\while IFS= read -r line; do
         \\  case "$line" in
@@ -973,6 +973,9 @@ test "codex guest persists app-server items and resumes its durable thread" {
         \\      IFS= read -r approval
         \\      case "$approval" in *'"decision":"accept"'*) ;; *) exit 8 ;; esac
         \\      echo '{"method":"mcpServer/elicitation/request","id":0,"params":{"threadId":"thread_marlin_test","turnId":"turn_test","serverName":"marlin","mode":"form","_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"ask_user","tool_params":{"question":"test"}},"message":"Allow the marlin MCP server to run tool \"ask_user\"?","requestedSchema":{"type":"object","properties":{}}}}'
+        \\      IFS= read -r approval
+        \\      case "$approval" in *'"id":0'*'"action":"accept"'*) ;; *) exit 12 ;; esac
+        \\      echo "$OTHER_PICKER"
         \\      IFS= read -r approval
         \\      case "$approval" in *'"id":0'*'"action":"'"$action"'","content":'"$content"*) ;; *) exit 10 ;; esac
         \\      echo '{"id":1,"method":"mcpServer/elicitation/request","params":{"mode":"form","serverName":"other","message":"Enter a name","requestedSchema":{"type":"object","properties":{"name":{"type":"string"}}}}}'
@@ -1003,6 +1006,20 @@ test "codex guest persists app-server items and resumes its durable thread" {
     var env = std.process.Environ.Map.init(gpa);
     defer env.deinit();
     try env.put(codex.binary_env, script_path);
+    const other_picker = try std.json.Stringify.valueAlloc(gpa, .{
+        .method = "mcpServer/elicitation/request",
+        .id = 0,
+        .params = .{
+            .threadId = "thread_marlin_test",
+            .turnId = "turn_test",
+            .serverName = "other",
+            .mode = "form",
+            ._meta = .{ .codex_approval_kind = "mcp_tool_call", .tool_name = "ask_user", .tool_params = .{ .question = "test" } },
+            .requestedSchema = .{ .type = "object", .properties = struct {}{} },
+        },
+    }, .{});
+    defer gpa.free(other_picker);
+    try env.put("OTHER_PICKER", other_picker);
     try env.put("PATH", "/usr/bin:/bin");
     try env.put("OPENAI_API_KEY", "must-not-reach-guest-tools");
     var store = try Store.open(gpa, null);
@@ -1022,7 +1039,7 @@ test "codex guest persists app-server items and resumes its durable thread" {
         fn decide(ctx: ?*anyopaque, id: u64, _: []const u8, tool: []const u8, args: []const u8) bool {
             const self: *@This() = @ptrCast(@alignCast(ctx.?));
             if (std.mem.eql(u8, tool, "Bash")) return self.gate.resolve(self.io, id, .approved);
-            if (!std.mem.eql(u8, tool, "MCP marlin/ask_user") or std.mem.indexOf(u8, args, "question") == null) return false;
+            if (!std.mem.eql(u8, tool, "MCP other/ask_user") or std.mem.indexOf(u8, args, "question") == null) return false;
             self.mcp_requests += 1;
             return self.gate.resolve(self.io, id, if (self.mcp_requests == 1) .approved else .denied);
         }
@@ -1053,6 +1070,7 @@ test "codex guest persists app-server items and resumes its durable thread" {
         .endpoint = .{ .url = "", .bearer = null, .model = "default", .backend = .{ .guest = .codex } },
         .cfg = config.defaults(),
         .tool_environ = &env,
+        .marlin_exe = "/test/marlin",
         .approval_mode = .default,
         .gate = &activity_probe.gate,
         .on_approval_needed = ActivityProbe.decide,
