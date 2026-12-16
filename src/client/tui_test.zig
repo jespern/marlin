@@ -8278,6 +8278,31 @@ test "an image delivered while a tab is parked re-lays out that tab" {
     try std.testing.expect(app.saved_views.get(1).?.layout_epoch != parked);
 }
 
+test "remote reconnect snapshots only the focused tab and preserves pending inputs" {
+    const gpa = std.testing.allocator;
+    var conn: attach.Conn = undefined;
+    var app = App{ .gpa = gpa, .io = std.testing.io, .conn = &conn, .view = .{
+        .sid = 17,
+        .editor = Editor.init(gpa),
+    } };
+    defer app.deinit();
+    const first = tui.reconnectSubscription(&app.view);
+    try std.testing.expectEqual(1, first.from_seq);
+    try std.testing.expectEqual(tui.initial_replay_blocks, first.tail_limit);
+    app.view.last_seq = 10;
+    const warm = tui.reconnectSubscription(&app.view);
+    try std.testing.expectEqual(0, warm.from_seq);
+    try std.testing.expectEqual(tui.initial_replay_blocks, warm.tail_limit);
+    app.pushInputEcho(.steer, "keep this pending", 1, null);
+    const pending = tui.reconnectSubscription(&app.view);
+    try std.testing.expectEqual(17, pending.sid);
+    try std.testing.expectEqual(11, pending.from_seq);
+    try std.testing.expectEqual(0, pending.tail_limit);
+    try std.testing.expectEqual(tui.initial_replay_blocks, pending.replay_limit);
+    app.view.sid = 18;
+    try std.testing.expect(!std.meta.eql(pending, tui.reconnectSubscription(&app.view)));
+}
+
 test "returning to a tab with pending input replays missed deliveries and retains its cache" {
     const gpa = std.testing.allocator;
     var threaded: Io.Threaded = .init(gpa, .{});

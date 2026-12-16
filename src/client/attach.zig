@@ -58,6 +58,8 @@ pub const Conn = struct {
     writer: *std.Io.Writer,
     rbuf: []u8,
     wbuf: []u8,
+    /// The TUI handshake already requested the catalog after the transcript.
+    watching_sessions: bool = false,
     /// Daemon capabilities from hello_ok; populated by connect().
     sandbox_available: bool = false,
     session_recaps: bool = false,
@@ -156,6 +158,12 @@ pub const Conn = struct {
 
     pub fn daemonVersion(self: *const Conn) []const u8 {
         return self.daemon_version_buf[0..self.daemon_version_len];
+    }
+
+    pub fn watchSessions(self: *Conn) !void {
+        if (self.watching_sessions) return;
+        try self.send(.{ .session_watch = proto.TuiAttach.watch });
+        self.watching_sessions = true;
     }
 
     pub fn send(self: *Conn, msg: proto.ClientMsg) !void {
@@ -405,16 +413,32 @@ pub fn readAuthToken(gpa: std.mem.Allocator, io: Io, environ: *const std.process
 }
 
 pub fn handshake(conn: *Conn, timeout_ms: u32, cancel: ?*const ConnectCancel) !void {
-    return handshakeWithList(conn, timeout_ms, cancel, null);
+    return handshakeWithRead(conn, timeout_ms, cancel, null);
 }
 
-const SessionList = @FieldType(proto.ClientMsg, "session_list");
+pub const Subscription = @FieldType(proto.ClientMsg, "sub");
 
-pub fn handshakeWithList(
+/// Only reads that do not depend on negotiated capabilities can overlap hello.
+pub const InitialRead = union(enum) {
+    list: @FieldType(proto.ClientMsg, "session_list"),
+    replay: Subscription,
+
+    fn send(self: InitialRead, conn: *Conn) !void {
+        switch (self) {
+            .list => |list| try conn.send(.{ .session_list = list }),
+            .replay => |sub| {
+                try conn.send(.{ .sub = sub });
+                try conn.watchSessions();
+            },
+        }
+    }
+};
+
+pub fn handshakeWithRead(
     conn: *Conn,
     timeout_ms: u32,
     cancel: ?*const ConnectCancel,
-    initial_list: ?SessionList,
+    initial_read: ?InitialRead,
 ) !void {
     if (connectCancelled(cancel)) return error.ConnectCanceled;
     var deadline = HandshakeDeadline{ .conn = conn, .timeout_ms = timeout_ms, .cancel = cancel };
@@ -428,8 +452,8 @@ pub fn handshakeWithList(
         .bridge_token = conn.bridge_token,
     } });
     // The dispatcher handles these records in order and authenticates hello
-    // first. Leave the list reply buffered for the TUI after hello_ok.
-    if (initial_list) |list| try conn.send(.{ .session_list = list });
+    // first. Leave the read reply buffered for the TUI after hello_ok.
+    if (initial_read) |request| try request.send(conn);
     var arena_state = std.heap.ArenaAllocator.init(conn.gpa);
     defer arena_state.deinit();
     const hello = conn.recvUntil(arena_state.allocator(), .hello_ok) catch |err| {
@@ -495,8 +519,9 @@ pub fn reconnectCancelable(
     environ: *const std.process.Environ.Map,
     self_exe: []const u8,
     cancel: *const ConnectCancel,
+    replay: ?Subscription,
 ) !*Conn {
-    return connectWithMode(gpa, io, environ, self_exe, cancel, true, null);
+    return connectWithMode(gpa, io, environ, self_exe, cancel, true, if (replay) |sub| .{ .replay = sub } else null);
 }
 
 /// Only a new TUI wants a catalog alongside hello. A reconnect already
@@ -509,8 +534,15 @@ pub fn connectTui(
     cancel: *const ConnectCancel,
     background: bool,
     lookup: ?[]const u8,
+    replay: proto.TuiAttach,
 ) !*Conn {
-    return connectWithMode(gpa, io, environ, self_exe, cancel, background, .{ .include_archived = true, .lookup = lookup });
+    // A local launch still has to verify that the row belongs to its cwd.
+    const remote = if (environ.get(remote_env)) |host| host.len > 0 else false;
+    return connectWithMode(gpa, io, environ, self_exe, cancel, background, .{ .list = .{
+        .include_archived = true,
+        .lookup = lookup,
+        .tui_attach = if (remote and lookup != null) replay else null,
+    } });
 }
 
 fn connectWithMode(
@@ -520,11 +552,11 @@ fn connectWithMode(
     self_exe: []const u8,
     cancel: ?*const ConnectCancel,
     reconnecting: bool,
-    initial_list: ?SessionList,
+    initial_read: ?InitialRead,
 ) !*Conn {
     if (connectCancelled(cancel)) return error.ConnectCanceled;
     if (environ.get(remote_env)) |host| {
-        if (host.len > 0) return connectRemote(gpa, io, host, cancel, reconnecting, initial_list);
+        if (host.len > 0) return connectRemote(gpa, io, host, cancel, reconnecting, initial_read);
     }
     var spawned = false;
     var ready_pipe: ?Io.File = null;
@@ -550,7 +582,7 @@ fn connectWithMode(
                 continue;
             };
             errdefer candidate.deinit();
-            if (initial_list) |list| try candidate.send(.{ .session_list = list });
+            if (initial_read) |request| try request.send(candidate);
             return candidate;
         }
 
@@ -677,7 +709,7 @@ fn connectRemote(
     host: []const u8,
     cancel: ?*const ConnectCancel,
     reconnecting: bool,
-    initial_list: ?SessionList,
+    initial_read: ?InitialRead,
 ) !*Conn {
     if (host.len == 0 or host[0] == '-') return error.InvalidRemoteHost;
     // One transient retry, not the local loop's hundred: each attempt pays
@@ -693,7 +725,7 @@ fn connectRemote(
         // marlin keeps no host registry.
         const argv = remoteArgv(host, reconnecting);
         const conn = try spawnChildConnWithStderr(gpa, io, &argv, !reconnecting);
-        handshakeWithList(conn, remote_handshake_timeout_ms, cancel, initial_list) catch |err| {
+        handshakeWithRead(conn, remote_handshake_timeout_ms, cancel, initial_read) catch |err| {
             conn.deinit();
             if (err == error.ConnectCanceled) return err;
             if (!reconnecting and attempt < 1 and isTransientHandshakeError(err)) {

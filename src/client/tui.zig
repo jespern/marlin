@@ -129,6 +129,10 @@ const terminal_osc = @import("terminal_osc.zig");
 /// SQLite remains the scrollback owner. The TUI holds only a bounded window,
 /// paging in either direction as the viewport reaches an edge.
 pub const initial_replay_blocks: u32 = 96;
+const tui_attach: proto.TuiAttach = .{
+    .tail_limit = initial_replay_blocks,
+    .prompt_history_limit = Editor.max_history_entries,
+};
 pub const history_window_blocks: usize = 384;
 // Keep the divergence plumbing available while showing only the branch.
 pub const show_git_divergence = false;
@@ -5507,7 +5511,21 @@ pub const ReconnectSchedule = struct {
     }
 };
 
+/// Snapshot on the UI thread. A pending echo needs ordered catch-up
+/// from the last applied block, otherwise reload just the newest window.
+pub fn reconnectSubscription(view: *const SessionView) attach.Subscription {
+    var sub = tui_attach.subscription(view.sid);
+    if (view.last_seq == 0) return sub;
+    if (hasPendingInput(view.blocks.items)) {
+        sub.from_seq = view.last_seq +| 1;
+        sub.replay_limit = initial_replay_blocks;
+        sub.tail_limit = 0;
+    } else sub.from_seq = 0;
+    return sub;
+}
+
 const ReconnectJob = struct {
+    replay: ?attach.Subscription,
     app: *App,
     loop: *vaxis.Loop(Event),
     self_exe: []const u8,
@@ -5533,7 +5551,7 @@ const ReconnectJob = struct {
         while (schedule.nextDelayMs()) |delay_ms| {
             if (!job.waitBetweenAttempts(delay_ms)) return;
             const environ = job.app.environ orelse break;
-            const conn = attach.reconnectCancelable(job.app.gpa, job.app.io, environ, job.self_exe, &job.cancel) catch |err| {
+            const conn = attach.reconnectCancelable(job.app.gpa, job.app.io, environ, job.self_exe, &job.cancel, job.replay) catch |err| {
                 if (err == error.ConnectCanceled) return;
                 if (schedule.remote and !attach.isRetryableReconnectError(err)) break;
                 continue;
@@ -5558,52 +5576,25 @@ fn adoptReconnectedConn(app: *App, loop: *vaxis.Loop(Event), lines: *DaemonLines
     // Restore subscriptions before publishing the transport to App. A failed
     // replay request then leaves the dead connection as the sole owner and the
     // fresh connection can be destroyed without a reader thread racing it.
-    new_conn.send(.{ .session_watch = .{ .incremental = true, .guest_quota = true } }) catch {
+    new_conn.watchSessions() catch {
         new_conn.deinit();
         return false;
     };
     new_conn.send(.{ .council_list = .{} }) catch {};
     if (new_conn.handover) new_conn.send(.{ .handover_watch = .{} }) catch {};
-    if (app.view.last_seq == 0) {
-        new_conn.send(.{ .sub = .{
-            .skill_catalog = true,
-            .prompt_history_limit = Editor.max_history_entries,
-            .sid = app.view.sid,
-            .from_seq = 1,
-            .tail_limit = initial_replay_blocks,
-        } }) catch {
-            new_conn.deinit();
-            return false;
-        };
-    } else if (hasPendingInput(app.view.blocks.items)) {
+    const sub = reconnectSubscription(&app.view);
+    // Remote reconnects already sent this snapshot alongside hello.
+    if (!app.remote_transport) new_conn.send(.{ .sub = sub }) catch {
+        new_conn.deinit();
+        return false;
+    };
+    if (app.view.last_seq != 0) {
         app.view.history_loading = true;
-        new_conn.send(.{ .sub = .{
-            .skill_catalog = true,
-            .prompt_history_limit = Editor.max_history_entries,
-            .sid = app.view.sid,
-            .from_seq = app.view.last_seq +| 1,
-            .replay_limit = initial_replay_blocks,
-        } }) catch {
-            app.view.history_loading = false;
-            new_conn.deinit();
-            return false;
-        };
-    } else {
-        app.view.history_loading = true;
-        app.view.history_tail_reload = true;
-        app.view.history_before_seq = 0;
-        app.view.history_after_seq = 0;
-        new_conn.send(.{ .sub = .{
-            .skill_catalog = true,
-            .prompt_history_limit = Editor.max_history_entries,
-            .sid = app.view.sid,
-            .tail_limit = initial_replay_blocks,
-        } }) catch {
-            app.view.history_loading = false;
-            app.view.history_tail_reload = false;
-            new_conn.deinit();
-            return false;
-        };
+        if (sub.tail_limit != 0) {
+            app.view.history_tail_reload = true;
+            app.view.history_before_seq = 0;
+            app.view.history_after_seq = 0;
+        }
     }
 
     // Start the replacement reader against its explicit Conn before swapping
@@ -6120,7 +6111,7 @@ pub const Host = struct {
         app.loop = loop;
         if (app.voiceOnDaemon()) app.requestRemoteVoice(.silent) else app.initVoiceFromConfig();
         const conn = app.conn;
-        try conn.send(.{ .session_watch = .{ .incremental = true, .guest_quota = true } });
+        try conn.watchSessions();
         if (conn.handover) conn.send(.{ .handover_watch = .{} }) catch {};
         conn.send(.{ .council_list = .{} }) catch {};
         h.rt = try std.Thread.spawn(.{}, readerThread, .{ app.gpa, conn, loop, &h.lines, false });
@@ -6163,7 +6154,12 @@ pub const Host = struct {
     }
 
     fn reconnect(h: *Host) !void {
-        h.reconnect_job = .{ .app = &h.app, .loop = h.workspace.loop.?, .self_exe = h.workspace.exe };
+        h.reconnect_job = .{
+            .app = &h.app,
+            .loop = h.workspace.loop.?,
+            .self_exe = h.workspace.exe,
+            .replay = if (h.app.remote_transport) reconnectSubscription(&h.app.view) else null,
+        };
         h.reconnect_thread = try std.Thread.spawn(.{}, ReconnectJob.run, .{&h.reconnect_job});
     }
 
@@ -6181,6 +6177,14 @@ pub const Host = struct {
             if (h.reconnect_thread) |t| t.join();
             h.reconnect_thread = null;
             if (maybe) |c| {
+                // Never feed buffered blocks to a different view if the
+                // user switched tabs or the replay cursor changed offline.
+                if (h.reconnect_job.replay) |sent| {
+                    if (!std.meta.eql(sent, reconnectSubscription(&app.view))) {
+                        c.deinit();
+                        return h.reconnect();
+                    }
+                }
                 if (!adoptReconnectedConn(app, h.workspace.loop.?, &h.lines, &h.rt.?, c)) {
                     if (app.remote_transport and !app.should_quit) return h.reconnect();
                     return error.RestoreFailed;
@@ -6212,7 +6216,7 @@ pub const Host = struct {
         var id_buf: [21]u8 = undefined;
         const lookup = sid_arg orelse if (preferred) |id| try std.fmt.bufPrint(&id_buf, "@{d}", .{id}) else null;
         // SSH must not read an authentication prompt from the live TUI.
-        const conn = try attach.connectTui(gpa, io, environ, ws.exe, &h.cancel, ws.loop != null, lookup);
+        const conn = try attach.connectTui(gpa, io, environ, ws.exe, &h.cancel, ws.loop != null, lookup, tui_attach);
         errdefer conn.deinit();
         // Cancel reads between the handshake and reader thread startup.
         // Unpublish before any error path can free the connection.
@@ -6351,15 +6355,12 @@ pub const Host = struct {
                     return error.StartupFailed;
                 };
             }
-            // Fast initial attach: the newest bounded window. The TUI backfills
-            // the durable log if the user actually reaches this window's top.
-            try conn.send(.{ .sub = .{
-                .skill_catalog = true,
-                .prompt_history_limit = Editor.max_history_entries,
-                .sid = sid,
-                .from_seq = 1,
-                .tail_limit = initial_replay_blocks,
-            } });
+            // Only a matching acknowledgement replaces the normal request.
+            // A legacy daemon or fallback selection still needs a subscription.
+            if (list.subscribed_sid) |subscribed| {
+                if (subscribed != sid) return error.UnexpectedSubscription;
+                conn.watching_sessions = true;
+            } else try conn.send(.{ .sub = tui_attach.subscription(sid) });
         }
 
         const app = &h.app;

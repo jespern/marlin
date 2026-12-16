@@ -116,6 +116,37 @@ and pipe tab and page p95 exceeded their targets. Repeat on a quiet
 host before publishing terminal numbers. Verification passed 1,274
 unit tests with one skip, 63 end-to-end scenarios and 14 terminal scenarios.
 
+### SSH attach and reconnect on 2026-12-16
+
+A remote TUI can now get its saved or explicitly requested tab, bounded
+transcript and catalog in one application round trip. The existing
+[frame benchmark](TESTING.md#terminal-performance) exercises this with
+`zig build bench -- --resume --roots 1000 --samples 20 --rtt-ms 40`.
+Authentication, retries and SSH keepalive settings are unchanged. An
+archived tab, ambiguous handle or older daemon still needs client-side
+selection or a separate subscription.
+
+A separate local experiment put the system OpenSSH client between the
+PTY and a disposable Go SSH peer using ephemeral Ed25519 keys. The peer
+ran only the tested binary's `_pipe`. A relay delayed the encrypted
+stream by 20 ms each way, including during login. Each build had two
+runs of eight fresh SSH sessions after warmup, reversing build order for
+the second pair. The terminal was 120×36 with 1,000 roots and 10,000
+blocks in each of two tabs. These are per-run p50 values in milliseconds,
+using the frame benchmark's nearest-rank convention.
+
+| Endpoint | 96397d4 | With combined attach and on-demand frameworks |
+|---|---:|---:|
+| Saved transcript visible | 480, 486 | 431, 432 |
+| Ctrl+S shows the right tab count | 483, 497 | 436, 436 |
+
+The remaining time includes SSH negotiation, authentication, process
+startup and terminal work. These small samples include host scheduling
+noise and exclude Wi-Fi and remote shell startup. A separate forced
+disconnect through a local pipe preserved a draft across reconnect
+and two tab switches with both updated peers and both combinations
+of an updated peer with 96397d4.
+
 ## Binary size and memory on 2026-12-16
 
 The homepage uses the installed arm64 executables on an Apple M5 running

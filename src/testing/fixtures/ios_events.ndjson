@@ -1,4 +1,4 @@
-{"session_list_result":{"sessions":[{"sid":12345678901234567890,"parent_sid":null,"kind":"root","parent_block_id":null,"max_rounds":0,"title":"large","title_locked":false,"cwd":"/work","model":"local/testing","effort":"auto","status":"idle","state":"idle","pause":"none","created_at":1,"tab_order":0,"running":false,"sandboxed":true,"full_access":true,"network_filtering":false,"plan_mode":false,"usage_credits":false,"guest_pid":0,"archived":false,"shell_id":0,"shell_title":"","shell_cwd":"","shell_running":null,"handle":""}],"known_ids":null,"brief":null}}
+{"session_list_result":{"sessions":[{"sid":12345678901234567890,"parent_sid":null,"kind":"root","parent_block_id":null,"max_rounds":0,"title":"large","title_locked":false,"cwd":"/work","model":"local/testing","effort":"auto","status":"idle","state":"idle","pause":"none","created_at":1,"tab_order":0,"running":false,"sandboxed":true,"full_access":true,"network_filtering":false,"plan_mode":false,"usage_credits":false,"guest_pid":0,"archived":false,"shell_id":0,"shell_title":"","shell_cwd":"","shell_running":null,"handle":""}],"known_ids":null,"brief":null,"subscribed_sid":null}}
 {"session_created":{"sid":88,"request_id":0}}
 {"session_upsert":{"session":{"sid":88,"parent_sid":null,"kind":"root","parent_block_id":null,"max_rounds":0,"title":"new","title_locked":true,"cwd":"/work","model":"local/testing","effort":"auto","status":"idle","state":"idle","pause":"none","created_at":2,"tab_order":0,"running":false,"sandboxed":false,"full_access":false,"network_filtering":false,"plan_mode":false,"usage_credits":false,"guest_pid":0,"archived":false,"shell_id":0,"shell_title":"","shell_cwd":"","shell_running":null,"handle":""}}}
 {"session_remove":{"sid":88}}
@@ -9,7 +9,7 @@
 {"session_recap":{"sid":12345678901234567890,"seq":9,"text":"ready","generated":false,"retry":false}}
 {"session_meta":{"sid":12345678901234567890,"tokens_in":12,"tokens_out":21,"context_used":321,"context_limit":1234}}
 {"model_list_result":{"models":["local/testing"],"meditation_model":"codex/fast","pricing":[],"efforts":[]}}
-{"session_list_result":{"sessions":[],"known_ids":null,"brief":null}}
+{"session_list_result":{"sessions":[],"known_ids":null,"brief":null,"subscribed_sid":null}}
 {"session_runtime_result":{"sid":12345678901234567890,"max_runtime_ms":12000,"uses_default":false}}
 {"session_autocompact_result":{"sid":12345678901234567890,"tokens":300000,"uses_default":false}}
 {"status":{"sid":12345678901234567890,"state":"idle","pause":"paused","err_text":null,"phase":null,"turn_ms":null,"phase_ms":null,"usage_credits":null,"guest_pid":null}}

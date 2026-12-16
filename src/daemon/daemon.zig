@@ -4933,17 +4933,28 @@ pub const Daemon = struct {
         self.sendTo(client, .{ .session_list_result = .{ .sessions = &.{}, .brief = entries } });
     }
 
-    pub fn sendSessionLookup(self: *Daemon, client: *Client, query: []const u8) !void {
+    pub fn sendSessionLookup(self: *Daemon, client: *Client, query: []const u8, tui_attach: ?proto.TuiAttach) !?@FieldType(proto.ClientMsg, "sub") {
         var arena = std.heap.ArenaAllocator.init(self.gpa);
         defer arena.deinit();
         const known = try self.store.sessionIds(arena.allocator());
         // Ambiguity diagnostics also need the candidate titles and directories.
-        const sid = session_handle.resolve(query, known) catch return self.sendSessionList(client, true);
+        const sid = session_handle.resolve(query, known) catch {
+            try self.sendSessionList(client, true);
+            return null;
+        };
         const row = try self.store.getSessionListing(sid);
         defer row.deinit(self.gpa);
         const infos = try self.sessionInfos(&.{row});
         defer self.freeSessionInfos(infos);
-        self.sendTo(client, .{ .session_list_result = .{ .sessions = infos, .known_ids = known } });
+        // An archived match is valid metadata but may be a stale saved
+        // focus. Let the client choose a fallback before streaming anything.
+        const subscribe = !row.archived and tui_attach != null and tui_attach.?.tail_limit > 0;
+        self.sendTo(client, .{ .session_list_result = .{
+            .sessions = infos,
+            .known_ids = known,
+            .subscribed_sid = if (subscribe) sid else null,
+        } });
+        return if (subscribe) tui_attach.?.subscription(sid) else null;
     }
 
     pub fn sendSessionList(self: *Daemon, client: *Client, include_archived: bool) !void {

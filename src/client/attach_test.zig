@@ -369,7 +369,12 @@ test "remote TUI sends lookup before hello_ok and preserves the buffered reply" 
     defer gpa.free(hello);
     const result = try proto.encode(gpa, proto.DaemonMsg{ .session_list_result = .{ .sessions = &.{}, .known_ids = &.{17} } });
     defer gpa.free(result);
-    const request = try proto.encode(gpa, proto.ClientMsg{ .session_list = .{ .include_archived = true, .lookup = "@17" } });
+    const list_request: @FieldType(proto.ClientMsg, "session_list") = .{
+        .include_archived = true,
+        .lookup = "@17",
+        .tui_attach = .{ .tail_limit = 96, .prompt_history_limit = 20 },
+    };
+    const request = try proto.encode(gpa, proto.ClientMsg{ .session_list = list_request });
     defer gpa.free(request);
     // Withhold both responses until we have the exact second request.
     const conn = try spawnChildConn(gpa, std.testing.io, &.{
@@ -382,9 +387,35 @@ test "remote TUI sends lookup before hello_ok and preserves the buffered reply" 
         hello,     result,
     });
     defer conn.deinit();
-    try attach.handshakeWithList(conn, 5_000, null, .{ .include_archived = true, .lookup = "@17" });
+    try attach.handshakeWithRead(conn, 5_000, null, .{ .list = list_request });
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const list = try conn.recvUntil(arena.allocator(), .session_list_result);
     try std.testing.expectEqualSlices(u64, &.{17}, list.known_ids.?);
+    // An older daemon returns metadata alone. The regular sub is still due.
+    try std.testing.expect(list.subscribed_sid == null);
+}
+
+test "remote reconnect sends bounded catch-up before hello_ok" {
+    const gpa = std.testing.allocator;
+    const sub: attach.Subscription = .{ .sid = 17, .from_seq = 93, .replay_limit = 96 };
+    const request = try proto.encode(gpa, proto.ClientMsg{ .sub = sub });
+    defer gpa.free(request);
+    const watch = try proto.encode(gpa, proto.ClientMsg{ .session_watch = proto.TuiAttach.watch });
+    defer gpa.free(watch);
+    const hello = try proto.encode(gpa, proto.DaemonMsg{ .hello_ok = .{ .proto_version = proto.proto_version, .daemon_version = "fake" } });
+    defer gpa.free(hello);
+    const conn = try spawnChildConn(gpa, std.testing.io, &.{
+        "/bin/sh", "-c",
+        \\IFS= read -r greeting && IFS= read -r replay && [ "$replay" = "$1" ] || exit 1
+        \\IFS= read -r watch && [ "$watch" = "$3" ] || exit 1
+        \\printf '%s' "$2"
+        \\cat >/dev/null
+        ,
+        "peer",    std.mem.trimEnd(u8, request, "\n"),
+        hello,     std.mem.trimEnd(u8, watch, "\n"),
+    });
+    defer conn.deinit();
+    try attach.handshakeWithRead(conn, 5_000, null, .{ .replay = sub });
+    try std.testing.expect(conn.watching_sessions);
 }

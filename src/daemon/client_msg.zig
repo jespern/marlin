@@ -445,7 +445,13 @@ fn handleSessionCatalogAndConfig(self: *Daemon, client: *Client, msg: proto.Clie
         },
         .session_list => |sl| {
             if (sl.include_archived and sl.brief) return self.sendBriefSessions(client);
-            if (sl.include_archived) if (sl.lookup) |query| return self.sendSessionLookup(client, query);
+            if (sl.include_archived) if (sl.lookup) |query| {
+                if (try self.sendSessionLookup(client, query, sl.tui_attach)) |sub| {
+                    try handleSubscribe(self, client, .{ .sub = sub });
+                    try startSessionWatch(self, client, proto.TuiAttach.watch);
+                }
+                return;
+            };
             try self.sendSessionList(client, sl.include_archived);
         },
         .input_history => |request| {
@@ -512,29 +518,7 @@ fn handleSessionCatalogAndConfig(self: *Daemon, client: *Client, msg: proto.Clie
         },
         .session_git_status => |request| try self.requestGitStatus(client, request.sid),
         .session_recap => |request| try self.requestRecap(client, request.sid, request.seq),
-        .session_watch => |sw| {
-            client.watches_sessions = true;
-            client.watches_session_deltas = sw.incremental;
-            client.watches_quota = sw.guest_quota;
-            if (sw.guest_quota) {
-                for (self.quotas.values) |entry| {
-                    if (entry) |quota| self.sendTo(client, .{ .guest_quota = quota });
-                }
-            }
-            try self.sendSessionList(client, false);
-            self.sendPendingApprovals(client);
-            var sessions = self.sessions.valueIterator();
-            while (sessions.next()) |session| {
-                session.*.guest_activity_mutex.lockUncancelable(self.io);
-                if (session.*.guest_activity.len > 0) {
-                    self.sendTo(client, .{ .guest_activity = .{
-                        .sid = session.*.id,
-                        .items = session.*.guest_activity,
-                    } });
-                }
-                session.*.guest_activity_mutex.unlock(self.io);
-            }
-        },
+        .session_watch => |sw| try startSessionWatch(self, client, sw),
         .session_kill => |sk| {
             // A shell session's shell ends with it (its transcript kept).
             if (self.sessionShell(sk.sid)) |host| self.closeShell(host);
@@ -951,6 +935,30 @@ fn handleSessionCatalogAndConfig(self: *Daemon, client: *Client, msg: proto.Clie
         .session_draft => |d| self.store.setSessionDraft(d.sid, d.text) catch |err|
             std.log.warn("could not keep the draft of session {d}: {t}", .{ d.sid, err }),
         else => unreachable,
+    }
+}
+
+fn startSessionWatch(self: *Daemon, client: *Client, sw: @FieldType(proto.ClientMsg, "session_watch")) !void {
+    client.watches_sessions = true;
+    client.watches_session_deltas = sw.incremental;
+    client.watches_quota = sw.guest_quota;
+    if (sw.guest_quota) {
+        for (self.quotas.values) |entry| {
+            if (entry) |quota| self.sendTo(client, .{ .guest_quota = quota });
+        }
+    }
+    try self.sendSessionList(client, false);
+    self.sendPendingApprovals(client);
+    var sessions = self.sessions.valueIterator();
+    while (sessions.next()) |session| {
+        session.*.guest_activity_mutex.lockUncancelable(self.io);
+        if (session.*.guest_activity.len > 0) {
+            self.sendTo(client, .{ .guest_activity = .{
+                .sid = session.*.id,
+                .items = session.*.guest_activity,
+            } });
+        }
+        session.*.guest_activity_mutex.unlock(self.io);
     }
 }
 

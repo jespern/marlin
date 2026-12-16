@@ -1376,6 +1376,30 @@ fn checkApprovalReconnectFlow(
     const active = idle_interrupt.get("active") orelse return error.InterruptResultMissing;
     if (active != .bool or active.bool) return error.InterruptResultMismatch;
 
+    // A remote lookup and its bounded replay share a single request.
+    // Wait for the marker without sending a separate subscription.
+    const lookup_request: proto.ClientMsg = .{ .session_list = .{
+        .include_archived = true,
+        .lookup = try std.fmt.allocPrint(arena, "@{d}", .{sid}),
+        .tui_attach = .{ .tail_limit = 1, .prompt_history_limit = 1 },
+    } };
+    {
+        const peer = try connectProtocol(gpa, io, env);
+        defer peer.deinit();
+        try peer.send(lookup_request);
+        const result = try recvTagBounded(peer, arena, "session_list_result");
+        if (uintField(result, "subscribed_sid") != sid) return error.LookupSubscriptionMissing;
+        const tail = try recvTagBounded(peer, arena, "blk");
+        if (uintField(tail, "sid") != sid) return error.TailReplaySessionMismatch;
+        const done = try recvTagBounded(peer, arena, "replay_done");
+        if (uintField(done, "sid") != sid or uintField(done, "oldest_seq") != uintField(done, "newest_seq"))
+            return error.TailReplayMarkerMismatch;
+        const inputs = try recvTagBounded(peer, arena, "input_history_result");
+        if (uintField(inputs, "sid") != sid) return error.LookupHistoryMissing;
+        const catalog = try recvTagBounded(peer, arena, "session_list_result");
+        if (uintField(catalog, "subscribed_sid") != null) return error.DuplicateLookup;
+    }
+
     // A bounded attach emits exactly its newest window followed by an
     // explicit marker. This is the TUI cold-attach contract and must stay
     // distinct from legacy from_seq replays, whose clients know no marker.
@@ -1487,6 +1511,18 @@ fn checkApprovalReconnectFlow(
     // remove precisely that echo and restore its pre-submit state.
     try conn.send(.{ .session_archive = .{ .sid = sid, .archived = true } });
     _ = try recvTagBounded(conn, arena, "ok");
+    // A saved tab can be archived while offline. No replay may precede
+    // the fallback catalog, even when the old transcript is still present.
+    {
+        const peer = try connectProtocol(gpa, io, env);
+        defer peer.deinit();
+        try peer.send(lookup_request);
+        const result = try recvTagBounded(peer, arena, "session_list_result");
+        if (uintField(result, "subscribed_sid") != null) return error.ArchivedSubscription;
+        try peer.send(proto.ClientMsg{ .session_list = .{} });
+        if (tagObject(try recvBounded(peer, arena), "session_list_result") == null)
+            return error.UnexpectedArchivedReplay;
+    }
     try conn.send(.{ .input = .{
         .sid = sid,
         .text = "must be rejected",

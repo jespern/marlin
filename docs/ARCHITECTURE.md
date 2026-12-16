@@ -45,9 +45,16 @@ One binary with subcommands:
   A stale or out-of-project selection falls back to the full catalog before
   choosing another session or creating one. Explicit handles and named
   workspace selections take priority. Over SSH a new TUI sends the lookup
-  immediately after `hello` on the same connection. The daemon authenticates
-  the greeting before processing the lookup. The client waits for both replies
-  before subscribing. Reconnects retain their existing replay path.
+  with an optional `tui_attach` request immediately after `hello`. The
+  daemon authenticates the greeting first. For a unique live match it
+  replies with metadata and `subscribed_sid`, then sends the bounded
+  transcript, prompt history and catalog watch on the same connection.
+  Without that acknowledgement the client subscribes after selection as
+  usual. Local launches check the project directory before subscribing.
+  On remote reconnect the client already knows the session and requests
+  replay and the watch alongside `hello`. It catches up in order when
+  input is pending. If the requested replay no longer matches the focused
+  view when the connection arrives, the client opens a fresh connection.
   Daemons remain responsible for tab order within each host and for drafts,
   transcripts and shell processes.
 - `marlin run "task"` — headless one-shot: create session, run to completion,

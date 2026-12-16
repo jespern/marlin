@@ -284,6 +284,26 @@ pub const ProfileResult = struct {
     ticket: ?[32]u8 = null,
 };
 
+/// A TUI may request a bounded replay followed by its usual session
+/// watch as part of a lookup. Keep the two paths identical.
+/// The daemon supplies the resolved SID only for a unique live match.
+pub const TuiAttach = struct {
+    tail_limit: u32,
+    prompt_history_limit: u32,
+
+    pub const watch: @FieldType(ClientMsg, "session_watch") = .{ .incremental = true, .guest_quota = true };
+
+    pub fn subscription(self: TuiAttach, sid: u64) @FieldType(ClientMsg, "sub") {
+        return .{
+            .sid = sid,
+            .from_seq = 1,
+            .tail_limit = self.tail_limit,
+            .skill_catalog = true,
+            .prompt_history_limit = self.prompt_history_limit,
+        };
+    }
+};
+
 pub const ClientMsg = union(enum) {
     driver_profile: ProfileRequest,
     web_status: struct {},
@@ -331,7 +351,12 @@ pub const ClientMsg = union(enum) {
         /// daemon resolves it; 0, or no live shell, keeps `cwd`.
         cwd_from_sid: u64 = 0,
     },
-    session_list: struct { include_archived: bool = false, lookup: ?[]const u8 = null, brief: bool = false },
+    session_list: struct {
+        include_archived: bool = false,
+        lookup: ?[]const u8 = null,
+        brief: bool = false,
+        tui_attach: ?TuiAttach = null,
+    },
     /// Recent authored messages for client-side fuzzy Ctrl+R recall. Results
     /// are newest-first within sid; sid=0 explicitly searches across sessions.
     input_history: struct { sid: u64 = 0, limit: u32 = 256 },
@@ -780,7 +805,13 @@ pub const DaemonMsg = union(enum) {
     /// tokens 0: the guest compacts on its own schedule.
     session_autocompact_result: struct { sid: u64, tokens: u64, uses_default: bool },
     session_created: struct { sid: u64, request_id: u64 = 0 },
-    session_list_result: struct { sessions: []const SessionInfo, known_ids: ?[]const u64 = null, brief: ?[]const BriefSession = null },
+    session_list_result: struct {
+        sessions: []const SessionInfo,
+        known_ids: ?[]const u64 = null,
+        brief: ?[]const BriefSession = null,
+        /// Replay and session watch follow. Older daemons omit the field.
+        subscribed_sid: ?u64 = null,
+    },
     input_history_result: struct { entries: []const InputHistoryEntry, sid: u64 = 0 },
     voice_status_result: VoiceStatus,
     voice_setup_progress: struct { done: u64, total: u64 },
