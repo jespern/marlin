@@ -599,7 +599,7 @@ fn shellWord(command: []const u8, at: *usize) ?[]const u8 {
     return command[start..at.*];
 }
 
-fn isShellLauncher(word: []const u8) bool {
+pub fn isShellLauncher(word: []const u8) bool {
     const name = std.fs.path.basename(word);
     return wordIn(name, "sh bash zsh dash ksh fish");
 }

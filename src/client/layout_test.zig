@@ -1001,6 +1001,32 @@ test "guest activity renders a nested agent and process tree" {
     try std.testing.expect(process_line != null);
     try std.testing.expect(agent_line.? < process_line.?);
 
+    // A long command may be clipped in the activity snapshot. The matching
+    // call has the whole script, including the end of the heredoc.
+    const padding: [1024]u8 = @splat('x');
+    const cases = [_]struct { raw: []const u8, want: []const u8 }{
+        .{ .raw = "ssh host bash -se <<'REMOTE'\n# " ++ &padding ++ "\ngit status --short\nREMOTE", .want = "• SSH · host · git status --short" },
+        .{
+            .raw = "/bin/zsh -lc 'cd /work || exit 1; export PATH=/bin:$PATH; python3 - <<'\"'PY'\n# " ++ &padding ++ "\np=Path(\\\"OPERATIONS.md\\\")\ns=p.read_text()\np.write_text(s)\nPY\ngit diff --check\"",
+            .want = "• Bash · edit OPERATIONS.md · git diff --check",
+        },
+    };
+    for (cases) |case| {
+        const args = try std.json.Stringify.valueAlloc(gpa, .{ .command = case.raw }, .{});
+        defer gpa.free(args);
+        transcript.blocks = &.{.{ .kind = .tool_call, .call_id = @constCast("long"), .label = @constCast("Bash"), .text = args }};
+        transcript.guest_activity = &.{.{ .id = "long", .kind = .process, .name = "Bash", .detail = case.raw[0..1024] }};
+        transcript.reasoning_delta = "reading";
+        transcript.layout_epoch += 1;
+        const live_lines = try layoutLines(arena, gpa, &transcript, 100);
+        for (live_lines.items) |line| {
+            if (std.mem.indexOf(u8, try lineText(arena, line), case.want) != null) break;
+        } else return error.TestExpectedEqual;
+    }
+
+    transcript.blocks = &.{};
+    transcript.guest_activity = &activity;
+    transcript.layout_epoch += 1;
     transcript.reasoning_delta = "still reasoning";
     _ = arena_state.reset(.retain_capacity);
     const reasoning_lines = try layoutLines(arena, gpa, &transcript, 100);
@@ -2691,5 +2717,47 @@ test "compact rows distinguish different setup and preserve shell fallbacks" {
     for (cases) |case| {
         const args = try std.json.Stringify.valueAlloc(arena, .{ .command = case.cmd }, .{});
         try std.testing.expectEqualStrings(case.preview, (try toolDisplayArgDecoded(arena, "Bash", args, "")).?);
+    }
+}
+
+test "SSH previews show shell input after setup and keep non-shell input out" {
+    var state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const command =
+        \\ssh -o BatchMode=yes user@host 'bash -se' <<'REMOTE'
+        \\export PATH=/bin:$PATH XDG_RUNTIME_DIR="/run/user/$(id -u)"
+        \\cd ~/checkout
+        \\dir="$HOME/current"
+        \\query() {
+        \\    psql -c 'SELECT id FROM unrelated'
+        \\}
+        \\# Check service
+        \\set -o pipefail; systemctl --user show example.service -p ActiveState
+        \\git status --short
+        \\REMOTE
+    ;
+    const args = try std.json.Stringify.valueAlloc(arena, .{ .command = command }, .{});
+    const blocks = [_]RenderBlock{.{ .kind = .tool_call, .text = args, .label = try arena.dupe(u8, "Bash") }};
+    const compact = try transcriptText(arena, &blocks, true, false, 80);
+    try std.testing.expect(std.mem.indexOf(u8, compact, "SSH user@host · systemctl --user show example.service") != null);
+    try std.testing.expect(std.mem.indexOf(u8, compact, "unrelated") == null);
+    const expanded = try transcriptText(arena, &blocks, true, true, 80);
+    try std.testing.expect(std.mem.indexOf(u8, expanded, "'bash -se' <<'REMOTE'") != null);
+    try std.testing.expect(std.mem.indexOf(u8, expanded, "git status --short") != null);
+    const cases = [_]struct { cmd: []const u8, preview: []const u8 }{
+        .{ .cmd = "ssh host /bin/sh -s <<EOF\nset -eu\nmake check\nEOF", .preview = "host · make check" },
+        .{ .cmd = "ssh host <<'EOF'\ncd work && git status\nEOF", .preview = "host · git status" },
+        .{ .cmd = "ssh host sh <<EOF\ncd missing || recover\nEOF", .preview = "host · cd missing || recover" },
+        .{ .cmd = "ssh host sh <<EOF\ncat <<DATA\nnot a command\nDATA\nEOF", .preview = "host · cat <<DATA …" },
+        .{ .cmd = "ssh -n host bash -se <<EOF\nunrelated input\nEOF", .preview = "host · bash -se" },
+        .{ .cmd = "ssh host cat <<EOF\nunrelated input\nEOF", .preview = "host · cat" },
+        .{ .cmd = "ssh host bash -c 'cat' <<EOF\nunrelated input\nEOF", .preview = "host · bash -c cat" },
+        .{ .cmd = "ssh host bash run.sh <<EOF\nunrelated input\nEOF", .preview = "host · bash run.sh" },
+        .{ .cmd = "ssh host bash -se", .preview = "host · bash -se" },
+    };
+    for (cases) |case| {
+        const input = try std.json.Stringify.valueAlloc(arena, .{ .command = case.cmd }, .{});
+        try std.testing.expectEqualStrings(case.preview, (try toolDisplayArgDecoded(arena, "Bash", input, "")).?);
     }
 }

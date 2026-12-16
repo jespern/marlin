@@ -1388,6 +1388,22 @@ fn repeatedToolRun(
     return null;
 }
 
+// The guest activity snapshot caps detail at 1 KiB. Prefer the corresponding
+// recorded call when a multiline script would otherwise be incomplete.
+fn activityCall(item: proto.GuestActivity, blocks: []const RenderBlock) ?RenderBlock {
+    if (item.id.len > 0 and blocks.len > 0) {
+        const turn_id = blocks[blocks.len - 1].turn_id;
+        var i = blocks.len;
+        while (i > 0 and blocks[i - 1].turn_id == turn_id) {
+            i -= 1;
+            const rb = blocks[i];
+            if (rb.kind == .tool_call and std.mem.eql(u8, rb.call_id, item.id))
+                return rb;
+        }
+    }
+    return null;
+}
+
 /// A live activity row for one of Marlin's own tools, said as what it does
 /// ("Waiting on chat · cbf5d5c5"), else null. The call's block carries its
 /// arguments; without one (marlin top, a subagent's call) the activity's
@@ -1399,16 +1415,7 @@ pub fn marlinActivityLabel(
     sessions: []const SessionRef,
 ) !?[]const u8 {
     const tool = marlinTool(item.name) orelse return null;
-    if (item.id.len > 0 and blocks.len > 0) {
-        const turn_id = blocks[blocks.len - 1].turn_id;
-        var i = blocks.len;
-        while (i > 0 and blocks[i - 1].turn_id == turn_id) {
-            i -= 1;
-            const rb = blocks[i];
-            if (rb.kind == .tool_call and std.mem.eql(u8, rb.call_id, item.id))
-                return try marlinToolStatus(arena, rb, sessions);
-        }
-    }
+    if (activityCall(item, blocks)) |rb| return marlinToolStatus(arena, rb, sessions);
     const args = marlinToolArgs(arena, item.detail) catch |err| switch (err) {
         error.OutOfMemory => return err,
         else => MarlinToolArgs{ .handle = if (looksLikeHandle(item.detail)) item.detail else null },
@@ -2432,10 +2439,12 @@ fn appendGuestActivityChildren(
         const said = try marlinActivityLabel(arena, item, blocks, sessions);
         const preview = if (said) |status|
             Preview{ .name = status, .arg = "" }
-        else if (std.ascii.eqlIgnoreCase(item.name, "bash"))
-            try shellPreview(arena, item.detail, "")
-        else
-            Preview{ .name = item.name, .arg = item.detail };
+        else if (std.ascii.eqlIgnoreCase(item.name, "bash")) blk: {
+            if (activityCall(item, blocks)) |rb| {
+                if (std.ascii.eqlIgnoreCase(rb.label, "bash")) break :blk try callPreview(arena, rb, null, "");
+            }
+            break :blk try shellPreview(arena, item.detail, "");
+        } else Preview{ .name = item.name, .arg = item.detail };
         const item_detail = preview.arg;
         const activity_head = try std.fmt.allocPrint(arena, "{s}{s} {s}", .{ indent, icon, preview.name });
         const detail = if (item_detail.len > 0) try std.fmt.allocPrint(arena, " · {s}", .{item_detail}) else "";

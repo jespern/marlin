@@ -114,7 +114,7 @@ pub fn describe(arena: std.mem.Allocator, command: []const u8) !?[]const Action 
             try actions.append(arena, .{
                 .kind = null,
                 .text = whole,
-                .remote = if (ssh) try sshDetail(arena, head.words) else null,
+                .remote = if (ssh) try sshDetail(arena, head) else null,
                 .search = if (search) try searchDetail(arena, head.words) else null,
             });
         }
@@ -592,7 +592,69 @@ fn skipSetup(arena: std.mem.Allocator, command: []const u8) ![]const u8 {
     return command[start..];
 }
 
-fn sshDetail(arena: std.mem.Allocator, words: []const []const u8) !?[]const u8 {
+/// Only a shell reading standard input treats a heredoc as commands. In
+/// particular, the input to "bash -c ...", a script file or cat is data.
+fn readsShellInput(invocation: []const u8) bool {
+    var words = std.mem.tokenizeAny(u8, invocation, " \t");
+    const shell = words.next() orelse return true; // ssh host <<EOF
+    if (!@import("render.zig").isShellLauncher(shell)) return false;
+    while (words.next()) |arg| {
+        if (arg[0] != '-') return false;
+        for (arg[1..]) |flag| if (std.mem.indexOfScalar(u8, "seEuxvl", flag) == null) return false;
+    }
+    return true;
+}
+
+/// Excerpt the script, without evaluating it or treating helper definitions
+/// and nested data as commands. Keep the work bounded on the live path.
+fn scriptPreview(arena: std.mem.Allocator, body: []const u8) !?[]const u8 {
+    var lines = std.mem.splitScalar(u8, body, '\n');
+    var in_function = false;
+    var parts: [3][]const u8 = undefined;
+    var count: usize = 0;
+    while (lines.next()) |raw| {
+        var line = std.mem.trim(u8, raw, " \t\r");
+        if (line.len == 0 or line[0] == '#') continue;
+        if (in_function) {
+            if (std.mem.eql(u8, line, "}")) in_function = false;
+            continue;
+        }
+        if (std.mem.endsWith(u8, line, "{") and (std.mem.indexOf(u8, line, "()") != null or
+            std.mem.startsWith(u8, line, "function ")))
+        {
+            in_function = true;
+            continue;
+        }
+        // Never continue into a nested heredoc or a multiline argument.
+        const last = std.mem.indexOf(u8, line, "<<") != null or std.mem.endsWith(u8, line, "\\");
+        line = try skipSetup(arena, line);
+        if (std.mem.startsWith(u8, line, "set -") and !last) {
+            const end = std.mem.indexOfAny(u8, line, ";&|") orelse continue;
+            if (line[end] == ';') line = try skipSetup(arena, line[end + 1 ..]);
+        }
+        const first = line[0 .. std.mem.indexOfAny(u8, line, " \t") orelse line.len];
+        const simple_cd = std.mem.eql(u8, first, "cd") and std.mem.indexOfAny(u8, line, ";&|<>") == null;
+        if (first.len == 0 or std.mem.eql(u8, first, "export") or simple_cd or
+            @import("render.zig").isShellAssignment(first))
+        {
+            if (last) break;
+            continue;
+        }
+        parts[count] = line;
+        count += 1;
+        if (last or count == parts.len) break;
+    }
+    if (count == 0) return null;
+    const excerpt = try std.mem.join(arena, " · ", parts[0..count]);
+    return if (std.mem.trim(u8, lines.rest(), " \t\r\n").len != 0)
+        try std.mem.concat(arena, u8, &.{ excerpt, " …" })
+    else
+        excerpt;
+}
+
+fn sshDetail(arena: std.mem.Allocator, step: Step) !?[]const u8 {
+    const words = step.words;
+    var stdin = step.heredoc;
     var i: usize = 1;
     while (i < words.len and std.mem.startsWith(u8, words[i], "-")) : (i += 1) {
         const option = words[i];
@@ -605,14 +667,21 @@ fn sshDetail(arena: std.mem.Allocator, words: []const []const u8) !?[]const u8 {
                 if (pos + 1 == option.len) i += 1;
                 break;
             }
+            if (flag == 'n' or flag == 'f' or flag == 'N' or flag == 's') stdin = null;
             if (std.mem.indexOfScalar(u8, "46AaCfGgKkMNnqsTtVvXxYy", flag) == null) return null;
         }
     }
     if (i >= words.len) return null;
     const host = words[i];
-    if (i + 1 == words.len) return host;
     const raw = if (i + 2 == words.len) words[i + 1] else try std.mem.join(arena, " ", words[i + 1 ..]);
     const remote = try skipSetup(arena, raw);
+    if (stdin) |body| {
+        if (readsShellInput(remote)) {
+            if (try scriptPreview(arena, body)) |summary|
+                return try std.fmt.allocPrint(arena, "{s} · {s}", .{ host, summary });
+        }
+    }
+    if (remote.len == 0) return host;
     return try std.fmt.allocPrint(arena, "{s} · {s}", .{ host, try remotePreview(arena, remote) });
 }
 
