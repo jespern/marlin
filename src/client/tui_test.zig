@@ -4495,6 +4495,34 @@ test "tab labels share space, preserve short names and never split wide characte
     }
 }
 
+test "tab navigation keeps the source label and only visible titles get clipped" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var app = App{ .gpa = gpa, .io = threaded.io(), .conn = undefined, .view = .{ .sid = 2, .editor = Editor.init(gpa) } };
+    defer app.deinit();
+    const prefix = "一二三四五六七八九十中文";
+    const title = prefix ++ "more";
+    app.replaceSessionSummaries(&.{
+        .{ .sid = 1, .title = title, .title_locked = true, .model = "m", .status = "idle", .created_at = 1, .running = false },
+        .{ .sid = 2, .title = title, .title_locked = true, .model = "m", .status = "running", .state = .running, .created_at = 2, .running = true },
+    });
+    var frame = std.heap.ArenaAllocator.init(gpa);
+    defer frame.deinit();
+    const arena = frame.allocator();
+    const tabs = try @import("draw.zig").tabCandidates(arena, &app);
+    try std.testing.expectEqualStrings(title, tabs[0].label);
+    const tiny = try layoutTabBar(arena, &app, 3);
+    try std.testing.expectEqual(.activity, tiny.density);
+    try std.testing.expectEqual(2, tiny.items.len);
+    try std.testing.expectEqual(2, tiny.items[1].x);
+    try std.testing.expect(tiny.items[1].active);
+    try std.testing.expectEqual(TabActivity.running, tiny.items[1].activity);
+    for (tiny.items) |item| try std.testing.expectEqualStrings("", item.label);
+    const wide = try layoutTabBar(arena, &app, 120);
+    for (wide.items) |item| try std.testing.expectEqualStrings(prefix, item.label);
+}
+
 test "mixed hosts use one cell each and preserve the tab label and click target" {
     const gpa = std.testing.allocator;
     var threaded: std.Io.Threaded = .init(gpa, .{});
@@ -5034,6 +5062,17 @@ test "draw permanently reserves and paints the clickable tab row" {
         try std.testing.expect(std.mem.indexOf(u8, painted, "!") != null);
         if (width >= 80) try std.testing.expect(std.mem.indexOf(u8, painted, "mar") != null);
     }
+
+    // A move with identical names still changes the first click target.
+    roots[12].tab_order = 1;
+    app.upsertSessionSummary(roots[12]);
+    try draw(&app, &vx, arena_state.allocator());
+    try std.testing.expectEqual(@as(?u64, 13), app.tabAtColumn(0));
+    try std.testing.expectEqualStrings("!", vx.window().readCell(0, 0).?.char.grapheme);
+    app.removeSessionSummary(1);
+    try draw(&app, &vx, arena_state.allocator());
+    try std.testing.expectEqual(@as(?u64, 13), app.tabAtColumn(0));
+    try std.testing.expectEqual(@as(?u64, 2), app.tabAtColumn(1));
 }
 
 test "empty session draws the welcome card; content reclaims it" {

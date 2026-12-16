@@ -55,49 +55,44 @@ const tabActivityText = tui.tabActivityText;
 const TabCandidate = tui.TabCandidate;
 
 fn tabLabel(app: *const App, summary: ?*const SessionSummary) []const u8 {
-    const identity: []const u8 = name: {
-        if (summary) |session| {
-            if (session.title_locked and session.title.len > 0) break :name session.title;
-            if (session.shell_label.len > 0) break :name session.shell_label;
-        }
-        const cwd = if (summary) |session| session.cwd else app.view.cwd.items;
-        const directory = std.fs.path.basename(cwd);
-        if (directory.len > 0) break :name directory;
-        break :name if (std.mem.eql(u8, cwd, "/")) "/" else "session";
-    };
-    return identity[0..hardCellBreak(identity, 0, tab_label_max_cells)];
+    if (summary) |session| {
+        if (session.title_locked and session.title.len > 0) return session.title;
+        if (session.shell_label.len > 0) return session.shell_label;
+    }
+    const cwd = if (summary) |session| session.cwd else app.view.cwd.items;
+    const directory = std.fs.path.basename(cwd);
+    if (directory.len > 0) return directory;
+    return if (std.mem.eql(u8, cwd, "/")) "/" else "session";
 }
 
 fn appendRoots(arena: std.mem.Allocator, app: *const App, candidates: *std.ArrayList(TabCandidate)) !void {
     const states = try app.tabStates(arena);
-    const start = candidates.items.len;
-    for (app.sessions.items, states) |*session, state| {
-        if (session.parent_sid != null or session.kind != .root) continue;
+    var roots = app.root_tabs;
+    // Retry in frame storage if the catalog couldn't allocate its index.
+    if (roots.capacity < app.sessions.items.len) {
+        roots = .empty;
+        try tui.orderRootTabs(arena, app.sessions.items, &roots);
+    }
+    for (roots.items) |i| {
+        const session = &app.sessions.items[i];
+        const state = states[i];
         try candidates.append(arena, .{
             .sid = session.sid,
             .label = tabLabel(app, session),
             .activity = state.activity,
             .active = state.active,
             .shell = session.shell_id != 0,
-            .created_at = session.created_at,
-            .tab_order = session.tab_order,
         });
     }
-    if (candidates.items.len == start) {
+    if (roots.items.len == 0) {
         try candidates.append(arena, .{
             .sid = app.view.sid,
             .label = tabLabel(app, null),
             .activity = if (app.view.pause == .paused) .paused else if (app.unread_completions.contains(app.view.sid)) .done else tabActivityForState(app.view.state),
             .active = true,
             .shell = app.view.shell != null,
-            .created_at = 0,
         });
     }
-    std.mem.sortUnstable(TabCandidate, candidates.items[start..], {}, struct {
-        fn lessThan(_: void, a: TabCandidate, b: TabCandidate) bool {
-            return tui.tabPrecedes(a, b);
-        }
-    }.lessThan);
 }
 
 pub fn tabCandidates(arena: std.mem.Allocator, app: *const App) ![]TabCandidate {
@@ -130,11 +125,10 @@ pub fn tabCandidates(arena: std.mem.Allocator, app: *const App) ![]TabCandidate 
             .sid = 0,
             .local_id = info.shell_id,
             .mark = tui.Workspace.local_mark,
-            .label = label[0..hardCellBreak(label, 0, tab_label_max_cells)],
+            .label = label,
             .activity = if (info.shell_running == true) .running else .idle,
             .active = if (app.local.state) |state| state.shell_id == info.shell_id else false,
             .shell = true,
-            .created_at = 0,
         });
     }
     for (candidates.items, 1..) |*candidate, index| candidate.index = index;
@@ -149,34 +143,35 @@ pub fn layoutTabBar(arena: std.mem.Allocator, app: *const App, width: usize) !Ta
     return layoutTabs(arena, try tabCandidates(arena, app), width);
 }
 
-fn layoutTabs(arena: std.mem.Allocator, candidates: []const TabCandidate, width: usize) !TabLayout {
+fn layoutTabs(arena: std.mem.Allocator, candidates: []TabCandidate, width: usize) !TabLayout {
     const n = candidates.len;
     if (n == 0 or width == 0) return .{ .items = &.{} };
     var active: usize = 0;
+    // Activity-only strips never show titles. Even counting index cells can
+    // stop once the indices and one marker per tab no longer fit.
     var indices: usize = 0;
-    var lengths: [tab_label_max_cells + 1]usize = @splat(0);
-    var regular_min: usize = 0;
-    var compact_min: usize = 0;
     for (candidates, 0..) |tab, i| {
         if (tab.active) active = i;
-        indices += tab.indexWidth();
-        const len = displayWidth(tab.label);
-        lengths[len] += 1;
-        regular_min += @min(4, len);
-        compact_min += @min(2, len);
+        if (indices + n <= width) indices += tab.indexWidth();
     }
 
-    // Drop padding before sacrificing the last few letters. The index
-    // includes the host mark, and the activity cell stays visible throughout.
     const gaps = n - 1;
-    const density: TabLayout.Density = if (indices + 7 * n + gaps + regular_min <= width)
-        .regular
-    else if (indices + 3 * n + gaps + compact_min <= width)
-        .compact
-    else if (indices + n <= width)
-        .tight
-    else
-        .activity;
+    var lengths: [tab_label_max_cells + 1]usize = @splat(0);
+    const density: TabLayout.Density = if (indices + n > width) .activity else choose: {
+        var regular_min: usize = 0;
+        var compact_min: usize = 0;
+        for (candidates) |*tab| {
+            tab.label = tab.label[0..hardCellBreak(tab.label, 0, tab_label_max_cells)];
+            const len = displayWidth(tab.label);
+            lengths[len] += 1;
+            regular_min += @min(4, len);
+            compact_min += @min(2, len);
+        }
+        // Drop padding before sacrificing the last few letters.
+        if (indices + 7 * n + gaps + regular_min <= width) break :choose .regular;
+        if (indices + 3 * n + gaps + compact_min <= width) break :choose .compact;
+        break :choose .tight;
+    };
     const fixed: usize = switch (density) {
         .regular => 7,
         .compact => 3,
@@ -212,8 +207,8 @@ fn layoutTabs(arena: std.mem.Allocator, candidates: []const TabCandidate, width:
     const items = try arena.alloc(TabLayoutItem, end - start);
     var x: usize = @intFromBool(start > 0 and width >= 3);
     for (candidates[start..end], items) |tab, *item| {
-        var label = tab.label;
-        if (limit < tab_label_max_cells) {
+        var label = if (density == .activity) "" else tab.label;
+        if (label.len != 0 and limit < tab_label_max_cells) {
             const extra = remaining > 0 and displayWidth(label) > limit;
             const capacity = limit + @as(usize, @intFromBool(extra));
             label = label[0..hardCellBreak(label, 0, capacity)];
@@ -620,6 +615,23 @@ fn drawTabBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator) !void {
 
     for (layout.items) |item| {
         if (item.width == 0) continue;
+        app.tab_hits.append(app.gpa, .{
+            .start_col = item.x,
+            .end_col = item.x + item.width,
+            .sid = item.sid,
+            .local_id = item.local_id,
+            .host = item.host,
+        }) catch {};
+        const marker_style = tabActivityStyle(item.activity, item.active and !app.web_view);
+        const idle_shell = item.shell and item.activity == .idle;
+        if (layout.density == .activity) {
+            // Each activity marker occupies exactly one cell.
+            bar.writeCell(@intCast(item.x), 0, .{
+                .char = .{ .grapheme = if (idle_shell) "$" else tabActivityText(item.activity), .width = 1 },
+                .style = marker_style,
+            });
+            continue;
+        }
         const style = if (item.active and !app.web_view) Palette.tab_active else Palette.tab_inactive;
         const tab = bar.child(.{
             .x_off = @intCast(item.x),
@@ -629,13 +641,13 @@ fn drawTabBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator) !void {
         tab.fill(.{ .style = style });
         const regular = layout.density == .regular;
         const show_kind = regular or layout.density == .compact;
-        const index_text = if (layout.density == .activity) "" else try std.fmt.allocPrint(arena, "{s}{d}", .{ item.mark, item.index });
+        const index_text = try std.fmt.allocPrint(arena, "{s}{d}", .{ item.mark, item.index });
         var index_style = style;
         index_style.bold = false;
         index_style.dim = true;
         const padding: []const u8 = if (regular) " " else "";
         const glyph: []const u8 = if (item.shell) "$" else "❯";
-        const marker: []const u8 = if (item.shell and item.activity == .idle)
+        const marker: []const u8 = if (idle_shell)
             (if (show_kind) " " else "$")
         else
             tabActivityText(item.activity);
@@ -647,16 +659,9 @@ fn drawTabBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator) !void {
             .{ .text = if (show_kind) " " else "", .style = style },
             .{ .text = item.label, .style = style },
             .{ .text = padding, .style = style },
-            .{ .text = marker, .style = tabActivityStyle(item.activity, item.active and !app.web_view) },
+            .{ .text = marker, .style = marker_style },
         };
         _ = tab.print(&segments, .{ .wrap = .none });
-        app.tab_hits.append(app.gpa, .{
-            .start_col = item.x,
-            .end_col = item.x + item.width,
-            .sid = item.sid,
-            .local_id = item.local_id,
-            .host = item.host,
-        }) catch {};
     }
 }
 

@@ -12,6 +12,37 @@ work, keep the old numbers and add the new ones from the same workload.
 | 2 | Linux memory and terminal latency | Compare allocators on longer runs. Review the first Linux terminal report alongside catalog timing. |
 | 3 | Attach latency under load | Repeat the [attach measurements](#attaching-to-a-populated-daemon) on a controlled host. Trace slow launches through the PTY and first render. |
 
+## Typing latency on 2026-12-16
+
+The [client](../src/client/tui.zig) sorts root indices when the session
+catalog changes. It keeps one machine word per catalog row plus spare
+capacity per host. Focus and activity still update every frame. When only
+activity markers fit, [drawing](../src/client/draw.zig) skips Unicode title
+measurement and writes each marker directly into its cell. [Tests](../src/client/tui_test.zig)
+cover wide labels, changing activity, moves without renames, removal and
+mouse targets.
+
+Client time in microseconds on the M5, from dequeue of a printable key
+through the final terminal flush. Both builds used temporary timestamps
+with Zig's awake clock. Each column gives median / p95 across 1,000 keys.
+
+| Root tabs | c89e619 | With cached order and direct markers |
+|---:|---:|---:|
+| 2 | 61.6 / 63.8 | 61.9 / 63.6 |
+| 250 | 106.0 / 111.1 | 64.6 / 66.5 |
+| 1,000 | 226.1 / 443.9 | 72.1 / 74.7 |
+
+Use the [benchmark fixture](../scripts/bench_frames.py) with 10,000 blocks
+in each of two tabs, a 120×36 local PTY and the first tab active. Wait for
+both the catalog and transcript, type `keyprobe`, then alternate `z` and
+Backspace, waiting for the correct cursor position and synchronized output
+end after each key. Discard 20 warmups and measure 500 insertions per run.
+Run the baseline, the change twice, then the baseline again. Host load
+varied, especially in the 1,000-tab baseline where the two p95s were 232
+and 611 µs. Treat this as a local diagnostic. The [terminal benchmark](TESTING.md#terminal-performance)
+also includes input delivery, PTY transit, Ghostty parsing and checking the
+screen for the expected text.
+
 ## Binary size and memory on 2026-12-16
 
 The homepage uses the installed arm64 executables on an Apple M5 running

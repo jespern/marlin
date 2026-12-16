@@ -516,7 +516,7 @@ pub const SessionSummary = struct {
     state: proto.SessionState,
     pause: proto.PauseState = .none,
     created_at: i64,
-    /// Place in the tab strip; 0 = never moved (see tabPrecedes).
+    /// Place in the tab strip; 0 = never moved (see rootTabPrecedes).
     tab_order: i64 = 0,
     label: []u8,
     /// Effective shell-sandbox state (session toggle AND verified backend).
@@ -802,6 +802,8 @@ pub const App = struct {
     /// session re-lays out the transcript and a state change does not.
     session_refs: std.ArrayList(layout_mod.SessionRef) = .empty,
     session_names: u64 = 0,
+    /// Catalog indices in strip order. Focus and activity stay live.
+    root_tabs: std.ArrayList(usize) = .empty,
     /// Monotonic catalog of active and archived ids, seeded before entering
     /// the TUI. It lets visible handles remain globally unambiguous even
     /// though session_watch intentionally omits archived rows.
@@ -1060,6 +1062,7 @@ pub const App = struct {
         self.sessions.deinit(self.gpa);
         self.session_labels.deinit(self.gpa);
         self.session_refs.deinit(self.gpa);
+        self.root_tabs.deinit(self.gpa);
         self.known_session_ids.deinit(self.gpa);
         var saved_it = self.saved_views.valueIterator();
         while (saved_it.next()) |saved| {
@@ -1959,6 +1962,8 @@ pub const App = struct {
     /// Rebuild session_refs from the catalog; when a title or the set of
     /// sessions changed, re-lay out every view (cached rows name sessions).
     fn syncSessionRefs(self: *App) void {
+        // A move can change tab order without changing any names.
+        orderRootTabs(self.gpa, self.sessions.items, &self.root_tabs) catch {};
         self.session_refs.clearRetainingCapacity();
         var hash = std.hash.Wyhash.init(0);
         for (self.sessions.items) |s| {
@@ -5242,8 +5247,6 @@ pub const TabCandidate = struct {
     activity: TabActivity,
     active: bool,
     shell: bool = false,
-    created_at: i64,
-    tab_order: i64 = 0,
 
     pub fn indexWidth(self: TabCandidate) usize {
         return displayWidth(self.mark) + decimalDigits(self.index);
@@ -5257,13 +5260,9 @@ fn decimalDigits(value: usize) usize {
     return digits;
 }
 
-fn rootTabPrecedes(a: *const SessionSummary, b: *const SessionSummary) bool {
-    return tabPrecedes(a.*, b.*);
-}
-
 /// Tab strip order: tabs placed with /move by their tab_order, then the
 /// never-moved ones (0) by age, so a new tab opens at the end.
-pub fn tabPrecedes(a: anytype, b: anytype) bool {
+fn rootTabPrecedes(a: *const SessionSummary, b: *const SessionSummary) bool {
     if ((a.tab_order != 0) != (b.tab_order != 0)) return a.tab_order != 0;
     if (a.tab_order != b.tab_order) return a.tab_order < b.tab_order;
     return a.created_at < b.created_at or (a.created_at == b.created_at and a.sid < b.sid);
@@ -5298,21 +5297,26 @@ pub fn nextRootTabSid(sessions: []const SessionSummary, active_sid: u64, directi
     return if (adjacent) |session| session.sid else if (direction < 0) last.?.sid else first.?.sid;
 }
 
-/// Root tabs in strip order. Caller frees.
-pub fn rootTabOrder(gpa: std.mem.Allocator, sessions: []const SessionSummary) ![]u64 {
-    var roots: std.ArrayList(*const SessionSummary) = .empty;
-    defer roots.deinit(gpa);
-    for (sessions) |*session| {
-        if (session.parent_sid != null or session.kind != .root) continue;
-        try roots.append(gpa, session);
+pub fn orderRootTabs(gpa: std.mem.Allocator, sessions: []const SessionSummary, roots: *std.ArrayList(usize)) !void {
+    roots.clearRetainingCapacity();
+    try roots.ensureTotalCapacity(gpa, sessions.len);
+    for (sessions, 0..) |*session, i| {
+        if (session.parent_sid == null and session.kind == .root) roots.appendAssumeCapacity(i);
     }
-    std.sort.insertion(*const SessionSummary, roots.items, {}, struct {
-        fn lessThan(_: void, a: *const SessionSummary, b: *const SessionSummary) bool {
-            return rootTabPrecedes(a, b);
+    std.mem.sortUnstable(usize, roots.items, sessions, struct {
+        fn lessThan(rows: []const SessionSummary, a: usize, b: usize) bool {
+            return rootTabPrecedes(&rows[a], &rows[b]);
         }
     }.lessThan);
+}
+
+/// Root tabs in strip order. Caller frees.
+pub fn rootTabOrder(gpa: std.mem.Allocator, sessions: []const SessionSummary) ![]u64 {
+    var roots: std.ArrayList(usize) = .empty;
+    defer roots.deinit(gpa);
+    try orderRootTabs(gpa, sessions, &roots);
     const order = try gpa.alloc(u64, roots.items.len);
-    for (roots.items, order) |session, *sid| sid.* = session.sid;
+    for (roots.items, order) |i, *sid| sid.* = sessions[i].sid;
     return order;
 }
 
