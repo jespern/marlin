@@ -1850,13 +1850,17 @@ pub const App = struct {
             // one page falls back to a tail reload at replay_done.
             self.view.history_loading = true;
             self.view.history_catch_up = true;
-            self.conn.send(.{ .sub = .{
-                .skill_catalog = true,
-                .prompt_history_limit = Editor.max_history_entries,
-                .sid = sid,
-                .from_seq = self.view.last_seq +| 1,
-                .replay_limit = initial_replay_blocks,
-            } }) catch {
+            self.conn.send(.{
+                .sub = .{
+                    .skill_catalog = true,
+                    // applyBlock records missed prompts. A gap falls back to a
+                    // tail reload, which fetches the complete history again.
+                    .prompt_history_limit = if (self.view.prompt_history_loaded) 0 else Editor.max_history_entries,
+                    .sid = sid,
+                    .from_seq = self.view.last_seq +| 1,
+                    .replay_limit = initial_replay_blocks,
+                },
+            }) catch {
                 self.view.history_loading = false;
                 self.view.history_catch_up = false;
             };

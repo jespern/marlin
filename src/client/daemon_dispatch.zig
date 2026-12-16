@@ -392,6 +392,7 @@ pub fn handle(self: *App, line: []u8) void {
                 i -= 1;
                 if (history.entries[i].sid == view.sid) view.editor.pushHistory(history.entries[i].text);
             }
+            if (history.sid != 0) view.prompt_history_loaded = true;
             if (view == &self.view and self.history_search.active) self.refreshHistorySearch(true);
         },
         .draft => |d| self.restoreDraft(d.sid, d.text),

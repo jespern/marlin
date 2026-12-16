@@ -43,6 +43,33 @@ and 611 µs. Treat this as a local diagnostic. The [terminal benchmark](TESTING.
 also includes input delivery, PTY transit, Ghostty parsing and checking the
 screen for the expected text.
 
+### Typing immediately after a tab switch
+
+The [standard benchmark](../src/testing/frames.zig) switches tabs before
+each key sample. In a separate trace, one incoming message could occupy
+the UI thread for about 310 µs while switching. Include keys handled
+inside `pumpDaemonLines` when tracing this case. Timing only the outer
+event loop misses some of the slowest keys.
+
+Returning to a cached tab used to request the latest 200 prompts again.
+Once a session-scoped reply has populated the editor, forward replay
+already supplies new prompts. Use that path on a cached tab at the live
+edge. Keep fetching history on first load, on an incomplete cache, on
+tail reload after a gap and on explicit history search.
+
+Local 250-tab p95 from sending `z` to finding `keyprobez` in Ghostty's
+screen, 50 samples per run in the same order as above. With only the
+tab drawing changes (`d15d505`), the two runs took 537 and 797 µs.
+With history reuse they took 156 and 122 µs. A separate run during other
+builds reached 1.00 ms with reuse. These are load-sensitive measurements.
+The stripped executable stayed at 9,853,272 bytes.
+
+With both changes, a repeat of the steady typing probe over 1,000
+insertions per tab count measured 65, 67 and 75 µs at p95 for 2, 250 and
+1,000 tabs respectively. Two 50-sample traces immediately after switching
+among 250 tabs measured 107 and 95 µs at p95 from key dispatch to flush.
+Neither trace saw a daemon message processed during those key frames.
+
 ## Binary size and memory on 2026-12-16
 
 The homepage uses the installed arm64 executables on an Apple M5 running

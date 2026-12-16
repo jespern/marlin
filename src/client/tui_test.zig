@@ -8100,6 +8100,11 @@ test "returning to an idle cached tab keeps its layout and appends only what it 
     try std.testing.expect(covered > 0);
 
     try app.switchSession(2, false);
+    // A late session-scoped reply seeds the parked editor.
+    app.handleDaemonLine(try proto.encode(gpa, proto.DaemonMsg{ .input_history_result = .{
+        .sid = 1,
+        .entries = &.{.{ .sid = 1, .seq = 1, .ts = 1, .text = "fix the parser" }},
+    } }));
     const before = output.written().len;
     try app.switchSession(1, false);
     try std.testing.expectEqual(covered, app.view.layout_cache.covered);
@@ -8107,6 +8112,7 @@ test "returning to an idle cached tab keeps its layout and appends only what it 
     const sub = (try lastSubRequest(frame.allocator(), output.written()[before..])).?;
     try std.testing.expectEqual(@as(u64, 3), sub.from_seq);
     try std.testing.expectEqual(@as(u32, 0), sub.tail_limit);
+    try std.testing.expectEqual(0, sub.prompt_history_limit);
     try std.testing.expectEqual(tui.initial_replay_blocks, sub.replay_limit);
 
     app.handleDaemonLine(try proto.encode(gpa, proto.DaemonMsg{ .blk = .{ .sid = 1, .b = .{ .id = 3, .session_id = 1, .seq = 3, .turn_id = 2, .ts = 3, .body = .{ .user_msg = .{ .text = "now the lexer" } } } } }));
@@ -8119,6 +8125,10 @@ test "returning to an idle cached tab keeps its layout and appends only what it 
     try std.testing.expectEqualStrings("now the lexer", app.view.blocks.items[app.view.blocks.items.len - 1].text);
     _ = try layoutLines(frame.allocator(), &app, 80);
     try std.testing.expect(app.view.layout_cache.covered >= covered);
+    app.view.editor.histUp();
+    try std.testing.expectEqualStrings("now the lexer", app.view.editor.text.items);
+    app.view.editor.histUp();
+    try std.testing.expectEqualStrings("fix the parser", app.view.editor.text.items);
 }
 
 test "a cached tab that missed more than a page reloads the newest window" {
@@ -8137,12 +8147,17 @@ test "a cached tab that missed more than a page reloads the newest window" {
 
     try app.switchSession(2, false);
     try app.switchSession(1, false);
+    // Local transcript entries alone do not prove history was loaded.
+    const catch_up = (try lastSubRequest(arena.allocator(), output.written())).?;
+    try std.testing.expectEqual(Editor.max_history_entries, catch_up.prompt_history_limit);
+    app.handleDaemonLine(try proto.encode(gpa, proto.DaemonMsg{ .input_history_result = .{ .sid = 1, .entries = &.{} } }));
     const before = output.written().len;
     app.handleDaemonLine(try proto.encode(gpa, proto.DaemonMsg{ .replay_done = .{ .sid = 1, .oldest_seq = 3, .newest_seq = 98, .has_older = false, .has_newer = true, .forward = true } }));
     try std.testing.expect(app.view.history_tail_reload);
     try std.testing.expect(app.view.history_loading);
     try std.testing.expect(!app.view.history_catch_up);
     const sub = (try lastSubRequest(arena.allocator(), output.written()[before..])).?;
+    try std.testing.expectEqual(Editor.max_history_entries, sub.prompt_history_limit);
     try std.testing.expectEqual(tui.initial_replay_blocks, sub.tail_limit);
     try std.testing.expectEqual(@as(u32, 0), sub.replay_limit);
 

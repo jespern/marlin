@@ -179,6 +179,9 @@ pub const SessionView = struct {
     /// /permissions full is active for this session (client-side mirror of
     /// the daemon's durable per-session approval mode).
     permissions_full: bool = false,
+    /// A session-scoped reply has seeded the editor independently of the
+    /// transcript window. Forward replay adds subsequent prompts in order.
+    prompt_history_loaded: bool = false,
     /// Highest durable block incorporated for the session.
     last_seq: u64 = 0,
     /// Initial attach is a bounded tail. `history_complete=false` means a
