@@ -12,6 +12,55 @@ work, keep the old numbers and add the new ones from the same workload.
 | 2 | Linux memory and terminal latency | Compare allocators on longer runs. Review the first Linux terminal report alongside catalog timing. |
 | 3 | Attach latency under load | Repeat the [attach measurements](#attaching-to-a-populated-daemon) on a controlled host. Trace slow launches through the PTY and first render. |
 
+## Binary size and memory on 2026-12-16
+
+The homepage uses the installed arm64 executables on an Apple M5 running
+macOS 27.2.1 and a stripped local build of Marlin at `e780bd6` with
+Zig 0.17.1. Measure the executable itself in bytes, following symlinks,
+and divide by 1,048,576 for MiB. Ratios use the original byte counts.
+
+| CLI | Build | Bytes |
+|---|---|---:|
+| Marlin | e780bd6 | 9,853,272 |
+| OpenCode | 1.18.33 | 144,800,738 |
+| agy | 1.5.25 | 262,077,584 |
+| Codex | 0.177.3 | 286,956,688 |
+| Claude Code | 2.1.347 | 325,017,088 |
+
+For memory, use the [frame benchmark](../scripts/bench_frames.py) fixture
+with 250 tabs and 10,000 blocks in each of two tabs. Enable the web
+companion on loopback with push off. Attach to the first tab in a 120×36
+PTY and sample when its final message appears. The last three rows below
+come from a separate snapshot of two live Codex turns on the same machine.
+Each range shows the two observed values per process.
+
+| Process | Resident size (KiB) | Physical footprint (KiB) |
+|---|---:|---:|
+| Daemon | 16,432 | 9,137 |
+| Terminal client | 13,056 | 6,833 |
+| Web companion | 7,392 | 2,480 |
+| Keeper | 4,368–4,848 | 2,352 |
+| Approval bridge | 4,224–5,056 | 2,208–2,224 |
+| Codex | 108,352–128,304 | 105,105–116,513 |
+
+Read `ri_resident_size` and `ri_phys_footprint` together with
+`proc_pid_rusage(RUSAGE_INFO_V0)`. RSS can count shared pages multiple
+times. Footprint tracks the charge to each process and can include
+compressed memory. Both vary with system load. In one keeper,
+`vmmap -summary` showed 368 KiB of dirty or swapped stack pages across
+five threads, 464 KiB of allocator metadata and 336 KiB of page tables.
+The three 64 KiB buffers in [keeper.zig](../src/daemon/guest/keeper.zig)
+are part of those stacks. The keeper journals guest traffic to disk.
+
+The host was busy. Two 50-sample runs gave 90.75 and 106.83 ms local
+attach p95, and 0.51 and 9.84 ms warm tab switch p95. Keep the dated
+15 December latency results on the homepage. Repeat startup comparisons
+on a quiet machine with equivalent first-screen conditions before publishing.
+
+Run `node scripts/test-site-footprint.cjs` with the [browser test
+setup](MOBILE.md#verification) to check that the homepage tables open
+by default and fit narrow viewports.
+
 ## Terminal measurements on 2026-12-15
 
 Run the [frame benchmark](TESTING.md#terminal-performance) to repeat these

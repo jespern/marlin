@@ -311,17 +311,15 @@
   }
   .stat .num{ display:block; font-size:1.25rem; line-height:1.2; color:var(--signal); }
   .stat .lbl{ display:block; margin-top:.25rem; font-size:.76rem; line-height:1.35; color:var(--dim); }
-  .table-wrap{ overflow-x:auto; margin:0 0 1.2rem; }
   table.metrics{
-    width:100%; border-collapse:collapse; font-size:.88rem;
+    box-sizing:border-box; width:100%; margin:0 0 1.2rem; border-spacing:0; font-size:.88rem;
     background:rgba(0,0,0,.45); border:1px solid rgba(127,214,194,.18);
   }
   table.metrics th, table.metrics td{
     padding:.5rem .7rem; text-align:left; border-top:1px dashed rgba(217,212,202,.14);
     vertical-align:top;
   }
-  table.metrics th, table.metrics td:first-child, table.metrics td.num{ white-space:nowrap; }
-  table.metrics td.desc{ white-space:normal; color:var(--dim); }
+  table.metrics td.num{ white-space:nowrap; }
   table.metrics thead th{
     border-top:0; border-bottom:1px solid rgba(127,214,194,.22);
     color:var(--dim); font-weight:400; font-size:.75rem; letter-spacing:.12em; text-transform:uppercase;
@@ -329,24 +327,12 @@
   table.metrics td.num, table.metrics th.num{ text-align:right; }
   table.metrics tr.ours td{ color:#f2ece2; background:rgba(30,71,122,.28); }
   table.metrics tr.ours td:first-child{ color:var(--signal); }
-  table.metrics tr.ours td.desc{ color:var(--ink); }
-  table.metrics .mult{ color:var(--dim); font-size:.78rem; margin-left:.35rem; }
+  table.metrics .mult{ display:inline-block; min-width:3ch; color:var(--dim); margin-left:.7rem; }
   table.metrics tr.ours .mult{ color:var(--signal); }
-  .bar-cell{ width:30%; min-width:108px; vertical-align:middle !important; }
-  .bars{ display:flex; flex-direction:column; gap:4px; }
-  .bar-track{ display:block; height:5px; background:rgba(217,212,202,.1); overflow:hidden; }
-  .bar-fill{ display:block; height:100%; min-width:2px; background:var(--accent); }
-  .bar-fill.speed{ background:var(--ember); }
-  tr.ours .bar-fill, tr.ours .bar-fill.speed{ background:var(--signal); }
-  .subhead-row{
-    display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:.5rem;
-    margin:1.2rem 0 .6rem;
-  }
-  .subhead-row .subhead{ margin:0; }
-  .legend{ font-size:.72rem; letter-spacing:.1em; text-transform:uppercase; color:var(--dim); display:flex; gap:.9rem; }
-  .legend span{ display:inline-flex; align-items:center; gap:.35rem; }
-  .legend i{ display:inline-block; width:8px; height:5px; background:var(--accent); }
-  .legend i.speed{ background:var(--ember); }
+  .bar-cell{ width:40%; vertical-align:middle !important; }
+  .bar-track{ display:block; height:5px; background:rgba(217,212,202,.1); }
+  .bar-fill{ display:block; height:100%; background:var(--accent); }
+  tr.ours .bar-fill{ background:var(--signal); }
   .subhead{
     margin:1.2rem 0 .6rem; font-size:.78rem; letter-spacing:.16em;
     text-transform:uppercase; color:var(--ember);
@@ -379,9 +365,14 @@
     .win{ margin-bottom:14vh; }
     .bar .ctl{ display:none; }
     .stats{ grid-template-columns:repeat(2, minmax(0, 1fr)); }
+    table.metrics td, table.metrics th{ padding:.45rem .3rem; }
+  }
+  @media (max-width:430px){
+    table.metrics{ font-size:.8rem; }
+    table.metrics thead th{ letter-spacing:.06em; }
     .bar-cell{ display:none; }
-    table.resume td:first-child, table.resume th{ white-space:normal; }
-    table.resume td, table.resume th{ padding:.45rem .3rem; }
+    .stat{ padding:.6rem; }
+    .stat .num{ font-size:1.05rem; }
   }
   @media (prefers-reduced-motion:reduce){
     h1, .kicker .live, .screen::after{ animation:none; }
@@ -529,134 +520,90 @@
       </p>
 
       <p class="subhead">Reopening a saved tab among 1,000</p>
-      <p>
-        Marlin now asks for the saved tab while it connects over SSH.
-        It also calculates short session handles once for the whole list.
-        For the full list, the benchmark presses Ctrl+S as soon as the
-        transcript appears and waits for all 1,000 sessions.
-      </p>
-      <div class="table-wrap">
-        <table class="metrics resume">
-          <thead>
-            <tr><th>Median (ms)</th><th class="num">Before</th><th class="num">After</th></tr>
-          </thead>
-          <tbody>
-            <tr><td>Local · transcript</td><td class="num">16.6</td><td class="num">17.7</td></tr>
-            <tr><td>Local · full list</td><td class="num">73.7</td><td class="num">27.1</td></tr>
-            <tr><td>Remote · transcript</td><td class="num">237.9</td><td class="num">155.8</td></tr>
-            <tr><td>Remote · full list</td><td class="num">273.2</td><td class="num">163.8</td></tr>
-          </tbody>
-        </table>
-      </div>
+      <table class="metrics">
+        <thead>
+          <tr><th>Median</th><th class="num">Local</th><th class="num">Remote</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Transcript</td><td class="num">17.7 ms</td><td class="num">155.8 ms</td></tr>
+          <tr><td>Full list</td><td class="num">27.1 ms</td><td class="num">163.8 ms</td></tr>
+        </tbody>
+      </table>
       <p class="footnote">
-        40 launches per build and route on a shared machine, with the run
-        order reversed halfway.
-        Remote trials simulate a 40 ms round trip and exclude SSH login.
+        Both times start at launch. As soon as the transcript appears, the
+        benchmark presses Ctrl+S and waits for all 1,000 sessions.
+        Each route had 40 trials. Remote trials simulate a 40 ms round trip
+        and exclude SSH login.
         <a href="https://github.com/jespern/marlin/blob/main/docs/HEALTH.md#terminal-measurements-on-2026-12-15">Results and outliers</a>
         · <a href="https://github.com/jespern/marlin/blob/main/docs/TESTING.md#terminal-performance">Run the benchmark</a>
       </p>
 
-      <details class="release">
-      <summary>Earlier startup and memory comparisons · December 2026</summary>
-      <p>These figures use an earlier 8.3 MiB build. Startup here ends at
-        the first painted frame, which can precede the transcript.</p>
-      <div class="subhead-row">
-        <p class="subhead">Binary size &amp; TUI startup</p>
-        <span class="legend" aria-hidden="true"><span><i></i>size</span><span><i class="speed"></i>startup</span></span>
-      </div>
-      <div class="table-wrap">
+      <details class="release" open>
+        <summary>Binary size and memory</summary>
+        <p class="subhead">Apple silicon binaries</p>
         <table class="metrics">
           <thead>
             <tr>
-              <th>Harness</th>
-              <th class="num">Binary</th>
-              <th class="num">TUI startup</th>
+              <th>CLI</th>
+              <th class="num">Size</th>
               <th class="bar-cell" aria-hidden="true"></th>
             </tr>
           </thead>
           <tbody>
             <tr class="ours">
               <td>marlin</td>
-              <td class="num">8.3 MiB<span class="mult">1×</span></td>
-              <td class="num">5.3 ms<span class="mult">1×</span></td>
-              <td class="bar-cell"><div class="bars"><span class="bar-track"><span class="bar-fill" style="width:2.4%"></span></span><span class="bar-track"><span class="bar-fill speed" style="width:0.4%"></span></span></div></td>
-            </tr>
-            <tr>
-              <td>codex</td>
-              <td class="num">267.7 MiB<span class="mult">32×</span></td>
-              <td class="num">30.1 ms<span class="mult">6×</span></td>
-              <td class="bar-cell"><div class="bars"><span class="bar-track"><span class="bar-fill" style="width:77.1%"></span></span><span class="bar-track"><span class="bar-fill speed" style="width:2.4%"></span></span></div></td>
-            </tr>
-            <tr>
-              <td>agy</td>
-              <td class="num">249.9 MiB<span class="mult">30×</span></td>
-              <td class="num">103 ms<span class="mult">19×</span></td>
-              <td class="bar-cell"><div class="bars"><span class="bar-track"><span class="bar-fill" style="width:72.0%"></span></span><span class="bar-track"><span class="bar-fill speed" style="width:8.2%"></span></span></div></td>
-            </tr>
-            <tr>
-              <td>claude</td>
-              <td class="num">347.0 MiB<span class="mult">42×</span></td>
-              <td class="num">160 ms<span class="mult">30×</span></td>
-              <td class="bar-cell"><div class="bars"><span class="bar-track"><span class="bar-fill" style="width:100%"></span></span><span class="bar-track"><span class="bar-fill speed" style="width:12.7%"></span></span></div></td>
+              <td class="num">9.4 MiB<span class="mult">1×</span></td>
+              <td class="bar-cell" aria-hidden="true"><span class="bar-track"><span class="bar-fill" style="width:3.0%"></span></span></td>
             </tr>
             <tr>
               <td>opencode</td>
-              <td class="num">138.1 MiB<span class="mult">17×</span></td>
-              <td class="num">1,259 ms<span class="mult">238×</span></td>
-              <td class="bar-cell"><div class="bars"><span class="bar-track"><span class="bar-fill" style="width:39.8%"></span></span><span class="bar-track"><span class="bar-fill speed" style="width:100%"></span></span></div></td>
+              <td class="num">138.1 MiB<span class="mult">15×</span></td>
+              <td class="bar-cell" aria-hidden="true"><span class="bar-track"><span class="bar-fill" style="width:44.6%"></span></span></td>
+            </tr>
+            <tr>
+              <td>agy</td>
+              <td class="num">249.9 MiB<span class="mult">27×</span></td>
+              <td class="bar-cell" aria-hidden="true"><span class="bar-track"><span class="bar-fill" style="width:80.6%"></span></span></td>
+            </tr>
+            <tr>
+              <td>codex</td>
+              <td class="num">273.7 MiB<span class="mult">29×</span></td>
+              <td class="bar-cell" aria-hidden="true"><span class="bar-track"><span class="bar-fill" style="width:88.3%"></span></span></td>
+            </tr>
+            <tr>
+              <td>claude</td>
+              <td class="num">310.0 MiB<span class="mult">33×</span></td>
+              <td class="bar-cell" aria-hidden="true"><span class="bar-track"><span class="bar-fill" style="width:100.0%"></span></span></td>
             </tr>
           </tbody>
         </table>
-      </div>
-      <p class="footnote">
-        macOS arm64, single-arch Mach-O binaries. Startup is median time to first
-        painted TUI frame (57.8 ms for Marlin cold daemon boot).
-      </p>
+        <p class="footnote">
+          Measured on 16 Dec 2026. Each multiple compares the size of the
+          arm64 executable on disk with Marlin’s.
+        </p>
 
-      <p class="subhead">Live resident memory (RSS) on a daily-driver machine</p>
-      <div class="table-wrap">
+        <p class="subhead">Memory with 250 tabs</p>
         <table class="metrics">
           <thead>
-            <tr>
-              <th>Process</th>
-              <th class="num">RSS</th>
-              <th>Role</th>
-            </tr>
+            <tr><th>Process</th><th class="num">RSS</th><th class="num">Footprint</th></tr>
           </thead>
           <tbody>
-            <tr class="ours">
-              <td><code>marlin daemon</code></td>
-              <td class="num">10.7 MiB</td>
-              <td class="desc">live sessions, SQLite store, event fan-out (8.2 MiB idle)</td>
-            </tr>
-            <tr class="ours">
-              <td><code>marlin attach</code></td>
-              <td class="num">12.6 MiB</td>
-              <td class="desc">interactive TUI with cached transcript layout</td>
-            </tr>
-            <tr class="ours">
-              <td><code>marlin _web</code></td>
-              <td class="num">1.4 MiB</td>
-              <td class="desc">phone PWA, SSE streams, live shell WS, <code>/mcp</code></td>
-            </tr>
-            <tr>
-              <td><code>_keep</code> / <code>cc_approve</code></td>
-              <td class="num">~4.7 MiB</td>
-              <td class="desc">per active guest turn (detached keeper / approval bridge)</td>
-            </tr>
-            <tr>
-              <td><code>claude -p</code> / <code>agy acp</code></td>
-              <td class="num">60–294 MiB</td>
-              <td class="desc">vendor guest subprocess (for comparison)</td>
-            </tr>
+            <tr><td>Daemon</td><td class="num">16.0 MiB</td><td class="num">8.9 MiB</td></tr>
+            <tr><td>Terminal client</td><td class="num">12.8 MiB</td><td class="num">6.7 MiB</td></tr>
+            <tr><td>Web companion</td><td class="num">7.2 MiB</td><td class="num">2.4 MiB</td></tr>
           </tbody>
         </table>
-      </div>
-      <p class="footnote">
-        Hosted guest subprocesses still carry their own RSS while a turn runs
-        (60–294 MiB). The daemon, TUI and phone bridge used about 25 MiB
-        combined in this snapshot.
-      </p>
+        <p class="footnote">
+          macOS charged Marlin about 18 MiB with 20,000 messages and no active
+          guests. Resident memory (RSS) includes shared pages that can appear
+          in several rows. Footprint is the memory macOS charges to each process.
+        </p>
+        <p>
+          Across two live Codex turns, Marlin’s helpers used 4.5 MiB per turn.
+          The keeper (2.3 MiB) lets a guest survive daemon restarts. The
+          approval bridge used 2.2 MiB. Codex itself used 103–114 MiB per process.
+          <a href="https://github.com/jespern/marlin/blob/main/docs/HEALTH.md#binary-size-and-memory-on-2026-12-16">Measurement details</a>
+        </p>
       </details>
     </div>
   </section>
