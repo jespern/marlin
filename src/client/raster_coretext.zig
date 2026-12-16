@@ -6,6 +6,7 @@
 //! font/shaper/run.zig, font/discovery.zig, font/CodepointResolver.zig,
 //! and font/Collection.zig; each piece names its source.
 const std = @import("std");
+const Framework = @import("../core/framework.zig").Framework;
 const ghostty_font = @import("ghostty_font");
 const raster = @import("raster.zig");
 
@@ -59,7 +60,7 @@ pub const Face = struct {
         var chars: [2]u16 = undefined;
         const len = utf16(cp, &chars);
         var glyphs = [2]u16{ 0, 0 };
-        if (!CTFontGetGlyphsForCharacters(self.font, &chars, &glyphs, @intCast(len))) return null;
+        if (!ct.CTFontGetGlyphsForCharacters(self.font, &chars, &glyphs, @intCast(len))) return null;
         return glyphs[0];
     }
 };
@@ -84,12 +85,13 @@ pub const Fonts = struct {
     /// Load the fonts Ghostty would for `config` and choose the display
     /// scale whose grid is the terminal's: `cell_width` x `cell_height`.
     pub fn init(gpa: std.mem.Allocator, config: Config, cell_width: u32, cell_height: u32) !Fonts {
+        if (!CoreFoundation.load() or !CoreText.load() or !CoreGraphics.load()) return error.CoreText;
         const features = try featuresDict(gpa, config.features);
         errdefer release(features);
         const zero: i32 = 0;
-        const zero_num = CFNumberCreate(null, kCFNumberSInt32Type, &zero) orelse return error.CoreText;
+        const zero_num = cf.CFNumberCreate(null, kCFNumberSInt32Type, &zero) orelse return error.CoreText;
         defer release(zero_num);
-        const typesetter_options = try dictionary(&.{kCTTypesetterOptionForcedEmbeddingLevel}, &.{zero_num});
+        const typesetter_options = try dictionary(&.{ct.kCTTypesetterOptionForcedEmbeddingLevel.*}, &.{zero_num});
         errdefer release(typesetter_options);
 
         var self: Fonts = .{
@@ -173,7 +175,7 @@ pub const Fonts = struct {
                     .italic = style == .italic or style == .bold_italic,
                 }) orelse continue;
                 defer release(desc);
-                const font = CTFontCreateWithFontDescriptor(desc, px, null) orelse continue;
+                const font = ct.CTFontCreateWithFontDescriptor(desc, px, null) orelse continue;
                 try self.addFace(style, font, false, null);
             }
         }
@@ -204,7 +206,7 @@ pub const Fonts = struct {
     fn loadStandIn(self: *Fonts, px: f64) !void {
         const desc = try discoverFirst(.{ .family = "Menlo", .size = self.config.size }) orelse return error.NoFont;
         defer release(desc);
-        const font = CTFontCreateWithFontDescriptor(desc, px, null) orelse return error.NoFont;
+        const font = ct.CTFontCreateWithFontDescriptor(desc, px, null) orelse return error.NoFont;
         try self.addFace(.regular, font, false, null);
         try self.completeStyles();
     }
@@ -215,16 +217,16 @@ pub const Fonts = struct {
         if (self.faces[0].items.len == 0) return;
         const regular = self.faces[0].items[0];
         if (self.faces[@backingInt(Style.italic)].items.len == 0) {
-            const font = CTFontCreateCopyWithAttributes(regular.font, 0, &italic_skew, null) orelse return error.CoreText;
+            const font = ct.CTFontCreateCopyWithAttributes(regular.font, 0, &italic_skew, null) orelse return error.CoreText;
             try self.addFace(.italic, font, false, null);
         }
         if (self.faces[@backingInt(Style.bold)].items.len == 0) {
-            const font = CTFontCreateCopyWithAttributes(regular.font, 0, null, null) orelse return error.CoreText;
+            const font = ct.CTFontCreateCopyWithAttributes(regular.font, 0, null, null) orelse return error.CoreText;
             try self.addFace(.bold, font, false, @max(self.config.size / 14.0, 1));
         }
         if (self.faces[@backingInt(Style.bold_italic)].items.len == 0) {
             const italic = self.faces[@backingInt(Style.italic)].items[0];
-            const font = CTFontCreateCopyWithAttributes(italic.font, 0, null, null) orelse return error.CoreText;
+            const font = ct.CTFontCreateCopyWithAttributes(italic.font, 0, null, null) orelse return error.CoreText;
             try self.addFace(.bold_italic, font, false, @max(self.config.size / 14.0, 1));
         }
     }
@@ -246,9 +248,9 @@ pub const Fonts = struct {
 
     /// `font` with the feature settings, as Ghostty's shaper copies it.
     fn withFeatures(self: *Fonts, font: Ref) !Ref {
-        const desc = CTFontDescriptorCreateWithAttributes(self.features) orelse return error.CoreText;
+        const desc = ct.CTFontDescriptorCreateWithAttributes(self.features) orelse return error.CoreText;
         defer release(desc);
-        return CTFontCreateCopyWithAttributes(font, 0, null, desc) orelse error.CoreText;
+        return ct.CTFontCreateCopyWithAttributes(font, 0, null, desc) orelse error.CoreText;
     }
 
     pub fn text(self: *Fonts) raster.Text {
@@ -297,7 +299,7 @@ pub const Fonts = struct {
 
     fn discoverFace(self: *Fonts, cp: u21, mode: PresentationMode) !?usize {
         const primary = self.faces[0].items[0];
-        const px = CTFontGetSize(primary.font);
+        const px = ct.CTFontGetSize(primary.font);
         const points = self.config.size;
         var candidates: std.ArrayList(Ref) = .empty;
         defer {
@@ -312,11 +314,11 @@ pub const Fonts = struct {
             if (try codepointDescriptor(primary.font, cp)) |desc| try candidates.append(self.gpa, desc);
         }
         for (candidates.items) |desc| {
-            const probe = CTFontCreateWithFontDescriptor(desc, 12, null) orelse continue;
+            const probe = ct.CTFontCreateWithFontDescriptor(desc, 12, null) orelse continue;
             const probe_metrics = faceMetrics(probe);
             release(probe);
             const scaled = px * scaleFactor(primary.metrics, probe_metrics);
-            const font = CTFontCreateWithFontDescriptor(desc, scaled, null) orelse continue;
+            const font = ct.CTFontCreateWithFontDescriptor(desc, scaled, null) orelse continue;
             var candidate: Face = .{
                 .font = font,
                 .fallback = true,
@@ -431,33 +433,33 @@ pub const Fonts = struct {
         }
         if (units.items.len == 0) return;
 
-        const str = CFStringCreateWithCharacters(null, units.items.ptr, @intCast(units.items.len)) orelse return error.CoreText;
+        const str = cf.CFStringCreateWithCharacters(null, units.items.ptr, @intCast(units.items.len)) orelse return error.CoreText;
         defer release(str);
-        const attrs = try dictionary(&.{kCTFontAttributeName}, &.{f.shaping});
+        const attrs = try dictionary(&.{ct.kCTFontAttributeName.*}, &.{f.shaping});
         defer release(attrs);
-        const attributed = CFAttributedStringCreate(null, str, attrs) orelse return error.CoreText;
+        const attributed = cf.CFAttributedStringCreate(null, str, attrs) orelse return error.CoreText;
         defer release(attributed);
-        const typesetter = CTTypesetterCreateWithAttributedStringAndOptions(attributed, self.typesetter_options) orelse return error.CoreText;
+        const typesetter = ct.CTTypesetterCreateWithAttributedStringAndOptions(attributed, self.typesetter_options) orelse return error.CoreText;
         defer release(typesetter);
-        const line = CTTypesetterCreateLine(typesetter, .{ .location = 0, .length = 0 }) orelse return error.CoreText;
+        const line = ct.CTTypesetterCreateLine(typesetter, .{ .location = 0, .length = 0 }) orelse return error.CoreText;
         defer release(line);
 
         const Offset = struct { cluster: u32 = 0, x: f64 = 0 };
         var run_offset: Offset = .{};
         var cell_offset: Offset = .{};
-        const runs = CTLineGetGlyphRuns(line);
-        for (0..@intCast(CFArrayGetCount(runs))) |r| {
-            const ctrun = CFArrayGetValueAtIndex(runs, @intCast(r)).?;
-            const n: usize = @intCast(CTRunGetGlyphCount(ctrun));
+        const runs = ct.CTLineGetGlyphRuns(line);
+        for (0..@intCast(cf.CFArrayGetCount(runs))) |r| {
+            const ctrun = cf.CFArrayGetValueAtIndex(runs, @intCast(r)).?;
+            const n: usize = @intCast(ct.CTRunGetGlyphCount(ctrun));
             const ids = try arena.alloc(u16, n);
             const advances = try arena.alloc(CGSize, n);
             const positions = try arena.alloc(CGPoint, n);
             const indices = try arena.alloc(CFIndex, n);
             const all: CFRange = .{ .location = 0, .length = 0 };
-            CTRunGetGlyphs(ctrun, all, ids.ptr);
-            CTRunGetAdvances(ctrun, all, advances.ptr);
-            CTRunGetPositions(ctrun, all, positions.ptr);
-            CTRunGetStringIndices(ctrun, all, indices.ptr);
+            ct.CTRunGetGlyphs(ctrun, all, ids.ptr);
+            ct.CTRunGetAdvances(ctrun, all, advances.ptr);
+            ct.CTRunGetPositions(ctrun, all, positions.ptr);
+            ct.CTRunGetStringIndices(ctrun, all, indices.ptr);
             for (ids, advances, positions, indices) |glyph, advance, position, index| {
                 const unit: usize = @intCast(index);
                 const cluster = clusters.items[unit];
@@ -497,7 +499,7 @@ pub const Fonts = struct {
     /// Ghostty's coretext Face.renderGlyph, into a buffer instead of an atlas.
     fn renderGlyph(self: *Fonts, arena: std.mem.Allocator, f: Face, glyph: u16, constraint: ghostty_font.Constraint, constraint_width: u2) !?Rendered {
         var glyphs = [1]u16{glyph};
-        var rect = CTFontGetBoundingRectsForGlyphs(f.font, kCTFontOrientationHorizontal, &glyphs, null, 1);
+        var rect = ct.CTFontGetBoundingRectsForGlyphs(f.font, kCTFontOrientationHorizontal, &glyphs, null, 1);
         const sbix = f.color;
         if (!sbix) if (f.synthetic_bold) |line_width| {
             rect.size.width += line_width;
@@ -544,37 +546,37 @@ pub const Fonts = struct {
         const depth: u32 = if (sbix) 4 else 1;
         const buf = try arena.alloc(u8, px_width * px_height * depth);
         @memset(buf, 0);
-        const space = CGColorSpaceCreateWithName(if (sbix) kCGColorSpaceDisplayP3 else kCGColorSpaceLinearGray) orelse return error.CoreText;
-        defer CGColorSpaceRelease(space);
+        const space = cg.CGColorSpaceCreateWithName(if (sbix) cg.kCGColorSpaceDisplayP3.* else cg.kCGColorSpaceLinearGray.*) orelse return error.CoreText;
+        defer cg.CGColorSpaceRelease(space);
         const info: u32 = if (sbix) kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst else kCGImageAlphaOnly;
-        const ctx = CGBitmapContextCreate(buf.ptr, px_width, px_height, 8, px_width * depth, space, info) orelse return error.CoreText;
-        defer CGContextRelease(ctx);
-        if (sbix) CGContextSetRGBFillColor(ctx, 0, 0, 0, 0) else CGContextSetGrayFillColor(ctx, 0, 0);
-        CGContextFillRect(ctx, .{ .origin = .{ .x = 0, .y = 0 }, .size = .{ .width = @floatFromInt(px_width), .height = @floatFromInt(px_height) } });
-        CGContextSetAllowsFontSmoothing(ctx, true);
-        CGContextSetShouldSmoothFonts(ctx, self.config.font_thicken);
-        CGContextSetAllowsFontSubpixelPositioning(ctx, true);
-        CGContextSetShouldSubpixelPositionFonts(ctx, true);
-        CGContextSetAllowsFontSubpixelQuantization(ctx, false);
-        CGContextSetShouldSubpixelQuantizeFonts(ctx, false);
-        CGContextSetAllowsAntialiasing(ctx, true);
-        CGContextSetShouldAntialias(ctx, true);
+        const ctx = cg.CGBitmapContextCreate(buf.ptr, px_width, px_height, 8, px_width * depth, space, info) orelse return error.CoreText;
+        defer cg.CGContextRelease(ctx);
+        if (sbix) cg.CGContextSetRGBFillColor(ctx, 0, 0, 0, 0) else cg.CGContextSetGrayFillColor(ctx, 0, 0);
+        cg.CGContextFillRect(ctx, .{ .origin = .{ .x = 0, .y = 0 }, .size = .{ .width = @floatFromInt(px_width), .height = @floatFromInt(px_height) } });
+        cg.CGContextSetAllowsFontSmoothing(ctx, true);
+        cg.CGContextSetShouldSmoothFonts(ctx, self.config.font_thicken);
+        cg.CGContextSetAllowsFontSubpixelPositioning(ctx, true);
+        cg.CGContextSetShouldSubpixelPositionFonts(ctx, true);
+        cg.CGContextSetAllowsFontSubpixelQuantization(ctx, false);
+        cg.CGContextSetShouldSubpixelQuantizeFonts(ctx, false);
+        cg.CGContextSetAllowsAntialiasing(ctx, true);
+        cg.CGContextSetShouldAntialias(ctx, true);
         if (sbix) {
-            CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
-            CGContextSetRGBStrokeColor(ctx, 1, 1, 1, 1);
+            cg.CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
+            cg.CGContextSetRGBStrokeColor(ctx, 1, 1, 1, 1);
         } else {
             const strength: f64 = @floatFromInt(self.config.font_thicken_strength);
-            CGContextSetGrayFillColor(ctx, strength / 255.0, 1);
-            CGContextSetGrayStrokeColor(ctx, strength / 255.0, 1);
+            cg.CGContextSetGrayFillColor(ctx, strength / 255.0, 1);
+            cg.CGContextSetGrayStrokeColor(ctx, strength / 255.0, 1);
         }
         if (f.synthetic_bold) |line_width| {
-            CGContextSetTextDrawingMode(ctx, kCGTextFillStroke);
-            CGContextSetLineWidth(ctx, line_width);
+            cg.CGContextSetTextDrawingMode(ctx, kCGTextFillStroke);
+            cg.CGContextSetLineWidth(ctx, line_width);
         }
-        CGContextTranslateCTM(ctx, frac_x + @as(f64, @floatFromInt(padding)), frac_y + @as(f64, @floatFromInt(padding)));
-        CGContextScaleCTM(ctx, width / rect.size.width, height / rect.size.height);
+        cg.CGContextTranslateCTM(ctx, frac_x + @as(f64, @floatFromInt(padding)), frac_y + @as(f64, @floatFromInt(padding)));
+        cg.CGContextScaleCTM(ctx, width / rect.size.width, height / rect.size.height);
         const at = [1]CGPoint{.{ .x = -rect.origin.x, .y = -rect.origin.y }};
-        CTFontDrawGlyphs(f.font, &glyphs, &at, 1, ctx);
+        ct.CTFontDrawGlyphs(f.font, &glyphs, &at, 1, ctx);
 
         // Bitmap contexts keep the top row first, as the canvas does.
         return .{
@@ -656,8 +658,8 @@ fn scaleFactor(primary: FaceMetrics, face_metrics: FaceMetrics) f64 {
 }
 
 fn isColorFont(font: Ref) bool {
-    if (CTFontGetSymbolicTraits(font) & kCTFontTraitColorGlyphs == 0) return false;
-    const sbix = CTFontCopyTable(font, tag("sbix"), 0) orelse return false;
+    if (ct.CTFontGetSymbolicTraits(font) & kCTFontTraitColorGlyphs == 0) return false;
+    const sbix = ct.CTFontCopyTable(font, tag("sbix"), 0) orelse return false;
     release(sbix);
     return true;
 }
@@ -667,15 +669,15 @@ fn tag(comptime name: *const [4]u8) u32 {
 }
 
 fn table(font: Ref, comptime name: *const [4]u8) ?Ref {
-    return CTFontCopyTable(font, tag(name), 0);
+    return ct.CTFontCopyTable(font, tag(name), 0);
 }
 
 fn tableBytes(data: Ref) []const u8 {
-    return CFDataGetBytePtr(data)[0..@intCast(CFDataGetLength(data))];
+    return cf.CFDataGetBytePtr(data)[0..@intCast(cf.CFDataGetLength(data))];
 }
 
 /// Ghostty's coretext Face.getMetrics.
-pub fn faceMetrics(font: Ref) FaceMetrics {
+fn faceMetrics(font: Ref) FaceMetrics {
     const head: ?opentype.Head = if (table(font, "head") orelse table(font, "bhed")) |d| blk: {
         defer release(d);
         break :blk opentype.Head.init(tableBytes(d)) catch null;
@@ -693,12 +695,12 @@ pub fn faceMetrics(font: Ref) FaceMetrics {
         break :blk opentype.Hhea.init(tableBytes(d)) catch null;
     } else null;
 
-    const units_per_em: f64 = if (head) |h| @floatFromInt(h.unitsPerEm) else @floatFromInt(CTFontGetUnitsPerEm(font));
-    const px_per_em = CTFontGetSize(font);
+    const units_per_em: f64 = if (head) |h| @floatFromInt(h.unitsPerEm) else @floatFromInt(ct.CTFontGetUnitsPerEm(font));
+    const px_per_em = ct.CTFontGetSize(font);
     const px_per_unit = px_per_em / units_per_em;
 
     const vertical: [3]f64 = vertical: {
-        const h = hhea orelse break :vertical .{ CTFontGetAscent(font), -CTFontGetDescent(font), CTFontGetLeading(font) };
+        const h = hhea orelse break :vertical .{ ct.CTFontGetAscent(font), -ct.CTFontGetDescent(font), ct.CTFontGetLeading(font) };
         const hhea_ascent: f64 = @floatFromInt(h.ascender);
         const hhea_descent: f64 = @floatFromInt(h.descender);
         const hhea_line_gap: f64 = @floatFromInt(h.lineGap);
@@ -729,27 +731,27 @@ pub fn faceMetrics(font: Ref) FaceMetrics {
         if (!broken) strikethrough_thickness = @as(f64, @floatFromInt(o.yStrikeoutSize)) * px_per_unit;
     }
     const cap_height: f64, const ex_height: f64 = if (os2) |o| .{
-        if (o.sCapHeight) |v| @as(f64, @floatFromInt(v)) * px_per_unit else CTFontGetCapHeight(font),
-        if (o.sxHeight) |v| @as(f64, @floatFromInt(v)) * px_per_unit else CTFontGetXHeight(font),
-    } else .{ CTFontGetCapHeight(font), CTFontGetXHeight(font) };
+        if (o.sCapHeight) |v| @as(f64, @floatFromInt(v)) * px_per_unit else ct.CTFontGetCapHeight(font),
+        if (o.sxHeight) |v| @as(f64, @floatFromInt(v)) * px_per_unit else ct.CTFontGetXHeight(font),
+    } else .{ ct.CTFontGetCapHeight(font), ct.CTFontGetXHeight(font) };
 
     // The widest printable ASCII advance, and their joint bounding height.
     var chars: [95]u16 = undefined;
     for (&chars, 0..) |*c, i| c.* = @intCast(32 + i);
     var glyphs: [95]u16 = undefined;
-    _ = CTFontGetGlyphsForCharacters(font, &chars, &glyphs, chars.len);
+    _ = ct.CTFontGetGlyphsForCharacters(font, &chars, &glyphs, chars.len);
     var advances: [95]CGSize = undefined;
-    _ = CTFontGetAdvancesForGlyphs(font, kCTFontOrientationHorizontal, &glyphs, &advances, glyphs.len);
+    _ = ct.CTFontGetAdvancesForGlyphs(font, kCTFontOrientationHorizontal, &glyphs, &advances, glyphs.len);
     var cell_width: f64 = 0;
     for (advances) |a| cell_width = @max(cell_width, a.width);
-    const ascii_rect = CTFontGetBoundingRectsForGlyphs(font, kCTFontOrientationHorizontal, &glyphs, null, glyphs.len);
+    const ascii_rect = ct.CTFontGetBoundingRectsForGlyphs(font, kCTFontOrientationHorizontal, &glyphs, null, glyphs.len);
 
     const ic_width: ?f64 = ic: {
         var water = [1]u16{0x6C34};
         var water_glyph = [1]u16{0};
-        if (!CTFontGetGlyphsForCharacters(font, &water, &water_glyph, 1)) break :ic null;
-        const advance = CTFontGetAdvancesForGlyphs(font, kCTFontOrientationHorizontal, &water_glyph, null, 1);
-        const bounds = CTFontGetBoundingRectsForGlyphs(font, kCTFontOrientationHorizontal, &water_glyph, null, 1);
+        if (!ct.CTFontGetGlyphsForCharacters(font, &water, &water_glyph, 1)) break :ic null;
+        const advance = ct.CTFontGetAdvancesForGlyphs(font, kCTFontOrientationHorizontal, &water_glyph, null, 1);
+        const bounds = ct.CTFontGetBoundingRectsForGlyphs(font, kCTFontOrientationHorizontal, &water_glyph, null, 1);
         if (bounds.size.width > advance) break :ic null;
         break :ic advance;
     };
@@ -790,22 +792,22 @@ fn toCoreText(desc: Descriptor) !Ref {
     if (desc.family) |family| {
         const s = try cfString(family);
         owned[n] = s;
-        keys[n] = kCTFontFamilyNameAttribute;
+        keys[n] = ct.kCTFontFamilyNameAttribute.*;
         values[n] = s;
         n += 1;
     }
     if (desc.codepoint > 0) {
-        const cs = CFCharacterSetCreateWithCharactersInRange(null, .{ .location = desc.codepoint, .length = 1 }) orelse return error.CoreText;
+        const cs = cf.CFCharacterSetCreateWithCharactersInRange(null, .{ .location = desc.codepoint, .length = 1 }) orelse return error.CoreText;
         owned[n] = cs;
-        keys[n] = kCTFontCharacterSetAttribute;
+        keys[n] = ct.kCTFontCharacterSetAttribute.*;
         values[n] = cs;
         n += 1;
     }
     if (desc.size > 0) {
         const size: i32 = @intFromFloat(@round(desc.size));
-        const num = CFNumberCreate(null, kCFNumberSInt32Type, &size) orelse return error.CoreText;
+        const num = cf.CFNumberCreate(null, kCFNumberSInt32Type, &size) orelse return error.CoreText;
         owned[n] = num;
-        keys[n] = kCTFontSizeAttribute;
+        keys[n] = ct.kCTFontSizeAttribute.*;
         values[n] = num;
         n += 1;
     }
@@ -814,17 +816,17 @@ fn toCoreText(desc: Descriptor) !Ref {
     if (desc.italic) traits |= kCTFontTraitItalic;
     if (traits > 0) {
         const traits_i: i32 = @bitCast(traits);
-        const num = CFNumberCreate(null, kCFNumberSInt32Type, &traits_i) orelse return error.CoreText;
+        const num = cf.CFNumberCreate(null, kCFNumberSInt32Type, &traits_i) orelse return error.CoreText;
         defer release(num);
-        const traits_dict = try dictionary(&.{kCTFontSymbolicTrait}, &.{num});
+        const traits_dict = try dictionary(&.{ct.kCTFontSymbolicTrait.*}, &.{num});
         owned[n] = traits_dict;
-        keys[n] = kCTFontTraitsAttribute;
+        keys[n] = ct.kCTFontTraitsAttribute.*;
         values[n] = traits_dict;
         n += 1;
     }
     const attrs = try dictionary(keys[0..n], values[0..n]);
     defer release(attrs);
-    return CTFontDescriptorCreateWithAttributes(attrs) orelse error.CoreText;
+    return ct.CTFontDescriptorCreateWithAttributes(attrs) orelse error.CoreText;
 }
 
 /// Every installed font matching `desc`, best first by Ghostty's Score.
@@ -832,19 +834,19 @@ fn discoverAll(gpa: std.mem.Allocator, desc: Descriptor, out: *std.ArrayList(Ref
     const ct_desc = try toCoreText(desc);
     defer release(ct_desc);
     var descs = [1]?*const anyopaque{ct_desc};
-    const arr = CFArrayCreate(null, &descs, 1, &kCFTypeArrayCallBacks) orelse return error.CoreText;
+    const arr = cf.CFArrayCreate(null, &descs, 1, cf.kCFTypeArrayCallBacks) orelse return error.CoreText;
     defer release(arr);
-    const collection = CTFontCollectionCreateWithFontDescriptors(arr, null) orelse return error.CoreText;
+    const collection = ct.CTFontCollectionCreateWithFontDescriptors(arr, null) orelse return error.CoreText;
     defer release(collection);
-    const list = CTFontCollectionCreateMatchingFontDescriptors(collection) orelse return;
+    const list = ct.CTFontCollectionCreateMatchingFontDescriptors(collection) orelse return;
     defer release(list);
-    const count: usize = @intCast(CFArrayGetCount(list));
+    const count: usize = @intCast(cf.CFArrayGetCount(list));
     const Scored = struct { desc: Ref, score: u64 };
     const scored = try gpa.alloc(Scored, count);
     defer gpa.free(scored);
     for (scored, 0..) |*s, i| {
-        const d = CFArrayGetValueAtIndex(list, @intCast(i)).?;
-        _ = CFRetain(d);
+        const d = cf.CFArrayGetValueAtIndex(list, @intCast(i)).?;
+        _ = cf.CFRetain(d);
         s.* = .{ .desc = d, .score = score(desc, d) };
     }
     std.mem.sortUnstable(Scored, scored, {}, struct {
@@ -879,21 +881,21 @@ fn score(desc: Descriptor, ct_desc: Ref) u64 {
         _: u3 = 0,
     };
     var s: Score = .{};
-    const font = CTFontCreateWithFontDescriptor(ct_desc, 12, null) orelse return 0;
+    const font = ct.CTFontCreateWithFontDescriptor(ct_desc, 12, null) orelse return 0;
     defer release(font);
-    s.glyph_count = std.math.cast(u16, CTFontGetGlyphCount(font)) orelse std.math.maxInt(u16);
+    s.glyph_count = std.math.cast(u16, ct.CTFontGetGlyphCount(font)) orelse std.math.maxInt(u16);
     if (desc.codepoint > 0) {
         var chars: [2]u16 = undefined;
         const len = utf16(desc.codepoint, &chars);
         var glyphs = [2]u16{ 0, 0 };
-        s.codepoint = CTFontGetGlyphsForCharacters(font, &chars, &glyphs, @intCast(len));
+        s.codepoint = ct.CTFontGetGlyphsForCharacters(font, &chars, &glyphs, @intCast(len));
     }
     const symbolic: u32 = traits: {
-        const traits = CTFontDescriptorCopyAttribute(ct_desc, kCTFontTraitsAttribute) orelse break :traits 0;
+        const traits = ct.CTFontDescriptorCopyAttribute(ct_desc, ct.kCTFontTraitsAttribute.*) orelse break :traits 0;
         defer release(traits);
-        const num = CFDictionaryGetValue(traits, kCTFontSymbolicTrait) orelse break :traits 0;
+        const num = cf.CFDictionaryGetValue(traits, ct.kCTFontSymbolicTrait.*) orelse break :traits 0;
         var value: i32 = 0;
-        _ = CFNumberGetValue(num, kCFNumberSInt32Type, &value);
+        _ = cf.CFNumberGetValue(num, kCFNumberSInt32Type, &value);
         break :traits @bitCast(value);
     };
     s.monospace = symbolic & kCTFontTraitMonoSpace != 0;
@@ -919,7 +921,7 @@ fn score(desc: Descriptor, ct_desc: Ref) u64 {
 
     var style_buf: [128]u8 = undefined;
     const style_name: []const u8 = name: {
-        const style = CTFontDescriptorCopyAttribute(ct_desc, kCTFontStyleNameAttribute) orelse break :name "";
+        const style = ct.CTFontDescriptorCopyAttribute(ct_desc, ct.kCTFontStyleNameAttribute.*) orelse break :name "";
         defer release(style);
         break :name cfStringBytes(style, &style_buf) orelse "";
     };
@@ -941,21 +943,21 @@ fn score(desc: Descriptor, ct_desc: Ref) u64 {
 /// Ghostty's Score reads bold/italic from a variable font's wght, ital,
 /// and slnt axes too.
 fn variationStyle(font: Ref, is_bold: *bool, is_italic: *bool) void {
-    const axes = CTFontCopyAttribute(font, kCTFontVariationAxesAttribute) orelse return;
+    const axes = ct.CTFontCopyAttribute(font, ct.kCTFontVariationAxesAttribute.*) orelse return;
     defer release(axes);
-    const values = CTFontCopyAttribute(font, kCTFontVariationAttribute) orelse return;
+    const values = ct.CTFontCopyAttribute(font, ct.kCTFontVariationAttribute.*) orelse return;
     defer release(values);
     var ital_seen = false;
     var buf: [64]u8 = undefined;
-    for (0..@intCast(CFArrayGetCount(axes))) |i| {
-        const axis = CFArrayGetValueAtIndex(axes, @intCast(i)).?;
-        const id = CFDictionaryGetValue(axis, kCTFontVariationAxisIdentifierKey) orelse continue;
-        const name_ref = CFDictionaryGetValue(axis, kCTFontVariationAxisNameKey) orelse continue;
-        const default = CFDictionaryGetValue(axis, kCTFontVariationAxisDefaultValueKey) orelse continue;
+    for (0..@intCast(cf.CFArrayGetCount(axes))) |i| {
+        const axis = cf.CFArrayGetValueAtIndex(axes, @intCast(i)).?;
+        const id = cf.CFDictionaryGetValue(axis, ct.kCTFontVariationAxisIdentifierKey.*) orelse continue;
+        const name_ref = cf.CFDictionaryGetValue(axis, ct.kCTFontVariationAxisNameKey.*) orelse continue;
+        const default = cf.CFDictionaryGetValue(axis, ct.kCTFontVariationAxisDefaultValueKey.*) orelse continue;
         const name = cfStringBytes(name_ref, &buf) orelse "";
         var value: f64 = 0;
-        _ = CFNumberGetValue(default, kCFNumberDoubleType, &value);
-        if (CFDictionaryGetValue(values, id)) |v| _ = CFNumberGetValue(v, kCFNumberDoubleType, &value);
+        _ = cf.CFNumberGetValue(default, kCFNumberDoubleType, &value);
+        if (cf.CFDictionaryGetValue(values, id)) |v| _ = cf.CFNumberGetValue(v, kCFNumberDoubleType, &value);
         if (std.mem.eql(u8, name, "wght")) {
             is_bold.* = value > 600;
         } else if (std.mem.eql(u8, name, "ital")) {
@@ -975,37 +977,37 @@ fn codepointDescriptor(original: Ref, cp: u21) !?Ref {
     const str = try cfString(buf[0..len]);
     defer release(str);
     var units: [2]u16 = undefined;
-    const font = CTFontCreateForString(original, str, .{ .location = 0, .length = @intCast(utf16(cp, &units)) }) orelse return null;
+    const font = ct.CTFontCreateForString(original, str, .{ .location = 0, .length = @intCast(utf16(cp, &units)) }) orelse return null;
     defer release(font);
-    const name = CTFontCopyPostScriptName(font);
+    const name = ct.CTFontCopyPostScriptName(font);
     defer release(name);
     var name_buf: [64]u8 = undefined;
     if (cfStringBytes(name, &name_buf)) |n| if (std.mem.eql(u8, n, "LastResort")) return null;
-    return CTFontCopyFontDescriptor(font);
+    return ct.CTFontCopyFontDescriptor(font);
 }
 
 fn fontFromData(bytes: []const u8, px: f64) !Ref {
-    const data = CFDataCreate(null, bytes.ptr, @intCast(bytes.len)) orelse return error.CoreText;
+    const data = cf.CFDataCreate(null, bytes.ptr, @intCast(bytes.len)) orelse return error.CoreText;
     defer release(data);
-    const desc = CTFontManagerCreateFontDescriptorFromData(data) orelse return error.CoreText;
+    const desc = ct.CTFontManagerCreateFontDescriptorFromData(data) orelse return error.CoreText;
     defer release(desc);
-    return CTFontCreateWithFontDescriptor(desc, px, null) orelse error.CoreText;
+    return ct.CTFontCreateWithFontDescriptor(desc, px, null) orelse error.CoreText;
 }
 
 /// Ghostty's Face.setVariations for the embedded bold: wght = `weight`.
 fn withWeight(font: Ref, weight: f64) !Ref {
     const wght: i32 = @bitCast(tag("wght"));
-    const id = CFNumberCreate(null, kCFNumberSInt32Type, &wght) orelse return error.CoreText;
+    const id = cf.CFNumberCreate(null, kCFNumberSInt32Type, &wght) orelse return error.CoreText;
     defer release(id);
-    const value = CFNumberCreate(null, kCFNumberDoubleType, &weight) orelse return error.CoreText;
+    const value = cf.CFNumberCreate(null, kCFNumberDoubleType, &weight) orelse return error.CoreText;
     defer release(value);
     const variation = try dictionary(&.{id}, &.{value});
     defer release(variation);
-    const attrs = try dictionary(&.{kCTFontVariationAttribute}, &.{variation});
+    const attrs = try dictionary(&.{ct.kCTFontVariationAttribute.*}, &.{variation});
     defer release(attrs);
-    const desc = CTFontDescriptorCreateWithAttributes(attrs) orelse return error.CoreText;
+    const desc = ct.CTFontDescriptorCreateWithAttributes(attrs) orelse return error.CoreText;
     defer release(desc);
-    return CTFontCreateCopyWithAttributes(font, 0, null, desc) orelse error.CoreText;
+    return ct.CTFontCreateCopyWithAttributes(font, 0, null, desc) orelse error.CoreText;
 }
 
 /// Ghostty's default features (liga) followed by font-feature, as a font
@@ -1027,13 +1029,13 @@ fn featuresDict(gpa: std.mem.Allocator, configured: []const []const u8) !Ref {
         const key = try cfString(&f.tag);
         defer release(key);
         const value_i: i32 = @intCast(f.value);
-        const value = CFNumberCreate(null, kCFNumberSInt32Type, &value_i) orelse return error.CoreText;
+        const value = cf.CFNumberCreate(null, kCFNumberSInt32Type, &value_i) orelse return error.CoreText;
         defer release(value);
-        try list.append(gpa, try dictionary(&.{ kCTFontOpenTypeFeatureTag, kCTFontOpenTypeFeatureValue }, &.{ key, value }));
+        try list.append(gpa, try dictionary(&.{ ct.kCTFontOpenTypeFeatureTag.*, ct.kCTFontOpenTypeFeatureValue.* }, &.{ key, value }));
     }
-    const arr = CFArrayCreate(null, @ptrCast(list.items.ptr), @intCast(list.items.len), &kCFTypeArrayCallBacks) orelse return error.CoreText;
+    const arr = cf.CFArrayCreate(null, @ptrCast(list.items.ptr), @intCast(list.items.len), cf.kCFTypeArrayCallBacks) orelse return error.CoreText;
     defer release(arr);
-    return dictionary(&.{kCTFontFeatureSettingsAttribute}, &.{arr});
+    return dictionary(&.{ct.kCTFontFeatureSettingsAttribute.*}, &.{arr});
 }
 
 /// A font-feature entry, in Ghostty's syntaxes: "liga", "+liga", "-liga",
@@ -1062,20 +1064,20 @@ pub const Feature = struct {
 // ---- CoreFoundation helpers ----
 
 fn release(ref: Ref) void {
-    CFRelease(ref);
+    cf.CFRelease(ref);
 }
 
 fn cfString(bytes: []const u8) !Ref {
-    return CFStringCreateWithBytes(null, bytes.ptr, @intCast(bytes.len), kCFStringEncodingUTF8, false) orelse error.CoreText;
+    return cf.CFStringCreateWithBytes(null, bytes.ptr, @intCast(bytes.len), kCFStringEncodingUTF8, false) orelse error.CoreText;
 }
 
 fn cfStringBytes(str: Ref, buf: []u8) ?[]const u8 {
-    if (!CFStringGetCString(str, buf.ptr, @intCast(buf.len), kCFStringEncodingUTF8)) return null;
+    if (!cf.CFStringGetCString(str, buf.ptr, @intCast(buf.len), kCFStringEncodingUTF8)) return null;
     return std.mem.sliceTo(buf, 0);
 }
 
 fn dictionary(keys: []const Ref, values: []const Ref) !Ref {
-    return CFDictionaryCreate(null, @ptrCast(keys.ptr), @ptrCast(values.ptr), @intCast(keys.len), &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) orelse error.CoreText;
+    return cf.CFDictionaryCreate(null, @ptrCast(keys.ptr), @ptrCast(values.ptr), @intCast(keys.len), cf.kCFTypeDictionaryKeyCallBacks, cf.kCFTypeDictionaryValueCallBacks) orelse error.CoreText;
 }
 
 const italic_skew: CGAffineTransform = .{ .a = 1, .b = 0, .c = 0.267949, .d = 1, .tx = 0, .ty = 0 };
@@ -1106,98 +1108,106 @@ const kCGImageAlphaPremultipliedFirst: u32 = 2;
 const kCGBitmapByteOrder32Little: u32 = 2 << 12;
 const kCGTextFillStroke: i32 = 2;
 
-extern const kCFTypeDictionaryKeyCallBacks: CFDictionaryKeyCallBacks;
-extern const kCFTypeDictionaryValueCallBacks: CFDictionaryValueCallBacks;
-extern const kCFTypeArrayCallBacks: CFArrayCallBacks;
-extern const kCTFontAttributeName: Ref;
-extern const kCTFontFamilyNameAttribute: Ref;
-extern const kCTFontStyleNameAttribute: Ref;
-extern const kCTFontCharacterSetAttribute: Ref;
-extern const kCTFontSizeAttribute: Ref;
-extern const kCTFontTraitsAttribute: Ref;
-extern const kCTFontSymbolicTrait: Ref;
-extern const kCTFontFeatureSettingsAttribute: Ref;
-extern const kCTFontOpenTypeFeatureTag: Ref;
-extern const kCTFontOpenTypeFeatureValue: Ref;
-extern const kCTFontVariationAttribute: Ref;
-extern const kCTFontVariationAxesAttribute: Ref;
-extern const kCTFontVariationAxisIdentifierKey: Ref;
-extern const kCTFontVariationAxisNameKey: Ref;
-extern const kCTFontVariationAxisDefaultValueKey: Ref;
-extern const kCTTypesetterOptionForcedEmbeddingLevel: Ref;
-extern const kCGColorSpaceLinearGray: Ref;
-extern const kCGColorSpaceDisplayP3: Ref;
+const CoreFoundation = Framework("CoreFoundation", struct {
+    kCFTypeDictionaryKeyCallBacks: *const CFDictionaryKeyCallBacks,
+    kCFTypeDictionaryValueCallBacks: *const CFDictionaryValueCallBacks,
+    kCFTypeArrayCallBacks: *const CFArrayCallBacks,
+    CFRelease: *const fn (ref: Ref) callconv(.c) void,
+    CFRetain: *const fn (ref: Ref) callconv(.c) Ref,
+    CFStringCreateWithBytes: *const fn (alloc: ?Ref, bytes: [*]const u8, len: CFIndex, encoding: u32, external: bool) callconv(.c) ?Ref,
+    CFStringCreateWithCharacters: *const fn (alloc: ?Ref, chars: [*]const u16, len: CFIndex) callconv(.c) ?Ref,
+    CFStringGetCString: *const fn (str: Ref, buf: [*]u8, size: CFIndex, encoding: u32) callconv(.c) bool,
+    CFDataCreate: *const fn (alloc: ?Ref, bytes: [*]const u8, len: CFIndex) callconv(.c) ?Ref,
+    CFDataGetBytePtr: *const fn (data: Ref) callconv(.c) [*]const u8,
+    CFDataGetLength: *const fn (data: Ref) callconv(.c) CFIndex,
+    CFNumberCreate: *const fn (alloc: ?Ref, kind: CFIndex, value: *const anyopaque) callconv(.c) ?Ref,
+    CFNumberGetValue: *const fn (num: Ref, kind: CFIndex, out: *anyopaque) callconv(.c) bool,
+    CFDictionaryCreate: *const fn (alloc: ?Ref, keys: [*]const ?*const anyopaque, values: [*]const ?*const anyopaque, count: CFIndex, key_callbacks: *const CFDictionaryKeyCallBacks, value_callbacks: *const CFDictionaryValueCallBacks) callconv(.c) ?Ref,
+    CFDictionaryGetValue: *const fn (dict: Ref, key: Ref) callconv(.c) ?Ref,
+    CFArrayCreate: *const fn (alloc: ?Ref, values: [*]const ?*const anyopaque, count: CFIndex, callbacks: *const CFArrayCallBacks) callconv(.c) ?Ref,
+    CFArrayGetCount: *const fn (arr: Ref) callconv(.c) CFIndex,
+    CFArrayGetValueAtIndex: *const fn (arr: Ref, index: CFIndex) callconv(.c) ?Ref,
+    CFAttributedStringCreate: *const fn (alloc: ?Ref, str: Ref, attrs: Ref) callconv(.c) ?Ref,
+    CFCharacterSetCreateWithCharactersInRange: *const fn (alloc: ?Ref, range: CFRange) callconv(.c) ?Ref,
+});
+const cf = &CoreFoundation.symbols;
 
-extern "c" fn CFRelease(ref: Ref) void;
-extern "c" fn CFRetain(ref: Ref) Ref;
-extern "c" fn CFStringCreateWithBytes(alloc: ?Ref, bytes: [*]const u8, len: CFIndex, encoding: u32, external: bool) ?Ref;
-extern "c" fn CFStringCreateWithCharacters(alloc: ?Ref, chars: [*]const u16, len: CFIndex) ?Ref;
-extern "c" fn CFStringGetCString(str: Ref, buf: [*]u8, size: CFIndex, encoding: u32) bool;
-extern "c" fn CFDataCreate(alloc: ?Ref, bytes: [*]const u8, len: CFIndex) ?Ref;
-extern "c" fn CFDataGetBytePtr(data: Ref) [*]const u8;
-extern "c" fn CFDataGetLength(data: Ref) CFIndex;
-extern "c" fn CFNumberCreate(alloc: ?Ref, kind: CFIndex, value: *const anyopaque) ?Ref;
-extern "c" fn CFNumberGetValue(num: Ref, kind: CFIndex, out: *anyopaque) bool;
-extern "c" fn CFDictionaryCreate(alloc: ?Ref, keys: [*]const ?*const anyopaque, values: [*]const ?*const anyopaque, count: CFIndex, key_callbacks: *const CFDictionaryKeyCallBacks, value_callbacks: *const CFDictionaryValueCallBacks) ?Ref;
-extern "c" fn CFDictionaryGetValue(dict: Ref, key: Ref) ?Ref;
-extern "c" fn CFArrayCreate(alloc: ?Ref, values: [*]const ?*const anyopaque, count: CFIndex, callbacks: *const CFArrayCallBacks) ?Ref;
-extern "c" fn CFArrayGetCount(arr: Ref) CFIndex;
-extern "c" fn CFArrayGetValueAtIndex(arr: Ref, index: CFIndex) ?Ref;
-extern "c" fn CFAttributedStringCreate(alloc: ?Ref, str: Ref, attrs: Ref) ?Ref;
-extern "c" fn CFCharacterSetCreateWithCharactersInRange(alloc: ?Ref, range: CFRange) ?Ref;
+const CoreText = Framework("CoreText", struct {
+    kCTFontAttributeName: *const Ref,
+    kCTFontFamilyNameAttribute: *const Ref,
+    kCTFontStyleNameAttribute: *const Ref,
+    kCTFontCharacterSetAttribute: *const Ref,
+    kCTFontSizeAttribute: *const Ref,
+    kCTFontTraitsAttribute: *const Ref,
+    kCTFontSymbolicTrait: *const Ref,
+    kCTFontFeatureSettingsAttribute: *const Ref,
+    kCTFontOpenTypeFeatureTag: *const Ref,
+    kCTFontOpenTypeFeatureValue: *const Ref,
+    kCTFontVariationAttribute: *const Ref,
+    kCTFontVariationAxesAttribute: *const Ref,
+    kCTFontVariationAxisIdentifierKey: *const Ref,
+    kCTFontVariationAxisNameKey: *const Ref,
+    kCTFontVariationAxisDefaultValueKey: *const Ref,
+    kCTTypesetterOptionForcedEmbeddingLevel: *const Ref,
+    CTFontDescriptorCreateWithAttributes: *const fn (attrs: Ref) callconv(.c) ?Ref,
+    CTFontDescriptorCopyAttribute: *const fn (desc: Ref, attr: Ref) callconv(.c) ?Ref,
+    CTFontManagerCreateFontDescriptorFromData: *const fn (data: Ref) callconv(.c) ?Ref,
+    CTFontCreateWithFontDescriptor: *const fn (desc: Ref, size: f64, matrix: ?*const CGAffineTransform) callconv(.c) ?Ref,
+    CTFontCreateCopyWithAttributes: *const fn (font: Ref, size: f64, matrix: ?*const CGAffineTransform, attrs: ?Ref) callconv(.c) ?Ref,
+    CTFontCreateForString: *const fn (font: Ref, str: Ref, range: CFRange) callconv(.c) ?Ref,
+    CTFontCopyFontDescriptor: *const fn (font: Ref) callconv(.c) Ref,
+    CTFontCopyPostScriptName: *const fn (font: Ref) callconv(.c) Ref,
+    CTFontCopyAttribute: *const fn (font: Ref, attr: Ref) callconv(.c) ?Ref,
+    CTFontCopyTable: *const fn (font: Ref, table_tag: u32, options: u32) callconv(.c) ?Ref,
+    CTFontGetSize: *const fn (font: Ref) callconv(.c) f64,
+    CTFontGetUnitsPerEm: *const fn (font: Ref) callconv(.c) u32,
+    CTFontGetAscent: *const fn (font: Ref) callconv(.c) f64,
+    CTFontGetDescent: *const fn (font: Ref) callconv(.c) f64,
+    CTFontGetLeading: *const fn (font: Ref) callconv(.c) f64,
+    CTFontGetCapHeight: *const fn (font: Ref) callconv(.c) f64,
+    CTFontGetXHeight: *const fn (font: Ref) callconv(.c) f64,
+    CTFontGetGlyphCount: *const fn (font: Ref) callconv(.c) CFIndex,
+    CTFontGetSymbolicTraits: *const fn (font: Ref) callconv(.c) u32,
+    CTFontGetGlyphsForCharacters: *const fn (font: Ref, chars: [*]const u16, glyphs: [*]u16, count: CFIndex) callconv(.c) bool,
+    CTFontGetAdvancesForGlyphs: *const fn (font: Ref, orientation: u32, glyphs: [*]const u16, advances: ?[*]CGSize, count: CFIndex) callconv(.c) f64,
+    CTFontGetBoundingRectsForGlyphs: *const fn (font: Ref, orientation: u32, glyphs: [*]const u16, rects: ?[*]CGRect, count: CFIndex) callconv(.c) CGRect,
+    CTFontDrawGlyphs: *const fn (font: Ref, glyphs: [*]const u16, positions: [*]const CGPoint, count: usize, ctx: Ref) callconv(.c) void,
+    CTFontCollectionCreateWithFontDescriptors: *const fn (descs: Ref, options: ?Ref) callconv(.c) ?Ref,
+    CTFontCollectionCreateMatchingFontDescriptors: *const fn (collection: Ref) callconv(.c) ?Ref,
+    CTTypesetterCreateWithAttributedStringAndOptions: *const fn (str: Ref, options: Ref) callconv(.c) ?Ref,
+    CTTypesetterCreateLine: *const fn (typesetter: Ref, range: CFRange) callconv(.c) ?Ref,
+    CTLineGetGlyphRuns: *const fn (line: Ref) callconv(.c) Ref,
+    CTRunGetGlyphCount: *const fn (run: Ref) callconv(.c) CFIndex,
+    CTRunGetGlyphs: *const fn (run: Ref, range: CFRange, out: [*]u16) callconv(.c) void,
+    CTRunGetAdvances: *const fn (run: Ref, range: CFRange, out: [*]CGSize) callconv(.c) void,
+    CTRunGetPositions: *const fn (run: Ref, range: CFRange, out: [*]CGPoint) callconv(.c) void,
+    CTRunGetStringIndices: *const fn (run: Ref, range: CFRange, out: [*]CFIndex) callconv(.c) void,
+});
+const ct = &CoreText.symbols;
 
-extern "c" fn CTFontDescriptorCreateWithAttributes(attrs: Ref) ?Ref;
-extern "c" fn CTFontDescriptorCopyAttribute(desc: Ref, attr: Ref) ?Ref;
-extern "c" fn CTFontManagerCreateFontDescriptorFromData(data: Ref) ?Ref;
-extern "c" fn CTFontCreateWithFontDescriptor(desc: Ref, size: f64, matrix: ?*const CGAffineTransform) ?Ref;
-extern "c" fn CTFontCreateCopyWithAttributes(font: Ref, size: f64, matrix: ?*const CGAffineTransform, attrs: ?Ref) ?Ref;
-extern "c" fn CTFontCreateForString(font: Ref, str: Ref, range: CFRange) ?Ref;
-extern "c" fn CTFontCopyFontDescriptor(font: Ref) Ref;
-extern "c" fn CTFontCopyPostScriptName(font: Ref) Ref;
-extern "c" fn CTFontCopyAttribute(font: Ref, attr: Ref) ?Ref;
-extern "c" fn CTFontCopyTable(font: Ref, table_tag: u32, options: u32) ?Ref;
-extern "c" fn CTFontGetSize(font: Ref) f64;
-extern "c" fn CTFontGetUnitsPerEm(font: Ref) u32;
-extern "c" fn CTFontGetAscent(font: Ref) f64;
-extern "c" fn CTFontGetDescent(font: Ref) f64;
-extern "c" fn CTFontGetLeading(font: Ref) f64;
-extern "c" fn CTFontGetCapHeight(font: Ref) f64;
-extern "c" fn CTFontGetXHeight(font: Ref) f64;
-extern "c" fn CTFontGetGlyphCount(font: Ref) CFIndex;
-extern "c" fn CTFontGetSymbolicTraits(font: Ref) u32;
-extern "c" fn CTFontGetGlyphsForCharacters(font: Ref, chars: [*]const u16, glyphs: [*]u16, count: CFIndex) bool;
-extern "c" fn CTFontGetAdvancesForGlyphs(font: Ref, orientation: u32, glyphs: [*]const u16, advances: ?[*]CGSize, count: CFIndex) f64;
-extern "c" fn CTFontGetBoundingRectsForGlyphs(font: Ref, orientation: u32, glyphs: [*]const u16, rects: ?[*]CGRect, count: CFIndex) CGRect;
-extern "c" fn CTFontDrawGlyphs(font: Ref, glyphs: [*]const u16, positions: [*]const CGPoint, count: usize, ctx: Ref) void;
-extern "c" fn CTFontCollectionCreateWithFontDescriptors(descs: Ref, options: ?Ref) ?Ref;
-extern "c" fn CTFontCollectionCreateMatchingFontDescriptors(collection: Ref) ?Ref;
-extern "c" fn CTTypesetterCreateWithAttributedStringAndOptions(str: Ref, options: Ref) ?Ref;
-extern "c" fn CTTypesetterCreateLine(typesetter: Ref, range: CFRange) ?Ref;
-extern "c" fn CTLineGetGlyphRuns(line: Ref) Ref;
-extern "c" fn CTRunGetGlyphCount(run: Ref) CFIndex;
-extern "c" fn CTRunGetGlyphs(run: Ref, range: CFRange, out: [*]u16) void;
-extern "c" fn CTRunGetAdvances(run: Ref, range: CFRange, out: [*]CGSize) void;
-extern "c" fn CTRunGetPositions(run: Ref, range: CFRange, out: [*]CGPoint) void;
-extern "c" fn CTRunGetStringIndices(run: Ref, range: CFRange, out: [*]CFIndex) void;
-
-extern "c" fn CGColorSpaceCreateWithName(name: Ref) ?Ref;
-extern "c" fn CGColorSpaceRelease(space: Ref) void;
-extern "c" fn CGBitmapContextCreate(data: ?*anyopaque, width: usize, height: usize, bits: usize, row_bytes: usize, space: Ref, info: u32) ?Ref;
-extern "c" fn CGContextRelease(ctx: Ref) void;
-extern "c" fn CGContextSetGrayFillColor(ctx: Ref, gray: f64, alpha: f64) void;
-extern "c" fn CGContextSetGrayStrokeColor(ctx: Ref, gray: f64, alpha: f64) void;
-extern "c" fn CGContextSetRGBFillColor(ctx: Ref, r: f64, g: f64, b: f64, a: f64) void;
-extern "c" fn CGContextSetRGBStrokeColor(ctx: Ref, r: f64, g: f64, b: f64, a: f64) void;
-extern "c" fn CGContextFillRect(ctx: Ref, rect: CGRect) void;
-extern "c" fn CGContextSetAllowsFontSmoothing(ctx: Ref, value: bool) void;
-extern "c" fn CGContextSetShouldSmoothFonts(ctx: Ref, value: bool) void;
-extern "c" fn CGContextSetAllowsFontSubpixelPositioning(ctx: Ref, value: bool) void;
-extern "c" fn CGContextSetShouldSubpixelPositionFonts(ctx: Ref, value: bool) void;
-extern "c" fn CGContextSetAllowsFontSubpixelQuantization(ctx: Ref, value: bool) void;
-extern "c" fn CGContextSetShouldSubpixelQuantizeFonts(ctx: Ref, value: bool) void;
-extern "c" fn CGContextSetAllowsAntialiasing(ctx: Ref, value: bool) void;
-extern "c" fn CGContextSetShouldAntialias(ctx: Ref, value: bool) void;
-extern "c" fn CGContextSetTextDrawingMode(ctx: Ref, mode: i32) void;
-extern "c" fn CGContextSetLineWidth(ctx: Ref, width: f64) void;
-extern "c" fn CGContextTranslateCTM(ctx: Ref, tx: f64, ty: f64) void;
-extern "c" fn CGContextScaleCTM(ctx: Ref, sx: f64, sy: f64) void;
+const CoreGraphics = Framework("CoreGraphics", struct {
+    kCGColorSpaceLinearGray: *const Ref,
+    kCGColorSpaceDisplayP3: *const Ref,
+    CGColorSpaceCreateWithName: *const fn (name: Ref) callconv(.c) ?Ref,
+    CGColorSpaceRelease: *const fn (space: Ref) callconv(.c) void,
+    CGBitmapContextCreate: *const fn (data: ?*anyopaque, width: usize, height: usize, bits: usize, row_bytes: usize, space: Ref, info: u32) callconv(.c) ?Ref,
+    CGContextRelease: *const fn (ctx: Ref) callconv(.c) void,
+    CGContextSetGrayFillColor: *const fn (ctx: Ref, gray: f64, alpha: f64) callconv(.c) void,
+    CGContextSetGrayStrokeColor: *const fn (ctx: Ref, gray: f64, alpha: f64) callconv(.c) void,
+    CGContextSetRGBFillColor: *const fn (ctx: Ref, r: f64, g: f64, b: f64, a: f64) callconv(.c) void,
+    CGContextSetRGBStrokeColor: *const fn (ctx: Ref, r: f64, g: f64, b: f64, a: f64) callconv(.c) void,
+    CGContextFillRect: *const fn (ctx: Ref, rect: CGRect) callconv(.c) void,
+    CGContextSetAllowsFontSmoothing: *const fn (ctx: Ref, value: bool) callconv(.c) void,
+    CGContextSetShouldSmoothFonts: *const fn (ctx: Ref, value: bool) callconv(.c) void,
+    CGContextSetAllowsFontSubpixelPositioning: *const fn (ctx: Ref, value: bool) callconv(.c) void,
+    CGContextSetShouldSubpixelPositionFonts: *const fn (ctx: Ref, value: bool) callconv(.c) void,
+    CGContextSetAllowsFontSubpixelQuantization: *const fn (ctx: Ref, value: bool) callconv(.c) void,
+    CGContextSetShouldSubpixelQuantizeFonts: *const fn (ctx: Ref, value: bool) callconv(.c) void,
+    CGContextSetAllowsAntialiasing: *const fn (ctx: Ref, value: bool) callconv(.c) void,
+    CGContextSetShouldAntialias: *const fn (ctx: Ref, value: bool) callconv(.c) void,
+    CGContextSetTextDrawingMode: *const fn (ctx: Ref, mode: i32) callconv(.c) void,
+    CGContextSetLineWidth: *const fn (ctx: Ref, width: f64) callconv(.c) void,
+    CGContextTranslateCTM: *const fn (ctx: Ref, tx: f64, ty: f64) callconv(.c) void,
+    CGContextScaleCTM: *const fn (ctx: Ref, sx: f64, sy: f64) callconv(.c) void,
+});
+const cg = &CoreGraphics.symbols;

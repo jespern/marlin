@@ -20,3 +20,7 @@ test "the idle-sleep assertion is scoped and idempotent" {
     try std.testing.expect(!assertion.held);
     try std.testing.expectEqual(@as(u32, 0), assertion.id);
 }
+
+test "idle sleep frameworks resolve without taking an assertion" {
+    try std.testing.expectEqual(builtin.os.tag == .macos, power.available());
+}

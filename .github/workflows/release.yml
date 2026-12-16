@@ -72,7 +72,7 @@ jobs:
         run: |
           printf '%s\n' "$MARLIN_VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
           if [ "$RUNNER_OS" = macOS ]; then
-            zig build -Dmacos-sdk="$(xcrun --sdk macosx --show-sdk-path)" -Dtarget="$MARLIN_TARGET" -Doptimize=safe -Dembedded-sqlite=true -Dversion="${MARLIN_VERSION#v}"
+            zig build -Dtarget="$MARLIN_TARGET" -Doptimize=safe -Dembedded-sqlite=true -Dversion="${MARLIN_VERSION#v}"
           else
             # Build in /dev/shm/marlin (tmpfs) so Zig's installHeadersDirectory
             # hashes files in deterministic creation order instead of ext4's

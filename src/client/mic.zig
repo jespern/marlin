@@ -5,6 +5,7 @@
 //! platforms keep recording with ffmpeg (see voice.recordArgv).
 
 const std = @import("std");
+const Framework = @import("../core/framework.zig").Framework;
 const builtin = @import("builtin");
 const Io = std.Io;
 
@@ -39,6 +40,7 @@ pub const Recorder = struct {
     /// at a fixed address until stop() or abort(): the audio thread holds it.
     pub fn start(self: *Recorder, on_listening: ?OnListening) !void {
         if (!native) return error.Unsupported;
+        if (!available()) return error.MicrophoneUnavailable;
         self.on_listening = on_listening;
         const format: AudioStreamBasicDescription = .{
             .mSampleRate = @floatFromInt(sample_rate),
@@ -51,18 +53,18 @@ pub const Recorder = struct {
             .mBitsPerChannel = 16,
         };
         // No run loop: callbacks arrive on the queue's own thread.
-        if (AudioQueueNewInput(&format, callback, self, null, null, 0, &self.queue) != 0) return error.MicrophoneUnavailable;
+        if (audio.AudioQueueNewInput(&format, callback, self, null, null, 0, &self.queue) != 0) return error.MicrophoneUnavailable;
         errdefer {
-            _ = AudioQueueDispose(self.queue, 1);
+            _ = audio.AudioQueueDispose(self.queue, 1);
             self.queue = null;
         }
         for (0..buffer_count) |_| {
             var buffer: ?*AudioQueueBuffer = null;
-            if (AudioQueueAllocateBuffer(self.queue, buffer_bytes, &buffer) != 0) return error.MicrophoneUnavailable;
-            if (AudioQueueEnqueueBuffer(self.queue, buffer, 0, null) != 0) return error.MicrophoneUnavailable;
+            if (audio.AudioQueueAllocateBuffer(self.queue, buffer_bytes, &buffer) != 0) return error.MicrophoneUnavailable;
+            if (audio.AudioQueueEnqueueBuffer(self.queue, buffer, 0, null) != 0) return error.MicrophoneUnavailable;
         }
         self.running.store(true, .release);
-        if (AudioQueueStart(self.queue, null) != 0) {
+        if (audio.AudioQueueStart(self.queue, null) != 0) {
             self.running.store(false, .release);
             return error.MicrophoneUnavailable;
         }
@@ -93,8 +95,8 @@ pub const Recorder = struct {
         if (!native or self.queue == null) return;
         self.running.store(false, .release);
         // Synchronous: no callback runs after these return.
-        _ = AudioQueueStop(self.queue, 1);
-        _ = AudioQueueDispose(self.queue, 1);
+        _ = audio.AudioQueueStop(self.queue, 1);
+        _ = audio.AudioQueueDispose(self.queue, 1);
         self.queue = null;
     }
 
@@ -111,7 +113,7 @@ pub const Recorder = struct {
             self.mutex.unlock(self.io);
             if (!self.heard.swap(true, .acq_rel)) if (self.on_listening) |notify| notify.func(notify.ctx);
         }
-        if (self.running.load(.acquire)) _ = AudioQueueEnqueueBuffer(queue, buf, 0, null);
+        if (self.running.load(.acquire)) _ = audio.AudioQueueEnqueueBuffer(queue, buf, 0, null);
     }
 };
 
@@ -169,9 +171,16 @@ const kLinearPCMFormatFlagIsPacked: u32 = 1 << 3;
 
 const InputCallback = *const fn (?*anyopaque, AudioQueueRef, ?*AudioQueueBuffer, ?*const anyopaque, u32, ?*const anyopaque) callconv(.c) void;
 
-extern "c" fn AudioQueueNewInput(format: *const AudioStreamBasicDescription, callback: InputCallback, user: ?*anyopaque, run_loop: ?*anyopaque, run_loop_mode: ?*anyopaque, flags: u32, out_queue: *AudioQueueRef) i32;
-extern "c" fn AudioQueueAllocateBuffer(queue: AudioQueueRef, size: u32, out_buffer: *?*AudioQueueBuffer) i32;
-extern "c" fn AudioQueueEnqueueBuffer(queue: AudioQueueRef, buffer: ?*AudioQueueBuffer, packet_count: u32, packets: ?*const anyopaque) i32;
-extern "c" fn AudioQueueStart(queue: AudioQueueRef, start_time: ?*const anyopaque) i32;
-extern "c" fn AudioQueueStop(queue: AudioQueueRef, immediate: u8) i32;
-extern "c" fn AudioQueueDispose(queue: AudioQueueRef, immediate: u8) i32;
+const AudioToolbox = Framework("AudioToolbox", struct {
+    AudioQueueNewInput: *const fn (format: *const AudioStreamBasicDescription, callback: InputCallback, user: ?*anyopaque, run_loop: ?*anyopaque, run_loop_mode: ?*anyopaque, flags: u32, out_queue: *AudioQueueRef) callconv(.c) i32,
+    AudioQueueAllocateBuffer: *const fn (queue: AudioQueueRef, size: u32, out_buffer: *?*AudioQueueBuffer) callconv(.c) i32,
+    AudioQueueEnqueueBuffer: *const fn (queue: AudioQueueRef, buffer: ?*AudioQueueBuffer, packet_count: u32, packets: ?*const anyopaque) callconv(.c) i32,
+    AudioQueueStart: *const fn (queue: AudioQueueRef, start_time: ?*const anyopaque) callconv(.c) i32,
+    AudioQueueStop: *const fn (queue: AudioQueueRef, immediate: u8) callconv(.c) i32,
+    AudioQueueDispose: *const fn (queue: AudioQueueRef, immediate: u8) callconv(.c) i32,
+});
+const audio = &AudioToolbox.symbols;
+
+pub fn available() bool {
+    return native and AudioToolbox.load();
+}

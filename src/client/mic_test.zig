@@ -30,3 +30,8 @@ test "dictation wav is 16 kHz mono 16-bit PCM with a correct header" {
     try std.testing.expectEqual(@as(u32, pcm.len), std.mem.readInt(u32, bytes[40..44], .little));
     try std.testing.expectEqualSlices(u8, &pcm, bytes[44..]);
 }
+
+test "load dictation symbols without opening the microphone" {
+    try std.testing.expectEqual(mic.native, mic.available());
+    try std.testing.expectEqual(mic.native, mic.available());
+}

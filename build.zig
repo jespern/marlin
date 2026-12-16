@@ -26,22 +26,6 @@ const sqlite_flags = &.{
     "-DSQLITE_ENABLE_FTS5",
 };
 
-/// The daemon's scoped idle-sleep assertion (src/daemon/power.zig) calls
-/// IOKit/CoreFoundation directly; other platforms compile it as a no-op and
-/// link nothing extra.
-fn configurePower(module: *std.Build.Module, b: *std.Build, target: std.Build.ResolvedTarget, macos_sdk: ?[]const u8) void {
-    if (target.result.os.tag != .macos) return;
-    if (macos_sdk) |sdk| {
-        const frameworks = b.pathJoin(&.{ sdk, "System/Library/Frameworks" });
-        module.addSystemFrameworkPath(.{ .cwd_relative = frameworks });
-        // CoreFoundation's stub names /usr/lib/libobjc.A.dylib; without a
-        // sysroot, the linker finds it only through the SDK's usr/lib.
-        module.addLibraryPath(.{ .cwd_relative = b.pathJoin(&.{ sdk, "usr/lib" }) });
-    }
-    module.linkFramework("IOKit", .{});
-    module.linkFramework("CoreFoundation", .{});
-}
-
 /// Ghostty's font metrics, OpenType table readers, and sprite font (box
 /// drawing, blocks, underlines, cursors), so screenshots draw them exactly
 /// as Ghostty does. The files come unmodified from the pinned Ghostty
@@ -100,17 +84,6 @@ fn ghosttyFont(b: *std.Build, ghostty: *std.Build.Dependency, target: std.Build.
             .{ .name = "uucode", .module = ghostty.module("ghostty-vt").import_table.get("uucode").? },
         },
     });
-}
-
-/// Screenshots draw text with CoreText in the font Ghostty uses. Its
-/// default, JetBrains Mono, is fetched on first use, not linked in.
-fn configureScreenshot(module: *std.Build.Module, target: std.Build.ResolvedTarget, font: *std.Build.Module) void {
-    module.addImport("ghostty_font", font);
-    if (target.result.os.tag != .macos) return;
-    module.linkFramework("CoreText", .{});
-    module.linkFramework("CoreGraphics", .{});
-    // Dictation records in-process (client/mic.zig).
-    module.linkFramework("AudioToolbox", .{});
 }
 
 /// A stripped build cannot print stack traces (Zig turns them off without
@@ -208,9 +181,6 @@ pub fn build(b: *std.Build) void {
         "embedded-sqlite",
         "Compile vendored SQLite into Marlin (default: true; pass false for system libsqlite3)",
     ) orelse true;
-    // `zig build --sysroot` is gone in 0.17; release builds name the SDK
-    // whose frameworks the power assertion links against.
-    const macos_sdk = b.option([]const u8, "macos-sdk", "macOS SDK path for framework lookup (release builds)");
 
     const asset_store = b.createModule(.{ .root_source_file = b.path("src/asset_store.zig"), .target = target });
     const asset_store_tests = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/asset_store.zig"), .target = target, .optimize = .debug }) });
@@ -260,11 +230,10 @@ pub fn build(b: *std.Build) void {
     c_bindings.addTo(exe.root_module);
     configureSqlite(exe.root_module, b, embedded_sqlite);
     configureYaml(exe.root_module, b);
-    configurePower(exe.root_module, b, target, macos_sdk);
     // Built for size: screenshots draw it once per capture, and fast mode
     // unrolls Ghostty's comptime sprite tables into ~85 KB more code.
     const ghostty_font = ghosttyFont(b, ghostty, target, if (optimize == .debug) .debug else .small);
-    configureScreenshot(exe.root_module, target, ghostty_font);
+    exe.root_module.addImport("ghostty_font", ghostty_font);
     const build_options = buildOptions(b, release_version);
     exe.root_module.addImport("build_options", build_options);
     if (strip) dropUnwindTables(b, exe.root_module);
@@ -294,8 +263,7 @@ pub fn build(b: *std.Build) void {
     CBindings.init(b, target, .debug, embedded_sqlite).addTo(test_module);
     configureSqlite(test_module, b, embedded_sqlite);
     configureYaml(test_module, b);
-    configurePower(test_module, b, target, macos_sdk);
-    configureScreenshot(test_module, target, ghosttyFont(b, ghostty, target, .debug));
+    test_module.addImport("ghostty_font", ghosttyFont(b, ghostty, target, .debug));
     // The default font screenshots download, from Ghostty's own pin, so
     // tests need no network and can check the download digests.
     if (b.lazyDependency("jetbrains_mono", .{})) |jetbrains_mono| {

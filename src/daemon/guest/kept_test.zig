@@ -78,3 +78,32 @@ test "Attach dupe/deinit and DetachFile preserve Antigravity handover state" {
     try std.testing.expectEqualStrings("", legacy.phase);
     try std.testing.expectEqual(@as(usize, 0), legacy.active_subagents.len);
 }
+
+test "keeper borrows whole commands and releases large fragments after delivery" {
+    const Collector = struct {
+        bytes: std.ArrayList(u8) = .empty,
+
+        fn receive(self: *@This(), line: []const u8) void {
+            self.bytes.appendSlice(std.testing.allocator, line) catch unreachable;
+        }
+    };
+    var sink = Collector{};
+    defer sink.bytes.deinit(std.testing.allocator);
+    var commands: @import("keeper.zig").CommandBuffer = .{};
+    defer commands.deinit();
+
+    try commands.feed("whello\nsnext\n", &sink, Collector.receive);
+    try std.testing.expectEqual(0, commands.partial.capacity);
+    try commands.feed("w", &sink, Collector.receive);
+    const payload = try std.testing.allocator.alloc(u8, 2 * 1024 * 1024);
+    defer std.testing.allocator.free(payload);
+    @memset(payload, 'x');
+    try commands.feed(payload, &sink, Collector.receive);
+    const prefix = "whello\nsnext\n";
+    try std.testing.expectEqualStrings(prefix, sink.bytes.items);
+    try commands.feed("\nc\n", &sink, Collector.receive);
+    try std.testing.expectEqual(0, commands.partial.capacity);
+    try std.testing.expectEqual('w', sink.bytes.items[prefix.len]);
+    try std.testing.expectEqualSlices(u8, payload, sink.bytes.items[prefix.len + 1 ..][0..payload.len]);
+    try std.testing.expectEqualStrings("\nc\n", sink.bytes.items[prefix.len + 1 + payload.len ..]);
+}

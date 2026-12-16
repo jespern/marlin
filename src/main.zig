@@ -39,10 +39,15 @@ pub const std_options: std.Options = .{
 };
 
 pub fn main(init: std.process.Init) !u8 {
-    // Shell sessions' terminals (daemon and client alike) decode PNG images.
-    @import("core/png.zig").install();
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
+    // The guest environment is already prepared by the daemon. A keeper
+    // needs neither the credentials file nor terminal/CLI initialization.
+    if (args.len > 1 and std.mem.eql(u8, args[1], "_keep"))
+        return @import("daemon/guest/keeper.zig").run(std.heap.c_allocator, init.io, args[2..]);
+
+    // Shell sessions' terminals (daemon and client alike) decode PNG images.
+    @import("core/png.zig").install();
     const self_exe = if (args.len > 0) args[0] else "marlin";
     // std.process.Init.gpa is the SMP allocator in ReleaseFast. Its small
     // frees return to the *freeing thread's* private lists, but Marlin's

@@ -45,7 +45,6 @@ const max_line_bytes: usize = 64 * 1024 * 1024;
 
 const Keeper = struct {
     io: Io,
-    gpa: std.mem.Allocator,
     dir: []const u8,
     /// The connected daemon's socket, or -1. Guarded by `client_mutex` across
     /// writes, shutdown, and close so a closed fd can never be reused under a
@@ -101,15 +100,40 @@ const Keeper = struct {
     }
 };
 
+/// Keep 64 KiB reads for bursts without touching 64 KiB of stack on each
+/// of three threads. Raw pages skip the allocator's safety-mode fill.
+/// Only bytes initialized by read(2) are consumed. A mapping failure
+/// reduces the chunk size but must never stop draining a guest pipe.
+const ReadBuffer = struct {
+    const capacity = 64 * 1024;
+    const pages = std.heap.page_allocator;
+    mapped: ?[*]u8,
+    fallback: [4096]u8 = undefined,
+
+    fn init() ReadBuffer {
+        return .{ .mapped = pages.rawAlloc(capacity, .@"1", @returnAddress()) };
+    }
+
+    fn bytes(self: *ReadBuffer) []u8 {
+        return if (self.mapped) |ptr| ptr[0..capacity] else &self.fallback;
+    }
+
+    fn deinit(self: *ReadBuffer) void {
+        if (self.mapped) |ptr| pages.rawFree(ptr[0..capacity], .@"1", @returnAddress());
+    }
+};
+
 const Copy = struct {
     keeper: *Keeper,
     from: std.posix.fd_t,
     to: std.posix.fd_t,
 
     fn run(c: *Copy) void {
-        var buf: [64 * 1024]u8 = undefined;
+        var storage = ReadBuffer.init();
+        defer storage.deinit();
+        const buf = storage.bytes();
         while (true) {
-            const n = std.c.read(c.from, &buf, buf.len);
+            const n = std.c.read(c.from, buf.ptr, buf.len);
             if (n < 0) {
                 if (std.c._errno().* == @backingInt(std.c.E.INTR)) continue;
                 return;
@@ -207,27 +231,54 @@ fn serve(k: *Keeper, fd: std.posix.fd_t) void {
         _ = std.c.send(fd, @ptrCast(&byte), 1, std.c.MSG.DONTWAIT);
     }
     k.client_mutex.unlock(k.io);
-    var line: std.ArrayList(u8) = .empty;
-    defer line.deinit(k.gpa);
-    var buf: [64 * 1024]u8 = undefined;
+    var commands = CommandBuffer{};
+    defer commands.deinit();
+    var storage = ReadBuffer.init();
+    defer storage.deinit();
+    const buf = storage.bytes();
     while (true) {
-        const n = std.c.read(fd, &buf, buf.len);
+        const n = std.c.read(fd, buf.ptr, buf.len);
         if (n < 0) {
             if (std.c._errno().* == @backingInt(std.c.E.INTR)) continue;
             return;
         }
         if (n == 0) return;
-        var rest = buf[0..@intCast(n)];
-        while (std.mem.indexOfScalar(u8, rest, '\n')) |nl| {
-            line.appendSlice(k.gpa, rest[0 .. nl + 1]) catch return;
-            rest = rest[nl + 1 ..];
-            command(k, line.items);
-            line.clearRetainingCapacity();
-        }
-        if (line.items.len + rest.len > max_line_bytes) return;
-        line.appendSlice(k.gpa, rest) catch return;
+        commands.feed(buf[0..@intCast(n)], k, command) catch return;
     }
 }
+
+/// Commands usually fit in one socket read. Only a fragmented line needs
+/// storage. Use pages so releasing an oversized line also returns its memory
+/// to the OS for the rest of the guest's lifetime.
+pub const CommandBuffer = struct {
+    const pages = std.heap.page_allocator;
+    partial: std.ArrayList(u8) = .empty,
+
+    pub fn deinit(self: *CommandBuffer) void {
+        self.partial.deinit(pages);
+    }
+
+    /// The callback consumes the line synchronously, including its newline.
+    pub fn feed(self: *CommandBuffer, chunk: []const u8, ctx: anytype, comptime consume: fn (@TypeOf(ctx), []const u8) void) !void {
+        var rest = chunk;
+        while (std.mem.indexOfScalar(u8, rest, '\n')) |nl| {
+            const end = rest[0 .. nl + 1];
+            rest = rest[nl + 1 ..];
+            if (self.partial.items.len == 0) {
+                consume(ctx, end);
+                continue;
+            }
+            try self.partial.appendSlice(pages, end);
+            consume(ctx, self.partial.items);
+            if (self.partial.capacity > ReadBuffer.capacity)
+                self.partial.clearAndFree(pages)
+            else
+                self.partial.clearRetainingCapacity();
+        }
+        if (self.partial.items.len + rest.len > max_line_bytes) return error.CommandTooLong;
+        try self.partial.appendSlice(pages, rest);
+    }
+};
 
 fn command(k: *Keeper, line: []const u8) void {
     if (line.len < 2) return;
@@ -279,7 +330,7 @@ pub fn run(gpa: std.mem.Allocator, io: Io, args: []const [:0]const u8) !u8 {
     // not this process's business.
     _ = std.c.setsid();
 
-    var k = Keeper{ .io = io, .gpa = gpa, .dir = dir };
+    var k = Keeper{ .io = io, .dir = dir };
     const out_fd = try openJournal(dir, out_name);
     defer _ = std.c.close(out_fd);
     const err_fd = try openJournal(dir, err_name);

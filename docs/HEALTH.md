@@ -184,8 +184,8 @@ times. Footprint tracks the charge to each process and can include
 compressed memory. Both vary with system load. In one keeper,
 `vmmap -summary` showed 368 KiB of dirty or swapped stack pages across
 five threads, 464 KiB of allocator metadata and 336 KiB of page tables.
-The three 64 KiB buffers in [keeper.zig](../src/daemon/guest/keeper.zig)
-are part of those stacks. The keeper journals guest traffic to disk.
+At this baseline, the three 64 KiB buffers in
+[keeper.zig](../src/daemon/guest/keeper.zig) were part of those stacks. The keeper journals guest traffic to disk.
 
 The host was busy. Two 50-sample runs gave 90.75 and 106.83 ms local
 attach p95, and 0.51 and 9.84 ms warm tab switch p95. Keep the dated
@@ -219,6 +219,43 @@ The physical saving was about 0.8 MiB per process in this small workload.
 RSS includes shared code pages. A separate executable would need trusted
 discovery, packaging and compatible upgrades. Measure actual guests and
 multiple keepers together before changing distribution.
+
+### Keeper in the main binary on 2026-12-16
+
+The daemon continues to invoke `marlin _keep`. It enters the keeper
+before terminal initialization and credential loading. The daemon
+already supplies the guest environment. On macOS, linking the standalone
+probe against the five frameworks increased its physical footprint
+by 512 KiB. [Framework loading](../src/core/framework.zig) now happens
+once at first use of power management, dictation or screenshot rendering.
+This moves some startup cost to the first use of each feature and moves
+symbol checks to runtime. The macOS tests resolve all three sets of APIs.
+
+The three worker buffers still accept 64 KiB reads. They use demand-paged
+memory with a 4 KiB stack fallback if a mapping fails. Commands contained
+in a single read borrow the received slice. A fragmented line uses
+temporary pages. Once the guest has received the line, storage larger
+than one read is released. Repeated large commands can require fresh
+mappings. Journal contents, guest launch and handover are unchanged.
+
+Run eight concurrent keepers per build with the same isolated homes
+and `/bin/cat` procedure above. Sample after a short line, then after a
+2 MiB line per guest. Wait for output notifications, check the exact
+input and output journals and sample again before closing stdin.
+Values are median physical footprint per keeper in KiB. The standalone
+column uses the original standalone probe.
+
+| Workload | 96397d4 | Single binary | Standalone |
+|---|---:|---:|---:|
+| Short line | 2,384 | 1,616 | 1,584 |
+| After a 2 MiB line | 6,192 | 1,664 | 5,400 |
+
+The short-line saving was 768 KiB per process. The gap to the standalone
+probe was 32 KiB. After the burst, the old keeper retained its largest
+command allocation. The new one returned within 48 KiB of the short-line
+measurement. Real guest traffic and environments will vary. The stripped
+arm64 binary with both changes measured 9,857,896 bytes, down 11,792 bytes
+from 96397d4.
 
 ## Terminal measurements on 2026-12-15
 
