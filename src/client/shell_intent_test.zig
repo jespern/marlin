@@ -145,3 +145,25 @@ test "describe: each step as what it did, with the lines a read chose" {
     try std.testing.expect(try shell_intent.describe(a, "sed -n 1,5p $(ls *.zig)") == null);
     try std.testing.expect(try shell_intent.describe(a, "make || make clean") == null);
 }
+
+test "shell previews fold exit guards only before a subsequent operation" {
+    var state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    for ([_][]const u8{
+        "cd /work || exit 1; export A=b PATH=$PWD/bin:$PATH; make check",
+        "cd '/path with spaces'||exit;make check",
+        "cd /work || return 2\nexport A=b\nmake check",
+        "export A=b || exit 1; cd /work && make check",
+    }) |command| try std.testing.expectEqualStrings("make check", try shell_intent.previewCommand(arena, command));
+    for ([_][]const u8{
+        "cd /work || exit 1",
+        "cd /work || exit 1; ",
+        "cd /work || exit 1 && make check",
+        "cd /work || recover; make check",
+        "cd /work || exit $(cleanup); make check",
+        "cd /work || exit 1 > log; make check",
+        "cd /work || exitLater; make check",
+        "cd /work || exit 1 extra; make check",
+    }) |command| try std.testing.expectEqualStrings(command, try shell_intent.previewCommand(arena, command));
+}

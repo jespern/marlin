@@ -2642,6 +2642,10 @@ test "guest activity shows the operation after quoted shell setup and expands th
         \\/bin/zsh -lc 'cd ~/Work/checkout; export GOPROXY=off PATH="$PWD/bin:$HOME/bin:$PATH";
     ;
     const cases = [_]struct { cmd: []const u8, preview: []const u8 }{
+        .{
+            .cmd = "/bin/zsh -lc 'cd ~/Work/checkout || exit 1; export GOPROXY=off CGO_ENABLED=0 PATH=$PWD/bin:$HOME/bin:$PATH; sed -n '\"'707,984p' src/read.go\"",
+            .preview = "Read src/read.go:707-984",
+        },
         .{ .cmd = prefix ++ " sed -n " ++ "'\"'590,629p' src/service.go\"", .preview = "Read src/service.go:590-629" },
         .{ .cmd = prefix ++ " rg -n " ++ "'\"'graph|navigation' src\"", .preview = "Search graph|navigation" },
         .{ .cmd = prefix ++ " go test ./...'", .preview = "Bash go test ./..." },

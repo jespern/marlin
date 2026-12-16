@@ -538,6 +538,19 @@ pub fn previewCommand(arena: std.mem.Allocator, raw: []const u8) ![]const u8 {
     return skipSetup(arena, command);
 }
 
+/// An exit guard only stops the script if setup fails. Require a literal
+/// status (or none) and a statement boundary before hiding the guard.
+fn skipExitGuard(lex: *Lexer) bool {
+    const start = lex.at + 2; // ||
+    const end = std.mem.indexOfAnyPos(u8, lex.src, start, ";\n") orelse return false;
+    var words = std.mem.tokenizeAny(u8, lex.src[start..end], " \t");
+    const verb = words.next() orelse return false;
+    if (!std.mem.eql(u8, verb, "exit") and !std.mem.eql(u8, verb, "return")) return false;
+    if (words.next()) |status| if (!allDigits(status) or words.next() != null) return false;
+    lex.at = end;
+    return true;
+}
+
 /// Skip only complete, simple setup steps before another command. Dynamic
 /// execution, redirects and conditional fallbacks stay visible.
 fn skipSetup(arena: std.mem.Allocator, command: []const u8) ![]const u8 {
@@ -566,6 +579,7 @@ fn skipSetup(arena: std.mem.Allocator, command: []const u8) ![]const u8 {
         } else return command[at..];
         lex.skipBlanks();
         if (lex.at == command.len) break;
+        if (std.mem.startsWith(u8, command[lex.at..], "||") and !skipExitGuard(&lex)) break;
         if (std.mem.startsWith(u8, command[lex.at..], "&&")) {
             lex.at += 2;
         } else if (command[lex.at] == ';' or command[lex.at] == '\n') {

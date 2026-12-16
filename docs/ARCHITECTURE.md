@@ -1642,6 +1642,8 @@ lifecycle.
   result bodies stay hidden except authored diffs, failures always show.
   Shell previews unwrap a single quoted script, fold simple leading directory
   and environment setup, and surface file ranges, searches and SSH targets.
+  Setup followed by a plain `|| exit 1` or `|| return` guard folds only when
+  another command follows. Other fallback commands remain visible.
   Mixed local/remote calls lead with SSH. Database excerpts are literal hints
   from command text. They make no claim about execution or success. Repeated
   shell calls fold only when their original commands match. Ctrl+T wraps the
