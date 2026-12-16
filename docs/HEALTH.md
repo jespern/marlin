@@ -165,6 +165,30 @@ Run `node scripts/test-site-footprint.cjs` with the [browser test
 setup](MOBILE.md#verification) to check that the homepage tables open
 by default and fit narrow viewports.
 
+### Keeper sizing experiment on 2026-12-16
+
+A stripped standalone macOS arm64 test executable for [keeper.zig](../src/daemon/guest/keeper.zig)
+was 273,688 bytes with Zig 0.17.1 in safe mode and the libc allocator. It
+used the same journal, pipes, threads, guest launch and socket code. Its
+entry point passed the arguments directly to `keeper.run`. Neither the
+installer nor the production daemon uses this executable.
+
+Run each variant twice with a temporary home, an empty journal directory
+and `/bin/cat` as guest. Wait for readiness, connect to the socket, read
+the PID, write a line, then sample the keeper on its data notification.
+Close guest stdin through the socket and wait for exit. The two samples
+gave the following ranges in KiB.
+
+| Executable | Resident size | Physical footprint |
+|---|---:|---:|
+| Existing Marlin running `_keep` | 6,720–6,752 | 2,368–2,400 |
+| Standalone keeper | 2,208–2,224 | 1,568–1,584 |
+
+The physical saving was about 0.8 MiB per process in this small workload.
+RSS includes shared code pages. A separate executable would need trusted
+discovery, packaging and compatible upgrades. Measure actual guests and
+multiple keepers together before changing distribution.
+
 ## Terminal measurements on 2026-12-15
 
 Run the [frame benchmark](TESTING.md#terminal-performance) to repeat these
