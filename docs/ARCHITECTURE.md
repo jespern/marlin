@@ -1649,8 +1649,13 @@ lifecycle.
   assistant text (full length, no dot rail), and their tool calls show as a
   one-line `⚙` trail instead of folding into "Ran N commands"; successful
   result bodies stay hidden except authored diffs, failures always show.
-  Shell previews unwrap a single quoted script, fold simple leading directory
-  and environment setup, and surface file ranges, searches and SSH targets.
+  Shell previews unwrap a single quoted script and fold leading directory,
+  environment and shell option setup such as `set -euo pipefail` when work
+  follows. Positional arguments, redirects and standalone option commands
+  stay visible. Compact rows lead with the Git subcommand after literal
+  `git -c key=value` options. Multiline shell previews excerpt up to three
+  commands. A complex trailing command keeps the Bash label alongside
+  any earlier recognized file operations.
   Setup followed by a plain `|| exit 1` or `|| return` guard folds only when
   another command follows. Other fallback commands remain visible.
   Mixed local/remote calls lead with SSH. When a remote shell reads its

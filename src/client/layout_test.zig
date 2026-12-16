@@ -1010,6 +1010,10 @@ test "guest activity renders a nested agent and process tree" {
             .raw = "/bin/zsh -lc 'cd /work || exit 1; export PATH=/bin:$PATH; python3 - <<'\"'PY'\n# " ++ &padding ++ "\np=Path(\\\"OPERATIONS.md\\\")\ns=p.read_text()\np.write_text(s)\nPY\ngit diff --check\"",
             .want = "• Bash · edit OPERATIONS.md · git diff --check",
         },
+        .{
+            .raw = "/bin/zsh -lc 'export CI=yes; set -e\nexport PATH=/bin:$PATH\npython3 - <<PY\n# " ++ &padding ++ "\np=Path(\"internal/notifications/intro.go\")\ns=p.read_text()\np.write_text(s)\nPY\ngit diff --stat; git diff --check\n(make fmt-check && go vet ./...)'",
+            .want = "• Bash · edit internal/notifications/intro.go · git diff --stat",
+        },
     };
     for (cases) |case| {
         const args = try std.json.Stringify.valueAlloc(gpa, .{ .command = case.raw }, .{});
@@ -2674,6 +2678,8 @@ test "guest activity shows the operation after quoted shell setup and expands th
         },
         .{ .cmd = prefix ++ " sed -n " ++ "'\"'590,629p' src/service.go\"", .preview = "Read src/service.go:590-629" },
         .{ .cmd = prefix ++ " rg -n " ++ "'\"'graph|navigation' src\"", .preview = "Search graph|navigation" },
+        .{ .cmd = prefix ++ " set -e\ngit -c credential.helper= -c \"credential.helper=!helper auth\" fetch origin main\ngit merge --ff-only origin/main'", .preview = "Bash git fetch origin main" },
+        .{ .cmd = prefix ++ " set -e\ngit merge --ff-only origin/main\nif go test ./...; then exit 1; fi'", .preview = "Bash git merge --ff-only origin/main" },
         .{ .cmd = prefix ++ " go test ./...'", .preview = "Bash go test ./..." },
         .{ .cmd = prefix ++ " /opt/bin/ssh -o BatchMode=yes -p 22 user@host " ++ "'\"'cd /app; psql -X -c \\\"SELECT id FROM drafts\\\"'\"", .preview = "SSH user@host · psql" },
     };
@@ -2709,6 +2715,11 @@ test "compact rows distinguish different setup and preserve shell fallbacks" {
         .{ .cmd = "cd /work || exit 1", .preview = "cd /work || exit 1" },
         .{ .cmd = "export A=$(make prepare); go test", .preview = "export A=$(make prepare); go test" },
         .{ .cmd = "export ONLY=one", .preview = "export ONLY=one" },
+        .{ .cmd = "set -e\ngit -c key=value fetch origin main\ngit merge --ff-only origin/main", .preview = "git fetch origin main · git merge --ff-only origin/main" },
+        .{ .cmd = "git -c alias.deploy=foo", .preview = "git -c alias.deploy=foo" },
+        .{ .cmd = "git -c a.b=$(make prepare) fetch", .preview = "git -c a.b=$(make prepare) fetch" },
+        .{ .cmd = "git -C /another status", .preview = "git -C /another status" },
+        .{ .cmd = "set -eu; cat a; (make check && go vet ./...)", .preview = "read a · (make check && go vet ./...)" },
         .{ .cmd = "A=b B=c make check", .preview = "make check" },
         .{ .cmd = "ssh -i key -oBatchMode=yes host 'cd /project && git status'", .preview = "host · git status" },
         .{ .cmd = "cat a; ssh host 'psql -c \"DELETE FROM drafts\"'; git status", .preview = "SSH host · psql … DELETE … FROM drafts … · read a · git status" },
@@ -2746,6 +2757,8 @@ test "SSH previews show shell input after setup and keep non-shell input out" {
     try std.testing.expect(std.mem.indexOf(u8, expanded, "'bash -se' <<'REMOTE'") != null);
     try std.testing.expect(std.mem.indexOf(u8, expanded, "git status --short") != null);
     const cases = [_]struct { cmd: []const u8, preview: []const u8 }{
+        .{ .cmd = "ssh host 'set -euo pipefail; cd work && make check'", .preview = "host · make check" },
+        .{ .cmd = "ssh host sh <<EOF\nset -- args\necho ok\nEOF", .preview = "host · set -- args · echo ok" },
         .{ .cmd = "ssh host /bin/sh -s <<EOF\nset -eu\nmake check\nEOF", .preview = "host · make check" },
         .{ .cmd = "ssh host <<'EOF'\ncd work && git status\nEOF", .preview = "host · git status" },
         .{ .cmd = "ssh host sh <<EOF\ncd missing || recover\nEOF", .preview = "host · cd missing || recover" },

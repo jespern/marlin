@@ -167,3 +167,27 @@ test "shell previews fold exit guards only before a subsequent operation" {
         "cd /work || exit 1 extra; make check",
     }) |command| try std.testing.expectEqualStrings(command, try shell_intent.previewCommand(arena, command));
 }
+
+test "preview skips shell options before work but retains positional arguments, output and control flow" {
+    var state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    for ([_][]const u8{
+        "set -e\nmake check",
+        "export CI=yes\nset -euo pipefail\nexport PATH=/bin:$PATH\nmake check",
+        "set -o errexit -o nounset && cd /work || exit 1; make check",
+        "#!/usr/bin/env bash\nset -Eeuxo pipefail  # strict\n\n# build\nmake check",
+        "set +e; set -o pipefail; make check",
+    }) |command| try std.testing.expectEqualStrings("make check", try shell_intent.previewCommand(arena, command));
+    for ([_][]const u8{
+        "set -e",
+        "set -e\n",
+        "set -o; make check",
+        "set -n; make check",
+        "set -- file; make check",
+        "set -e positional; make check",
+        "set -e || recover; make check",
+        "set -e > log; make check",
+        "set -o $(pick); make check",
+    }) |command| try std.testing.expectEqualStrings(command, try shell_intent.previewCommand(arena, command));
+}

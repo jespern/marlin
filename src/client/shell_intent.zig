@@ -65,10 +65,24 @@ pub fn classify(arena: std.mem.Allocator, command: []const u8) !?Intent {
 /// labels are left out. Null when the command is beyond this lexer (`$(…)`,
 /// `||`, backgrounding).
 pub fn describe(arena: std.mem.Allocator, command: []const u8) !?[]const Action {
+    return describeSteps(arena, command, false);
+}
+
+/// A preview may retain a recognized prefix of a complex script. Keep the
+/// unknown remainder as a shell action so it cannot become a file-only call.
+pub fn describePreview(arena: std.mem.Allocator, command: []const u8) !?[]const Action {
+    return describeSteps(arena, command, true);
+}
+
+fn describeSteps(arena: std.mem.Allocator, command: []const u8, comptime preview: bool) !?[]const Action {
     var lexer: Lexer = .{ .arena = arena, .src = command };
     var steps: std.ArrayList(Step) = .empty;
-    while (try lexer.step()) |step| try steps.append(arena, step);
-    if (lexer.failed) return null;
+    var parsed: usize = 0;
+    while (try lexer.step()) |step| {
+        try steps.append(arena, step);
+        parsed = lexer.at;
+    }
+    if (lexer.failed and (!preview or parsed == 0)) return null;
     var actions: std.ArrayList(Action) = .empty;
     var dir: ?[]const u8 = null;
     var i: usize = 0;
@@ -118,6 +132,14 @@ pub fn describe(arena: std.mem.Allocator, command: []const u8) !?[]const Action 
                 .search = if (search) try searchDetail(arena, head.words) else null,
             });
         }
+    }
+    if (lexer.failed) {
+        const rest = std.mem.trim(u8, command[parsed..], " \t\r\n");
+        const line = firstLine(rest);
+        try actions.append(arena, .{
+            .kind = null,
+            .text = if (line.len == rest.len) line else try std.mem.concat(arena, u8, &.{ line, " …" }),
+        });
     }
     return actions.items;
 }
@@ -551,6 +573,50 @@ fn skipExitGuard(lex: *Lexer) bool {
     return true;
 }
 
+/// Only literal option changes are setup. Positional parameters, option
+/// listings, no-execute mode and dynamically selected flags stay visible.
+fn setOptionsEnd(command: []const u8) ?usize {
+    const end = std.mem.indexOfAny(u8, command, ";&|\n<>()") orelse command.len;
+    var words = std.mem.tokenizeAny(u8, command[0..end], " \t");
+    if (!std.mem.eql(u8, words.next() orelse return null, "set")) return null;
+    var found = false;
+    while (words.next()) |arg| {
+        if (arg[0] == '#' and found) return std.mem.indexOfScalar(u8, command, '\n') orelse command.len;
+        if (arg.len < 2 or (arg[0] != '-' and arg[0] != '+')) return null;
+        for (arg[1..], 1..) |flag, i| {
+            if (flag == 'o' and i + 1 == arg.len) {
+                const name = words.next() orelse return null;
+                if (!std.mem.eql(u8, name, "pipefail") and !std.mem.eql(u8, name, "errexit") and
+                    !std.mem.eql(u8, name, "nounset") and !std.mem.eql(u8, name, "xtrace")) return null;
+            } else if (std.mem.indexOfScalar(u8, "eEuxv", flag) == null) return null;
+        }
+        found = true;
+    }
+    return if (found) end else null;
+}
+
+/// Git accepts repeated per-command configuration before its verb.
+/// Fold complete literal pairs only when a subcommand follows them.
+fn gitPreview(lex: *Lexer, start: usize) ![]const u8 {
+    const raw = lex.src[start..];
+    const executable = lex.src[start..lex.at];
+    var configured = false;
+    while (true) {
+        lex.skipBlanks();
+        const at = lex.at;
+        if (!std.mem.startsWith(u8, lex.src[at..], "-c")) {
+            if (!configured or at == lex.src.len or !std.ascii.isAlphabetic(lex.src[at])) return raw;
+            return std.mem.concat(lex.arena, u8, &.{ executable, " ", lex.src[at..] });
+        }
+        const flag = (try lex.word()) orelse return raw;
+        if (!std.mem.eql(u8, flag, "-c")) return raw;
+        lex.skipBlanks();
+        const setting = (try lex.word()) orelse return raw;
+        if ((std.mem.indexOfScalar(u8, setting, '=') orelse return raw) == 0) return raw;
+        configured = true;
+    }
+}
+
 /// Skip only complete, simple setup steps before another command. Dynamic
 /// execution, redirects and conditional fallbacks stay visible.
 fn skipSetup(arena: std.mem.Allocator, command: []const u8) ![]const u8 {
@@ -559,9 +625,18 @@ fn skipSetup(arena: std.mem.Allocator, command: []const u8) ![]const u8 {
     var start: usize = 0;
     while (true) {
         lex.skipBlanks();
+        if (lex.at == command.len) break;
+        if (command[lex.at] == '#' or command[lex.at] == '\n') {
+            const newline = std.mem.indexOfScalarPos(u8, command, lex.at, '\n') orelse break;
+            lex.at = newline + 1;
+            continue;
+        }
         const at = lex.at;
         const word = (try lex.word()) orelse break;
-        if (std.mem.eql(u8, word, "cd")) {
+        if (std.mem.eql(u8, std.fs.path.basename(word), "git")) return gitPreview(&lex, at);
+        if (std.mem.eql(u8, word, "set")) {
+            lex.at = at + (setOptionsEnd(command[at..]) orelse return command[at..]);
+        } else if (std.mem.eql(u8, word, "cd")) {
             lex.skipBlanks();
             _ = (try lex.word()) orelse break;
         } else if (std.mem.eql(u8, word, "export")) {
@@ -607,7 +682,7 @@ fn readsShellInput(invocation: []const u8) bool {
 
 /// Excerpt the script, without evaluating it or treating helper definitions
 /// and nested data as commands. Keep the work bounded on the live path.
-fn scriptPreview(arena: std.mem.Allocator, body: []const u8) !?[]const u8 {
+pub fn scriptPreview(arena: std.mem.Allocator, body: []const u8) !?[]const u8 {
     var lines = std.mem.splitScalar(u8, body, '\n');
     var in_function = false;
     var parts: [3][]const u8 = undefined;
@@ -628,10 +703,7 @@ fn scriptPreview(arena: std.mem.Allocator, body: []const u8) !?[]const u8 {
         // Never continue into a nested heredoc or a multiline argument.
         const last = std.mem.indexOf(u8, line, "<<") != null or std.mem.endsWith(u8, line, "\\");
         line = try skipSetup(arena, line);
-        if (std.mem.startsWith(u8, line, "set -") and !last) {
-            const end = std.mem.indexOfAny(u8, line, ";&|") orelse continue;
-            if (line[end] == ';') line = try skipSetup(arena, line[end + 1 ..]);
-        }
+        if (!last and setOptionsEnd(line) == line.len) continue;
         const first = line[0 .. std.mem.indexOfAny(u8, line, " \t") orelse line.len];
         const simple_cd = std.mem.eql(u8, first, "cd") and std.mem.indexOfAny(u8, line, ";&|<>") == null;
         if (first.len == 0 or std.mem.eql(u8, first, "export") or simple_cd or

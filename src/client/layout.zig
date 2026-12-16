@@ -3500,7 +3500,7 @@ fn callPreview(arena: std.mem.Allocator, call: RenderBlock, result: ?RenderBlock
 fn shellPreview(arena: std.mem.Allocator, raw: []const u8, cwd: []const u8) !Preview {
     const command = try shell_intent.previewCommand(arena, raw);
     const plain = Preview{ .name = "Bash", .arg = command };
-    const actions = (try shell_intent.describe(arena, command)) orelse return plain;
+    const actions = (try shell_intent.describePreview(arena, command)) orelse return plain;
     if (actions.len == 1) {
         if (actions[0].search) |arg| return .{ .name = "Search", .arg = arg };
     }
@@ -3519,7 +3519,12 @@ fn shellPreview(arena: std.mem.Allocator, raw: []const u8, cwd: []const u8) !Pre
     }
     if (remote) |index| {
         if (actions.len == 1) return .{ .name = "SSH", .arg = actions[index].remote.? };
-    } else if (!reads and !writes) return plain;
+    } else if (!reads and !writes) {
+        if (actions.len > 1 and std.mem.indexOfScalar(u8, command, '\n') != null) {
+            if (try shell_intent.scriptPreview(arena, command)) |excerpt| return .{ .name = "Bash", .arg = excerpt };
+        }
+        return plain;
+    }
     const name: []const u8 = if (mixed) "Bash" else if (!writes) "Read" else if (!reads) "Write" else "Edit";
     return .{ .name = name, .arg = try shellSummary(arena, actions, mixed, remote, cwd) };
 }
