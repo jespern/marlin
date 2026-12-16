@@ -179,15 +179,17 @@ pub const PtyTerm = struct {
 
     pub fn resize(self: *PtyTerm, cols: u16, rows: u16) !void {
         self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
         self.cols = cols;
         self.rows = rows;
-        try self.terminal.resize(self.gpa, .{
+        // A client negotiating mode 2048 stops listening for SIGWINCH.
+        // Use the stream handler so Ghostty sends the in-band report too.
+        try self.stream.handler.resize(.{
             .cols = cols,
             .rows = rows,
             .cell_size_px = .{ .width = default_cell_w, .height = default_cell_h },
         });
         self.generation +%= 1;
-        self.mutex.unlock(self.io);
         if (self.pty) |pty| pty.resize(.{
             .cols = cols,
             .rows = rows,
@@ -519,6 +521,7 @@ pub const FakeProv = struct {
         var child = try std.process.spawn(io, .{
             .argv = argv.items,
             .cwd = .{ .path = work_dir },
+            .stdin = .pipe,
             .stdout = .pipe,
             .stderr = .ignore,
             .pgid = 0,

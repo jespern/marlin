@@ -25,6 +25,8 @@ CI. Use `zig build fmt` during implementation to format all Zig source and
 | 3d. Live turn fuzzing | `zig build fuzz-live` | random steering, approvals, reconnections and shell handovers | localhost only | on demand |
 | 3e. Working-day soak | `zig build soak` | repeated turns, process exit and daemon resources on one store | localhost only | six cycles per history mode in CI, longer runs on demand |
 | 3f. [Frame latency](#terminal-performance) | `zig build bench` | startup, terminal interaction, idle CPU, memory and binary size | isolated daemon and local pipe | 20 samples per route in CI |
+| 3g. Daily drive | `zig build daily` | randomized terminal interactions over many tabs with daemon handovers | Unix socket only | shorter run in CI |
+| 3h. Encrypted reconnect | `zig build ssh-test` | system OpenSSH and a disposable peer, real remote client and separate observer | local only after Go module download | every commit |
 | 4. Smoke | `zig build smoke` | live provider behavior hasn't drifted | real OpenRouter (~1¢) | nightly / manual |
 
 **No mocks inside marlin — ever.** The binary under e2e test is the same one
@@ -474,6 +476,30 @@ These probes made no external inference request and used no real account or
 vendor credential.
 
 ### Additional daily-driver checks
+
+`zig build daily` runs 2,000 steps over 250 tabs and three daemon
+handovers in one PTY. Each step pairs an interaction with a tab switch.
+It visits every tab before taking a random walk. The driver seeds a
+disposable SQLite store, checks transcript markers, drafts, paste, scrolling,
+resize, the command picker and work tree, and verifies that the daemon PID
+changes on each reboot. Reproduce CI with
+`zig build daily -- --steps 300 --roots 100 --restarts 2 --seed 1`.
+Repeat with the same parameters to replay a failure. The seed fixes the
+input sequence. OS scheduling can still vary.
+
+`zig build test` also compares 512 seeded editor interactions with forced
+redraws. Two Ghostty terminals consume the emitted escape sequences.
+The check compares graphemes, cell widths, styles and cursor state after
+every step, including wrapping, Unicode edits and window size changes.
+
+`zig build ssh-test` needs OpenSSH, ssh-keygen and Go 1.26 or newer.
+Only this test builds the [SSH peer](../src/testing/sshpeer/main.go).
+OpenSSH uses temporary keys, a pinned host and a private ProxyCommand
+over pipes. The peer runs only the test binary's `_pipe` bridge. The
+test drops the encrypted stream during a turn, holds the next login
+until a second terminal sees completion, and checks the original draft,
+reading position and result. This simulates the transport loss of a
+sleeping laptop. It does not suspend the OS or contact a remote machine.
 
 `zig build tty-test -- --filter 12_remote` runs the TUI with separate
 local and remote stores. A test SSH executable starts the real Marlin

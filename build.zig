@@ -412,6 +412,30 @@ pub fn build(b: *std.Build) void {
     const tty_step = b.step("tty-test", "Run real-TTY TUI end-to-end scenarios (POSIX PTY + libghostty-vt)");
     tty_step.dependOn(&tty_cmd.step);
 
+    // Only the encrypted transport test uses Go. The peer talks to the
+    // system SSH client over stdio and never opens a TCP port.
+    const peer = b.addSystemCommand(&.{ "go", "build", "-mod=readonly", "-o" });
+    peer.setCwd(b.path("src/testing/sshpeer"));
+    for ([_][]const u8{ "go.mod", "go.sum", "main.go" }) |file|
+        peer.addFileInput(b.path(b.fmt("src/testing/sshpeer/{s}", .{file})));
+    const peer_bin = peer.addOutputFileArg("ssh-peer");
+    peer.addArg(".");
+    const ssh_test = b.addRunArtifact(tty_runner);
+    ssh_test.addArg("--ssh-test");
+    ssh_test.addArtifactArg(exe);
+    ssh_test.addArtifactArg(fakeprov);
+    ssh_test.addFileArg(peer_bin);
+    ssh_test.has_side_effects = true;
+    b.step("ssh-test", "Drop an encrypted SSH connection mid-turn and verify recovery").dependOn(&ssh_test.step);
+
+    const daily = b.addSystemCommand(&.{ "python3", "-B" });
+    daily.addFileArg(b.path("scripts/test_daily.py"));
+    daily.addArtifactArg(tty_runner);
+    daily.addArtifactArg(exe);
+    daily.addPassthruArgs();
+    daily.has_side_effects = true;
+    b.step("daily", "Exercise a long-lived terminal across tabs and daemon handovers").dependOn(&daily.step);
+
     const frames = b.addSystemCommand(&.{"python3"});
     frames.addFileArg(b.path("scripts/bench_frames.py"));
     frames.addArtifactArg(tty_runner);

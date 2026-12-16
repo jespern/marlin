@@ -9616,3 +9616,120 @@ test "snapshot labels disambiguate hidden IDs in a different order and survive t
         try std.testing.expectEqualStrings(expected, std.mem.sliceTo(label, ' '));
     }
 }
+// Feed actual escape sequences into independent terminals. A clean render
+// cannot inherit stale cells, attributes or cursor state from the fast path.
+const RenderProbe = struct {
+    const Emulator = @import("shell_term.zig").Emulator;
+    vx: vaxis.Vaxis,
+    output: Io.Writer.Allocating,
+    term: *Emulator,
+
+    fn init(io: Io, env: *std.process.Environ.Map) !RenderProbe {
+        const gpa = std.testing.allocator;
+        return .{
+            .vx = try vaxis.init(io, gpa, env, .{}),
+            .output = .init(gpa),
+            .term = try Emulator.create(gpa, io, 40, 12),
+        };
+    }
+
+    fn deinit(self: *RenderProbe) void {
+        self.term.destroy();
+        self.vx.deinit(std.testing.allocator, &self.output.writer);
+        self.output.deinit();
+    }
+
+    fn resize(self: *RenderProbe, cols: u16, rows: u16) !void {
+        try self.term.resize(cols, rows);
+        try self.vx.resize(std.testing.allocator, &self.output.writer, .{ .cols = cols, .rows = rows, .x_pixel = 0, .y_pixel = 0 });
+    }
+
+    fn snapshot(self: *RenderProbe, arena: std.mem.Allocator) !vaxis.Screen {
+        self.term.feed(self.output.written());
+        self.output.clearRetainingCapacity();
+        var win = self.vx.window();
+        var screen = try vaxis.Screen.init(arena, .{ .cols = win.width, .rows = win.height, .x_pixel = 0, .y_pixel = 0 });
+        win.screen = &screen;
+        try self.term.draw(arena, win);
+        return screen;
+    }
+};
+
+test "random edits and resizes match a forced redraw in independent terminals" {
+    const gpa = std.testing.allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    var fast = try RenderProbe.init(threaded.io(), &env);
+    defer fast.deinit();
+    var full = try RenderProbe.init(threaded.io(), &env);
+    defer full.deinit();
+    for ([_]*RenderProbe{ &fast, &full }) |probe| {
+        try probe.vx.enterAltScreen(&probe.output.writer);
+        try probe.resize(40, 12);
+    }
+    var conn: attach.Conn = undefined;
+    conn.gpa = gpa;
+    conn.writer = &fast.output.writer;
+    conn.sandbox_available = false;
+    conn.network_filtering = false;
+    conn.network_configured = false;
+    var app = try cachedTabApp(gpa, threaded.io(), &conn);
+    defer app.deinit();
+    var frame = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer frame.deinit();
+    const drawing = @import("draw.zig");
+    const seed = 0xdecaf;
+    var prng = std.Random.DefaultPrng.init(seed);
+    const random = prng.random();
+    var edits: usize = 0;
+    for (0..512) |step| {
+        defer _ = frame.reset(.retain_capacity);
+        const arena = frame.allocator();
+        const before = drawing.editRows(&app, &fast.vx);
+        app.composer_edited = false;
+        const op = random.uintLessThan(u8, 24);
+        errdefer std.debug.print("seed {d}, step {d}, op {d}, draft {s}\n", .{ seed, step, op, app.view.editor.text.items });
+        switch (op) {
+            0 => {
+                const cols = random.intRangeAtMost(u16, 22, 74);
+                const rows = random.intRangeAtMost(u16, 10, 22);
+                try fast.resize(cols, rows);
+                try full.resize(cols, rows);
+            },
+            1 => app.view.editor.clear(),
+            2 => try handleKey(&app, .{ .codepoint = vaxis.Key.enter, .mods = .{ .shift = true } }),
+            3...9 => {
+                const codes = [_]u21{ vaxis.Key.left, vaxis.Key.right, vaxis.Key.home, vaxis.Key.end, vaxis.Key.delete, vaxis.Key.backspace, vaxis.Key.backspace };
+                try handleKey(&app, .{ .codepoint = codes[op - 3] });
+            },
+            else => {
+                const samples = [_][]const u8{ "é", "界", "🐟", "é", " ", "a", "/", "m", "o", "abcdefghij" };
+                const text = samples[random.uintLessThan(usize, samples.len)];
+                try handleKey(&app, .{ .codepoint = try std.unicode.utf8Decode(text[0..try std.unicode.utf8ByteSequenceLength(text[0])]), .text = text });
+            },
+        }
+        if (app.composer_edited and try drawing.renderEdit(&app, &fast.vx, &fast.output.writer, before)) {
+            edits += 1;
+        } else {
+            try draw(&app, &fast.vx, arena);
+            try fast.vx.render(&fast.output.writer);
+        }
+        full.vx.queueRefresh();
+        try draw(&app, &full.vx, arena);
+        try full.vx.render(&full.output.writer);
+        const actual = try fast.snapshot(arena);
+        const expected = try full.snapshot(arena);
+        try std.testing.expectEqual(expected.cursor_vis, actual.cursor_vis);
+        try std.testing.expectEqual(expected.cursor, actual.cursor);
+        try std.testing.expectEqual(expected.cursor_shape, actual.cursor_shape);
+        for (expected.buf, actual.buf, 0..) |want, got, i| {
+            errdefer std.debug.print("cell ({d},{d})\n", .{ i % expected.width, i / expected.width });
+            try std.testing.expectEqualStrings(want.char.grapheme, got.char.grapheme);
+            try std.testing.expectEqual(want.char.width, got.char.width);
+            try std.testing.expect(want.style.eql(got.style));
+        }
+    }
+    try std.testing.expect(edits > 200 and edits < 500);
+}

@@ -54,6 +54,14 @@ pub fn main(init: std.process.Init) !u8 {
     const io = init.io;
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
+    if (args.len >= 2 and std.mem.eql(u8, args[1], "--ssh-test")) {
+        try @import("ssh_sleep.zig").run(init, args[2..]);
+        return 0;
+    }
+    if (args.len >= 2 and std.mem.eql(u8, args[1], "--daily")) {
+        try @import("daily.zig").run(init, args[2..]);
+        return 0;
+    }
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--frames")) {
         try @import("frames.zig").run(init, args[2..]);
         return 0;

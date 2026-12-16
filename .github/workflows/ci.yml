@@ -72,6 +72,18 @@ jobs:
       - name: Real-TTY end-to-end scenarios
         run: zig build tty-test
 
+      - name: Drive a long-lived terminal through daemon handovers
+        run: zig build daily -- --steps 300 --roots 100 --restarts 2
+
+      - name: Install Go for the disposable SSH peer
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: src/testing/sshpeer/go.mod
+          cache-dependency-path: src/testing/sshpeer/go.sum
+
+      - name: Recover from an encrypted SSH disconnect during a turn
+        run: zig build ssh-test
+
       - name: Terminal latency and idle resources
         run: |
           python3 -B scripts/test_bench_frames.py
