@@ -1899,6 +1899,14 @@ assets are grabbed out-of-band:
   from active provider context while the durable blob remains available. The
   Claude Code and Codex routes materialize images as files on the daemon host
   and include their paths in the guest input, for new turns and live steering.
+- **Tool images.** The MCP bridge includes the SHA-256 of the bytes it
+  returned in the trailing text of a `show_image` result. Codex can clip
+  the base64 inside a text block. For a successful Marlin `show_image`
+  call with that truncation marker, the daemon can reread the original
+  argument using the same protected-path, format and size checks. It stores
+  the recovered blob only on an exact digest match. An intact image needs
+  no reread. Explicit repeats get separate placements sharing one cached
+  image. Ordinary reads of an already displayed attachment stay folded.
 - **Rendering.** User cards show a durable `▣ name · mime · size` attachment
   row. Inline terminal thumbnails remain optional polish over the same media
   reference; they are not required for provider vision or replay correctness.

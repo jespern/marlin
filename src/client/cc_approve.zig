@@ -492,7 +492,9 @@ fn handleShowImage(gpa: std.mem.Allocator, id: std.json.Value, p: std.json.Value
     const data = gpa.alloc(u8, encoder.calcSize(loaded.bytes.len)) catch return null;
     defer gpa.free(data);
     _ = encoder.encode(data, loaded.bytes);
-    const note = std.fmt.allocPrint(gpa, "Shown to the user: {s}", .{loaded.name}) catch return null;
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(loaded.bytes, &digest, .{});
+    const note = std.fmt.allocPrint(gpa, "Shown to the user: {s}" ++ show_image.receipt_marker ++ "{x}", .{ loaded.name, &digest }) catch return null;
     defer gpa.free(note);
     const Image = struct { type: []const u8 = "image", data: []const u8, mimeType: []const u8 };
     const result = std.json.Stringify.valueAlloc(gpa, .{

@@ -748,3 +748,85 @@ test "Codex replaces a missing thread but preserves the id on other resume failu
         try std.testing.expectEqualStrings(if (sid == 1) saved else "replacement", id);
     }
 }
+
+test "Codex wrapped and clipped show_image stores only the exact file the bridge read" {
+    const bridge = @import("../../client/cc_approve.zig");
+    const show = @import("../tools/show_image.zig");
+    const loop = @import("../loop.zig");
+    const gpa = std.testing.allocator;
+    var state = std.heap.ArenaAllocator.init(gpa);
+    defer state.deinit();
+    const arena = state.allocator();
+    const io = std.testing.io;
+    var temp = try @import("../../testing/temp_dir.zig").Dir.initFromProcess(gpa, io, "ml-img");
+    defer temp.deinit();
+    const path = try std.fs.path.join(arena, &.{ temp.path, "chart.png" });
+    const png = @embedFile("png_sample_rgba");
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = png });
+    const Fake = struct {
+        fn decide(_: ?*anyopaque, _: []const u8, _: []const u8) bridge.Decision {
+            unreachable;
+        }
+        fn load(_: ?*anyopaque, a: std.mem.Allocator, file: []const u8) !show.Loaded {
+            return show.load(a, std.testing.io, file, "/");
+        }
+    };
+    const request = try std.json.Stringify.valueAlloc(arena, .{
+        .jsonrpc = "2.0",
+        .id = 1,
+        .method = "tools/call",
+        .params = .{ .name = "show_image", .arguments = .{ .path = path } },
+    }, .{});
+    const response = bridge.handleLine(arena, request, .{ .decide = Fake.decide, .load_image = Fake.load }).?;
+    const reply = try std.json.parseFromSliceLeaky(std.json.Value, arena, response, .{});
+    const direct = reply.object.get("result").?;
+    var result = (try std.json.parseFromSliceLeaky(std.json.Value, arena, response, .{})).object.get("result").?;
+    const data = result.object.get("content").?.array.items[0].object.getPtr("data").?;
+    data.* = .{ .string = "iVBORw0KGgo…640000 chars truncated…CYII=" };
+    // App-server emits the clipped result as a JSON string in a text block.
+    // Saved events can repeat the wrapping.
+    for (0..2) |_| {
+        const text = try std.json.Stringify.valueAlloc(arena, result, .{});
+        const wrapper = try std.json.Stringify.valueAlloc(arena, .{ .content = .{.{ .type = "text", .text = text }} }, .{});
+        result = try std.json.parseFromSliceLeaky(std.json.Value, arena, wrapper, .{});
+    }
+
+    var store = try Store.open(gpa, null);
+    defer store.close();
+    try store.createSession(1, 0, temp.path, "codex/default", .auto);
+    const opts: loop.RunOpts = .{ .session_id = 1, .cwd = temp.path, .endpoint = .{ .url = "", .bearer = null, .model = "default", .backend = .{ .guest = .codex } }, .cfg = .{} };
+    var ap: loop.Appender = .{ .store = &store, .io = io, .opts = &opts, .seq = 0, .turn_id = 1 };
+    for ([_][]const u8{ "other", "marlin", "marlin", "marlin" }, 0..) |server, i| {
+        if (i == 2) try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = @embedFile("png_sample_palette") });
+        const event = try std.json.Stringify.valueAlloc(arena, .{
+            .type = "mcpToolCall",
+            .server = server,
+            .tool = "show_image",
+            .status = "completed",
+            .id = try std.fmt.allocPrint(arena, "call-{d}", .{i}),
+            .arguments = .{ .path = "chart.png" },
+            .result = if (i == 3) direct else result,
+        }, .{});
+        const item = try std.json.parseFromSliceLeaky(std.json.Value, arena, event, .{});
+        try std.testing.expect(try codex_turn.appendCodexToolCompleted(gpa, arena, &ap, opts, item));
+    }
+    var blocks: std.ArrayList(block.Block) = .empty;
+    try store.loadBlocksInto(arena, &blocks, 1, 0, 10);
+    try std.testing.expectEqual(4, blocks.items.len);
+    try std.testing.expectEqual(0, blocks.items[0].body.tool_result.attachments.len);
+    const shown = blocks.items[1].body.tool_result;
+    try std.testing.expectEqual(1, shown.attachments.len);
+    try std.testing.expectEqualStrings("Shown to the user: chart.png", shown.inline_body);
+    const bytes = try store.getBlob(shown.attachments[0].hash);
+    defer gpa.free(bytes);
+    try std.testing.expectEqualSlices(u8, png, bytes);
+    const changed = blocks.items[2].body.tool_result;
+    try std.testing.expectEqual(0, changed.attachments.len);
+    try std.testing.expectEqual(.err, changed.status);
+    try std.testing.expect(std.mem.indexOf(u8, changed.inline_body, "iVBOR") == null);
+    // An intact result is authoritative even when the file has since changed.
+    const intact = blocks.items[3].body.tool_result;
+    try std.testing.expectEqual(1, intact.attachments.len);
+    try std.testing.expectEqualStrings(shown.attachments[0].hash, intact.attachments[0].hash);
+    try std.testing.expectEqualStrings(shown.inline_body, intact.inline_body);
+}

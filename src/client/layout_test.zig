@@ -2078,6 +2078,8 @@ test "Marlin's own tools say what they do and name the session or image, under e
     defer gpa.free(message_args);
     const codex_args = try std.fmt.allocPrint(gpa, "{{\"type\":\"mcpToolCall\",\"server\":\"marlin\",\"tool\":\"message_session\",\"status\":\"inProgress\",\"arguments\":{{\"handle\":\"{s}\",\"text\":\"Taking 072.\"}}}}", .{jev[0..8]});
     defer gpa.free(codex_args);
+    const missing_args = try std.json.Stringify.valueAlloc(gpa, .{ .path = "missing.png" }, .{});
+    defer gpa.free(missing_args);
     var shown_image = [_]layout.ImageRef{.{ .hash = @constCast("feedface") }};
     const blocks = [_]RenderBlock{
         .{ .kind = .user_msg, .turn_id = 1, .text = @constCast("go"), .label = @constCast("") },
@@ -2093,6 +2095,8 @@ test "Marlin's own tools say what they do and name the session or image, under e
         .{ .kind = .tool_call, .turn_id = 1, .text = @constCast("{\"type\":\"mcpToolCall\",\"tool\":\"show_image\",\"arguments\":{\"path\":\"/tmp/robin-messages-preview.png\"}}"), .label = @constCast("MCP marlin/show_image") },
         .{ .kind = .tool_result, .turn_id = 1, .text = @constCast("Shown to the user: robin-messages-preview.png"), .label = @constCast(""), .images = &shown_image },
         .{ .kind = .tool_result, .turn_id = 1, .text = @constCast("…"), .label = @constCast("") },
+        .{ .kind = .tool_call, .turn_id = 1, .text = missing_args, .label = @constCast("MCP marlin/show_image") },
+        .{ .kind = .tool_result, .turn_id = 1, .text = @constCast("clipped result"), .label = @constCast("") },
         .{ .kind = .tool_call, .turn_id = 1, .text = wait_args, .label = @constCast("mcp__marlin__wait_for_session") },
     };
     var cache = LayoutCache{};
@@ -2137,6 +2141,7 @@ test "Marlin's own tools say what they do and name the session or image, under e
     // A shown image's row says so; the result's own words would repeat it.
     try std.testing.expect(std.mem.indexOf(u8, text, "⚙ Showed robin-messages-preview.png\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "Shown to the user") == null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "Image unavailable · missing.png") != null);
     // A handle this client does not know stays as the agent typed it.
     try std.testing.expect(std.mem.indexOf(u8, text, "⚙ Read session beef") != null);
     // Still waiting: present tense, the session by name.

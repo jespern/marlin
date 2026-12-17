@@ -27,6 +27,17 @@ pub const Loaded = struct {
     name: []const u8,
 };
 
+/// Keep the fingerprint in the trailing MCP text so it survives clipping
+/// of the preceding image. Strip it from the stored human-facing message.
+pub const receipt_marker = "\nsha256=";
+
+pub fn receiptHash(note: []const u8) ?[]const u8 {
+    if (note.len < receipt_marker.len + 64) return null;
+    const suffix = note[note.len - receipt_marker.len - 64 ..];
+    if (!std.mem.startsWith(u8, suffix, receipt_marker)) return null;
+    return suffix[receipt_marker.len..];
+}
+
 pub fn mimeOf(bytes: []const u8) ?[]const u8 {
     if (bytes.len >= 8 and std.mem.eql(u8, bytes[0..8], "\x89PNG\r\n\x1a\n")) return "image/png";
     if (bytes.len >= 3 and bytes[0] == 0xff and bytes[1] == 0xd8 and bytes[2] == 0xff) return "image/jpeg";

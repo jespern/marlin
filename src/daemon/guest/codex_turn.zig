@@ -42,6 +42,7 @@ const resolveGuestApproval = loop.resolveGuestApproval;
 const tryCloseSteering = loop.tryCloseSteering;
 
 const shared = @import("shared.zig");
+const show_image = @import("../tools/show_image.zig");
 const kept_mod = @import("kept.zig");
 const Kept = kept_mod.Kept;
 const guest_activity = @import("activity.zig");
@@ -459,7 +460,46 @@ fn appendCodexItemStarted(
     if (!ap.replaying) if (opts.on_tool) |callback| callback(opts.on_delta_ctx, name, .start);
 }
 
-fn appendCodexToolCompleted(
+/// Codex can replace an oversized MCP result with a JSON text block and
+/// elide the middle of the base64 data. A saved event can wrap it again.
+/// Interpret this envelope only for Marlin's own completed show_image.
+fn wrappedImageResult(arena: std.mem.Allocator, item: std.json.Value) !?std.json.Value {
+    var content = mcpResultContent(item) orelse return null;
+    for (0..2) |_| {
+        if (content != .array or content.array.items.len != 1) return null;
+        const part = content.array.items[0];
+        if (!std.mem.eql(u8, codex.strField(part, "type") orelse "", "text")) return null;
+        const text = codex.strField(part, "text") orelse return null;
+        if (!std.mem.startsWith(u8, text, "{")) return null;
+        const result = std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{}) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => return null,
+        };
+        if (codex.boolField(result, "isError") orelse false) return null;
+        content = codex.field(result, "content") orelse return null;
+        if (content == .array and content.array.items.len == 2 and
+            std.mem.eql(u8, codex.strField(content.array.items[0], "type") orelse "", "image") and
+            std.mem.eql(u8, codex.strField(content.array.items[1], "type") orelse "", "text")) return content;
+    }
+    return null;
+}
+
+const RecoveredImage = struct { file: show_image.Loaded, hash: []const u8 };
+
+/// Recover clipped bytes using the tool's original argument and the same
+/// protected-path, format and size checks as the bridge. Never follow a
+/// filename from tool output or substitute a changed file during replay.
+fn recoverImage(arena: std.mem.Allocator, io: Io, cwd: []const u8, item: std.json.Value, note: []const u8) !?RecoveredImage {
+    const arguments = codex.field(item, "arguments") orelse return null;
+    const path = codex.strField(arguments, "path") orelse return null;
+    const hash = show_image.receiptHash(note) orelse return null;
+    const loaded = show_image.load(arena, io, path, cwd) catch return null;
+    const actual = try Store.blobHashAlloc(arena, loaded.bytes);
+    if (!std.mem.eql(u8, actual, hash)) return null;
+    return .{ .file = loaded, .hash = actual };
+}
+
+pub fn appendCodexToolCompleted(
     gpa: std.mem.Allocator,
     arena: std.mem.Allocator,
     ap: *Appender,
@@ -470,18 +510,45 @@ fn appendCodexToolCompleted(
     const call_id = codex.strField(item, "id") orelse return false;
     // An MCP tool's images (show_image) are stored as attachments, and only
     // its text becomes the body: the base64 is not something to read.
-    const images = try mcpResultImages(arena, item);
-    const raw_body = if (images.len > 0) try mcpResultText(arena, item) else try codexToolBody(arena, item);
+    if (ap.replaying) return true;
+    const ours = std.mem.eql(u8, codex.strField(item, "type") orelse "", "mcpToolCall") and
+        std.mem.eql(u8, codex.strField(item, "server") orelse "", "marlin") and
+        std.mem.eql(u8, codex.strField(item, "tool") orelse "", show_image.spec_name) and
+        std.mem.eql(u8, codex.strField(item, "status") orelse "", "completed") and
+        !(codex.boolField(codex.field(item, "result") orelse .null, "isError") orelse false);
+    const wrapped = if (ours) try wrappedImageResult(arena, item) else null;
+    var images = if (wrapped) |content| try claude_code.contentImages(arena, content) else try mcpResultImages(arena, item);
+    var raw_body = if (wrapped) |content|
+        codex.strField(content.array.items[1], "text") orelse ""
+    else if (images.len > 0) try mcpResultText(arena, item) else try codexToolBody(arena, item);
+    var recovered: ?RecoveredImage = null;
+    var status = codexStatus(item);
+    if (ours and images.len == 1) {
+        if (std.mem.indexOf(u8, images[0].data_base64, "chars truncated") != null) {
+            images = &.{};
+            recovered = try recoverImage(arena, ap.io, opts.cwd, item, raw_body);
+            if (recovered == null) {
+                raw_body = "Image data was clipped and the original could not be verified.";
+                status = .err;
+            }
+        }
+        if (show_image.receiptHash(raw_body)) |hash| raw_body = raw_body[0 .. raw_body.len - show_image.receipt_marker.len - hash.len];
+    }
     const redacted = try permissions.redactSecrets(gpa, opts.secrets, raw_body);
     defer if (redacted) |value| gpa.free(value);
     const body = redacted orelse raw_body;
-    try shared.appendGuestResult(gpa, ap, .{
+    var result: @FieldType(block.Body, "tool_result") = .{
         .call_id = call_id,
-        .status = codexStatus(item),
+        .status = status,
         .inline_body = body[0..@min(body.len, opts.cfg.inline_tool_cap_bytes)],
         .full_body_ref = null,
-    }, images);
-    if (!ap.replaying) if (opts.on_tool) |callback| callback(opts.on_delta_ctx, name, .done);
+    };
+    if (recovered) |image| {
+        const file = image.file;
+        result.attachments = &.{.{ .hash = image.hash, .mime = file.mime, .name = file.name, .byte_len = file.bytes.len }};
+        _ = try ap.appendWithBlob(.{ .tool_result = result }, image.hash, file.bytes);
+    } else try shared.appendGuestResult(gpa, ap, result, images);
+    if (opts.on_tool) |callback| callback(opts.on_delta_ctx, name, .done);
     return true;
 }
 

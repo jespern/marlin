@@ -497,10 +497,20 @@ pub const ImageView = struct {
 /// True when a block before `rb` already shows image `hash`: a pasted image
 /// the agent then reads is drawn once, where it was pasted.
 fn shownBefore(blocks: []const RenderBlock, rb: RenderBlock, hash: []const u8) bool {
-    for (blocks) |earlier| {
-        // Each block owns its image list, so this pointer finds `rb`.
-        if (earlier.images.ptr == rb.images.ptr) return false;
-        for (earlier.images) |ref| if (std.mem.eql(u8, ref.hash, hash)) return true;
+    var seen = false;
+    for (blocks, 0..) |earlier, i| {
+        // Each block owns its image list. Explicit show_image requests
+        // get a new placement, even when the bytes are already cached.
+        if (earlier.images.ptr == rb.images.ptr) {
+            if (seen and rb.kind == .tool_result) {
+                if (pairedToolCallIndex(blocks, i)) |call|
+                    return marlinTool(blocks[call].label) != .show_image;
+            }
+            return seen;
+        }
+        if (!seen) for (earlier.images) |ref| {
+            if (std.mem.eql(u8, ref.hash, hash)) seen = true;
+        };
     }
     return false;
 }
@@ -1530,8 +1540,12 @@ fn appendCallLine(
     note: ?[]const u8,
     result: ?RenderBlock,
 ) !void {
-    if (try marlinToolLine(alloc, rb.label, rb.text, sessions, result != null)) |line|
-        return appendMarlinToolLine(alloc, lines, rb, line, w);
+    if (try marlinToolLine(alloc, rb.label, rb.text, sessions, result != null)) |line| {
+        var display = line;
+        if (line.tool == .show_image and result != null and result.?.images.len == 0)
+            display.verb = "Image unavailable ·";
+        return appendMarlinToolLine(alloc, lines, rb, display, w);
+    }
     try appendToolCallLine(alloc, lines, rb, cwd, w, note, result);
 }
 

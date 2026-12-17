@@ -9097,12 +9097,22 @@ test "inline images are fetched once and reserve rows in the transcript" {
         try std.testing.expect(laid[i - 1].image == null and laid[i - 1].text.len == 0);
         try std.testing.expect(laid[i + 1].image == null and laid[i + 1].text.len == 0);
     };
+    // "Show it again" should reuse the blob but get a second placement.
+    const args = try std.json.Stringify.valueAlloc(frame.allocator(), .{ .path = "chart.png" }, .{});
+    app.applyBlock(.{ .id = 3, .session_id = 7, .turn_id = 1, .seq = 3, .ts = 3, .body = .{ .tool_call = .{ .call_id = "c2", .name = "MCP marlin/show_image", .args_json = args } } });
+    app.applyBlock(.{ .id = 4, .session_id = 7, .turn_id = 1, .seq = 4, .ts = 4, .body = .{ .tool_result = .{ .call_id = "c2", .status = .ok, .inline_body = "shown", .full_body_ref = null, .attachments = &attachment } } });
+    var repeated: usize = 0;
+    for ((try layoutLines(frame.allocator(), &app, 80)).items) |line| {
+        if (line.image != null) repeated += 1;
+    }
+    try std.testing.expectEqual(2, repeated);
+    try std.testing.expectEqual(0, output.written().len);
     // A copy of tool output still goes to the clipboard, not the cache.
     try std.testing.expectEqual(@as(usize, 0), app.blob_requests.items.len);
 
     // A missing image answers with a blob error: no notice, just the label.
     const gone = [_]block.MediaRef{.{ .hash = "img2", .mime = "image/jpeg", .name = "gone.jpg", .byte_len = 100 }};
-    app.applyBlock(.{ .id = 3, .session_id = 7, .turn_id = 2, .seq = 3, .ts = 3, .body = .{ .user_msg = .{ .text = "look", .attachments = &gone } } });
+    app.applyBlock(.{ .id = 5, .session_id = 7, .turn_id = 2, .seq = 5, .ts = 5, .body = .{ .user_msg = .{ .text = "look", .attachments = &gone } } });
     app.notice.clearRetainingCapacity();
     app.handleDaemonLine(try gpa.dupe(u8, "{\"err\":{\"code\":\"blob\",\"msg\":\"full tool output expired or missing\"}}"));
     try std.testing.expect(app.images.get("img2").?.state == .failed);
