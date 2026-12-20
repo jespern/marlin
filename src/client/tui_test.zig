@@ -2700,7 +2700,10 @@ test "Ctrl+D aliases Ctrl+W at an empty input prompt but keeps normal-mode scrol
     try std.testing.expect(isArchiveCurrentKey(&app, ctrl_w));
     app.mode = .normal;
     try std.testing.expect(!isArchiveCurrentKey(&app, ctrl_d));
-    try std.testing.expect(isArchiveCurrentKey(&app, ctrl_w));
+    try std.testing.expect(!isArchiveCurrentKey(&app, ctrl_w));
+    try handleKey(&app, ctrl_w);
+    try std.testing.expect(app.pane_prefix);
+    app.pane_prefix = false;
     app.mode = .insert;
     try std.testing.expect(!isArchiveCurrentKey(&app, .{ .codepoint = 'd' }));
     try std.testing.expect(!isArchiveCurrentKey(&app, .{ .codepoint = 'w' }));
@@ -4564,6 +4567,7 @@ test "mixed hosts use one cell each and preserve the tab label and click target"
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     var ws: tui.Workspace = undefined;
+    ws.panes = .{};
     ws.hosts = .empty;
     var hosts: [2]tui.Host = undefined;
     for (&hosts, [_][]const u8{ "⌂", "v" }) |*h, mark| {

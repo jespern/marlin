@@ -742,6 +742,8 @@ pub const McpTokenInfo = struct { id: u32, name: []const u8, scopes: []const u8,
 
 /// Daemon → client.
 pub const DaemonMsg = union(enum) {
+    // Ephemeral display request. Only an interested TUI may act on it.
+    show_pane: struct { sid: u64, target_sid: u64 },
     driver_profile_result: ProfileResult,
     meditation_status: struct { running: bool, updated: bool = false, failed: bool = false },
     web_status_result: WebStatus,

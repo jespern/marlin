@@ -76,6 +76,7 @@ pub const specs = [_]Spec{
     sessionSpec(1),
     sessionSpec(2),
     sessionSpec(3),
+    sessionSpec(4),
 };
 
 fn sessionSpec(comptime i: usize) Spec {

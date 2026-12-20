@@ -1044,6 +1044,20 @@ test "agents reach other sessions: list, read, message (hop and turn limits), wa
     try Call.send(r, 7, 31, "wait_for_session", .{ .handle = caller_handle });
     try std.testing.expectEqual(block_mod.ToolStatus.err, (try Call.result(r, 31)).?.status);
 
+    // Pane requests carry a session reference only, scoped to this caller.
+    r.clients[1].watches_sessions = true;
+    try r.clients[1].subs.append(gpa, 7);
+    try Call.send(r, 7, 32, "show_pane", .{ .handle = handle });
+    try std.testing.expectEqual(block_mod.ToolStatus.ok, (try Call.result(r, 32)).?.status);
+    const events = try r.drain(2);
+    try std.testing.expect(events.len == 1 and events[0] == .show_pane and events[0].show_pane.sid == 7 and events[0].show_pane.target_sid == 8);
+    r.session.plan_mode = true;
+    try Call.send(r, 7, 33, "show_pane", .{ .handle = handle });
+    try std.testing.expectEqual(block_mod.ToolStatus.denied, (try Call.result(r, 33)).?.status);
+    r.session.plan_mode = false;
+    r.clients[1].watches_sessions = false;
+    r.clients[1].subs.clearRetainingCapacity();
+
     // A message to a busy session waits for its next step, marked as ours.
     other.state = .running;
     other.steer_accepting = true;

@@ -1589,18 +1589,25 @@ lifecycle.
   a/A/I enter insert mode in the composer, a bare Esc returns to insert
   (with a count/operator pending it cancels that instead and stays),
   `:` opens the command menu,
-  Ctrl+W on an empty composer or
+  Ctrl+W for pane commands in normal mode, Ctrl+W on an empty insert-mode composer or
   `/archive [children]` for explicit lifecycle changes (Ctrl+D aliases Ctrl+W
   at an empty insert-mode prompt with no attachments; in normal/copy mode it
   stays page-down), `/sessions` for
   arbitrary attach, v visual-select,
   y yank).
-- **Splits (not yet implemented)**: binary-tree layout, each pane = a
-  session view (or the same session twice). Agent panes need no VT; a shell
-  session brings libghostty-vt's. The daemon
-  already fans blocks out to every session a client has subscribed, so splits
-  are a client-only change; the prerequisite `SessionView` extraction and the
-  rest of the plan are in `docs/PANES_PLAN.md`.
+- **[Split panes](USING.md#split-panes)**. A client workspace owns the tree
+  in `client/panes.zig`. A leaf names a host and a distinct session or
+  standalone shell. One tab strip serves all panes. A host retains its
+  connection and subscribes to each visible session. Live secondary views
+  stay in the session map, protected from cache eviction. `pane_ui.Scope`
+  selects a secondary view for a synchronous dispatch or paint, restoring
+  the focused view before the event loop continues. The local shell
+  connection routes output by shell ID and open replies by request ID.
+  Only the focused pane owns keyboard input and the terminal cursor.
+  Named workspaces and the clean-exit layout store preorder geometry,
+  ratios, focus and shell identity. Restore requires the same creation
+  timestamp for a local shell. `show_pane` sends an ephemeral reference to
+  clients watching the caller, without starting work or transferring input.
 - **Prompt wrapping**: editable input and submitted prompt cards share
   word-aware, display-cell-aware wrapping. Explicit newlines and source
   whitespace are preserved; only words wider than a row are split, at

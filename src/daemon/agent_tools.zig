@@ -145,6 +145,26 @@ fn runAgentTool(self: *Daemon, arena: std.mem.Allocator, caller_sid: u64, outsid
     // oneself would only loop or wait on this very turn.
     if (target_sid == caller_sid) return .{ .text = "error: that handle is this session", .status = .err };
 
+    if (std.mem.eql(u8, name, sessions_tool.pane_name)) {
+        if (from_outside) return .{ .text = "requires a foreground Marlin session", .status = .denied };
+        const caller = (try self.getOrLoadSession(caller_sid)) orelse return error.NoSession;
+        if (caller.kind != .root or caller.plan_mode) return .{ .text = "read-only sessions cannot open panes", .status = .denied };
+        const Context = struct {
+            daemon: *Daemon,
+            source: u64,
+            target: u64,
+            sent: bool = false,
+            fn send(ctx: *@This(), client: *daemon_mod.Client) void {
+                if (!client.said_hello or !client.watches_sessions or !client.subscribed(ctx.source)) return;
+                ctx.daemon.sendTo(client, .{ .show_pane = .{ .sid = ctx.source, .target_sid = ctx.target } });
+                ctx.sent = true;
+            }
+        };
+        var ctx = Context{ .daemon = self, .source = caller_sid, .target = target_sid };
+        self.forEachClient(&ctx, Context.send);
+        if (!ctx.sent) return .{ .text = "no terminal watching this session", .status = .err };
+        return .{ .text = "Requested a pane on watching terminals. Display is not confirmed." };
+    }
     if (std.mem.eql(u8, name, sessions_tool.message_name)) {
         const args = std.json.parseFromSliceLeaky(sessions_tool.MessageArgs, arena, args_json, .{ .ignore_unknown_fields = true }) catch
             return .{ .text = "error: give handle and text", .status = .err };

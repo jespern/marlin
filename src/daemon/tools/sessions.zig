@@ -1,6 +1,6 @@
 //! Agents talking across sessions, whatever model each runs: list the other
 //! sessions, read one's recent transcript, message one, and wait for one's
-//! turn to end. The same four tools reach the native agent (registry) and
+//! turn to end. The same session tools reach the native agent (registry) and
 //! guests (the `marlin cc_approve` MCP server, as mcp__marlin__<name>).
 //! Execution is daemon-owned (daemon.zig agentTool); this module holds the
 //! specs and the text the tools return.
@@ -12,7 +12,8 @@ pub const list_name = "sessions";
 pub const read_name = "read_session";
 pub const message_name = "message_session";
 pub const wait_name = "wait_for_session";
-pub const names = [_][]const u8{ list_name, read_name, message_name, wait_name };
+pub const pane_name = "show_pane";
+pub const names = [_][]const u8{ list_name, read_name, message_name, wait_name, pane_name };
 
 /// A message chain stops after this many agent-to-agent hops (A tells B,
 /// B tells C or answers A, …): two agents must not ping-pong forever.
@@ -59,12 +60,20 @@ pub const specs = [_]Spec{
     .{
         .name = wait_name,
         .description = "Wait until another Marlin session finishes its current turn, then return its last reply. Returns at once when it is idle, and early when a message for you arrives (from the user or another session), so you can read it. Use after message_session to get the answer.",
-        .schema =
-        \\{"type":"object","properties":{"handle":{"type":"string","description":"The session's handle (at least 4 characters of it)"}},"required":["handle"]}
-        ,
+        .schema = handle_schema,
         .mutating = false,
     },
+    .{
+        .name = pane_name,
+        .description = "When the user asks to watch a build, test, log or another session alongside this conversation, request a split showing that existing session by handle. Does not start commands or take focus. Only the foreground terminal can display it.",
+        .schema = handle_schema,
+        .mutating = true,
+    },
 };
+
+const handle_schema =
+    \\{"type":"object","properties":{"handle":{"type":"string","description":"The session's handle (at least 4 characters of it)"}},"required":["handle"]}
+;
 
 pub const ReadArgs = struct { handle: []const u8, last: ?u32 = null };
 pub const MessageArgs = struct { handle: []const u8, text: []const u8 };

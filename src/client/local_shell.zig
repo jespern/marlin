@@ -17,6 +17,7 @@ pub const Tabs = struct {
     // Detached !c viewers still receive their own completion. Match the
     // request first, then the daemon-assigned shell id.
     const Capture = struct { request: u64, id: ?u64 };
+    parked: std.ArrayList(*ShellState) = .empty,
     captures: std.ArrayList(Capture) = .empty,
     catalog: []const proto.ShellInfo = &.{},
     catalog_arena: ?std.heap.ArenaAllocator = null,
@@ -26,10 +27,9 @@ pub const Tabs = struct {
     lines: ?*DaemonLines = null,
     exe: []const u8 = "",
     cancel: attach.ConnectCancel = .{},
+    ready: bool = false,
     discovering: bool = false,
     scroll_mode: bool = false,
-    screen_top: u16 = 0,
-    screen_height: u16 = 0,
 
     /// Discover surviving tabs without starting a local daemon just because
     /// the user attached to a remote one. Neither path blocks the UI.
@@ -74,6 +74,7 @@ pub const Tabs = struct {
         self.thread.?.join();
         self.thread = null;
         const c = result catch |err| {
+            self.ready = true;
             if (self.state == null) return;
             if (self.discovering and err == error.NoLocalDaemon) return self.connect(app, true);
             self.leave(app);
@@ -97,6 +98,7 @@ pub const Tabs = struct {
             return;
         };
         if (self.state) |state| self.request(app, state);
+        for (self.parked.items) |s| self.request(app, s);
     }
 
     pub fn stop(self: *Tabs) void {
@@ -114,21 +116,61 @@ pub const Tabs = struct {
         if (self.captures.items.len != 0) app.setNotice("local command copy interrupted", .{});
         self.captures.clearRetainingCapacity();
         self.catalog = &.{};
+        for (self.parked.items) |s| s.destroy();
+        self.parked.clearRetainingCapacity();
         if (self.state != null) self.fail(app, "local shell connection lost");
         self.connect(app, false);
     }
 
     pub fn deinit(self: *Tabs, gpa: std.mem.Allocator) void {
+        for (self.parked.items) |s| s.destroy();
+        self.parked.deinit(gpa);
         self.captures.deinit(gpa);
         if (self.state) |state| state.destroy();
         if (self.catalog_arena) |a| a.deinit();
     }
 
+    pub fn has(self: *const Tabs, r: u64) bool {
+        return self.byRequest(r) != null;
+    }
+    pub fn park(self: *Tabs, app: *App) !void {
+        const state = self.state orelse return;
+        try self.parked.append(app.gpa, state);
+        state.local_scroll = self.scroll_mode;
+        self.state = null;
+        self.scroll_mode = false;
+    }
+    pub fn unpark(self: *Tabs, app: *App, r: u64) void {
+        if (self.state) |s| if (s.request_id == r) return;
+        for (self.parked.items, 0..) |s, i| if (s.request_id == r) {
+            _ = self.parked.swapRemove(i);
+            self.park(app) catch unreachable;
+            self.state = s;
+            self.scroll_mode = s.local_scroll;
+            return;
+        };
+    }
+    pub fn discard(self: *Tabs, app: *App, r: u64) void {
+        if (self.state) |s| if (s.request_id == r) return self.leave(app);
+        for (self.parked.items, 0..) |s, i| if (s.request_id == r) {
+            _ = self.parked.swapRemove(i);
+            if (self.conn) |c| if (s.shell_id) |id| c.send(.{ .shell_detach = .{ .shell_id = id } }) catch {};
+            s.destroy();
+            return;
+        };
+    }
     pub fn open(self: *Tabs, app: *App) void {
         self.select(app, null);
     }
 
     pub fn select(self: *Tabs, app: *App, id: ?u64) void {
+        if (id) |shell_id| if (app.host) |h| {
+            for (h.workspace.panes.nodes.items, 0..) |n, i| {
+                const p = n.target orelse continue;
+                const r = p.local orelse continue;
+                if (p.host.app.local.byRequest(r)) |s| if (s.shell_id == shell_id) return @import("pane_ui.zig").focus(app, i);
+            }
+        };
         if (self.state) |state| if (state.shell_id == id) return;
         self.begin(app, id, "", false);
     }
@@ -218,12 +260,38 @@ pub const Tabs = struct {
         app.setNotice("{s}", .{reason});
     }
 
+    pub fn byRequest(self: *const Tabs, r: u64) ?*ShellState {
+        if (self.state) |s| if (s.request_id == r) return s;
+        for (self.parked.items) |s| if (s.request_id == r) return s;
+        return null;
+    }
     pub fn handle(self: *Tabs, app: *App, line: []u8) void {
         defer app.gpa.free(line);
         const c = self.conn orelse return;
         var arena = std.heap.ArenaAllocator.init(app.gpa);
         defer arena.deinit();
         const msg = proto.decode(proto.DaemonMsg, arena.allocator(), line) catch return;
+        const original = self.state;
+        const scroll = self.scroll_mode;
+        var switched = false;
+        for (self.parked.items, 0..) |s, i| {
+            const matches = switch (msg) {
+                .shell_opened => |m| m.request_id == s.request_id,
+                .err => |m| m.request_id == s.request_id,
+                inline .shell_output, .shell_exited, .shell_snapshot => |m| m.shell_id == s.shell_id,
+                else => false,
+            };
+            if (matches) {
+                self.state = self.parked.swapRemove(i);
+                switched = true;
+                break;
+            }
+        }
+        defer if (switched) {
+            if (self.state) |s| self.parked.appendAssumeCapacity(s);
+            self.state = original;
+            self.scroll_mode = scroll;
+        };
         const state = self.state;
         for (self.captures.items, 0..) |*capture, i| switch (msg) {
             .shell_opened => |opened| if (opened.request_id == capture.request) {
@@ -244,6 +312,7 @@ pub const Tabs = struct {
         };
         switch (msg) {
             .shell_list_result => |list| {
+                self.ready = true;
                 // proto.decode owns all strings in this arena.
                 if (self.catalog_arena) |a| a.deinit();
                 self.catalog_arena = arena;
@@ -304,9 +373,8 @@ pub const Tabs = struct {
                     return true;
                 }
             };
-            self.leave(app);
-            const target = tui.nextRootTabSid(app, 0, direction) orelse return true;
-            app.switchSession(target, true) catch app.setNotice("could not switch tab", .{});
+            const target = tui.nextRootTabSid(app, 0, direction) orelse app.view.sid;
+            app.chooseTab(null, target, null);
             return true;
         }
         const edge = tui.nextRootTabSid(app, 0, -direction);
@@ -424,9 +492,10 @@ pub const Tabs = struct {
     }
 
     pub fn mouse(self: *Tabs, app: *App, m: vaxis.Mouse) void {
-        const em = self.state.?.live() orelse return;
-        const row = @as(i32, m.row) - self.screen_top;
-        if (row < 0 or row >= self.screen_height or m.col < 0 or m.col >= em.cols()) return;
+        const state = self.state orelse return;
+        const em = state.live() orelse return;
+        const row = @as(i32, m.row) - state.screen_top;
+        if (row < 0 or row >= state.screen_height or m.col < 0 or m.col >= em.cols()) return;
         if (em.tracksMouse() and !self.scroll_mode and !self.state.?.finished) {
             const grid = shell.gridSize(app, 0);
             var out: std.Io.Writer.Allocating = .init(app.gpa);
@@ -443,7 +512,7 @@ pub const Tabs = struct {
         const grid = shell.gridSize(app, 0);
         const bar = win.child(.{ .y_off = win.height - 1, .height = 1 });
         bar.fill(.{ .style = Palette.status_bar });
-        const status = if (state.finished) (if (state.exit_code) |code| try std.fmt.allocPrint(arena, " local · exit {d} · press Enter to return · y copy", .{code}) else " local · stopped · press Enter to return · y copy") else if (app.shell_prefix_pending) " local shell · 1-9 tab · n/p next/prev · l local shell · c session · d return · q detach" else if (self.scroll_mode) " local shell · scroll · i resume" else if (state.live() == null) " opening local shell…" else " local shell";
+        const status = if (state.finished) (if (state.exit_code) |code| try std.fmt.allocPrint(arena, " local · exit {d} · press Enter to return · y copy", .{code}) else " local · stopped · press Enter to return · y copy") else if (app.shell_prefix_pending) " local shell · w panes · 1-9 tab · n/p next/prev · l local shell · c session · d return · q detach" else if (self.scroll_mode) " local shell · scroll · i resume" else if (state.live() == null) " opening local shell…" else " local shell";
         const cwd = if (state.shell_id) |id| if (self.indexOf(id)) |i| self.catalog[i].cwd else "" else "";
         _ = bar.print(&.{
             .{ .text = status, .style = Palette.status_approval },
@@ -457,10 +526,17 @@ pub const Tabs = struct {
             state.sent_cols = grid.cols;
             state.sent_rows = grid.rows;
         };
-        self.screen_height = if (live) |em| @min(em.inlineRows(), grid.rows) else 1;
-        self.screen_top = try @import("draw.zig").drawShellContext(app, win, arena, grid.rows - self.screen_height);
+        // A standalone split has no conversation of its own. Drawing
+        // app.view here could duplicate a neighbour's private transcript.
+        if (app.host != null and app.host.?.workspace.panes.active()) {
+            state.screen_height = grid.rows;
+            state.screen_top = @intCast(app.tabBarRows());
+        } else {
+            state.screen_height = if (live) |em| @min(em.inlineRows(), grid.rows) else 1;
+            state.screen_top = try @import("draw.zig").drawShellContext(app, win, arena, grid.rows - state.screen_height);
+        }
         const em = live orelse return win.hideCursor();
-        try em.draw(arena, win.child(.{ .y_off = self.screen_top, .height = self.screen_height }));
+        try em.draw(arena, win.child(.{ .y_off = state.screen_top, .height = state.screen_height }));
         if (self.scroll_mode or state.finished) win.hideCursor();
     }
 };

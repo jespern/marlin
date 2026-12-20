@@ -1,10 +1,11 @@
 # Panes, per-pane status, and scriptable environments
 
-Status: **design note, not scheduled (2026-09-04).** Written after a
-feasibility review so the findings survive. Nothing here is committed work;
-the gate in `docs/M4_PLAN.md` §1 (splits only after dogfooding proves
-side-by-side sessions beat fast tab switching) still applies to the layout
-half. The Marlinfile and per-pane status bar do not need that gate.
+**Historical proposal from 2026-09-04.** The implemented [pane
+controls](USING.md#split-panes) and [architecture](ARCHITECTURE.md) supersede
+the layout sections below. Shell panes and nested layouts are supported.
+Each tab appears once. Named workspaces supply layout persistence. The
+project file proposal remains unscheduled.
+
 
 ## The ask
 

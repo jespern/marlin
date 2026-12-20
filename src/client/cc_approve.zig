@@ -345,7 +345,7 @@ fn handleToolCall(gpa: std.mem.Allocator, id: std.json.Value, params: ?std.json.
     if (std.mem.eql(u8, name.string, show_image.spec_name))
         return handleShowImage(gpa, id, p, decider);
     if (sessions_tool.isTool(name.string)) {
-        if (!decider.tasks and std.mem.eql(u8, name.string, sessions_tool.message_name))
+        if (!decider.tasks and (std.mem.eql(u8, name.string, sessions_tool.message_name) or std.mem.eql(u8, name.string, sessions_tool.pane_name)))
             return rpcError(gpa, id, -32602, "unknown tool");
         return handleAgentTool(gpa, id, name.string, p, decider);
     }
@@ -450,7 +450,7 @@ fn toolsWithSessions(gpa: std.mem.Allocator, id: std.json.Value, approve: bool, 
         tools.append(arena, tool) catch return null;
     }
     for (sessions_tool.specs) |spec| {
-        if (!include_tasks and std.mem.eql(u8, spec.name, sessions_tool.message_name)) continue;
+        if (!include_tasks and spec.mutating) continue;
         tools.append(arena, .{
             .name = spec.name,
             .description = spec.description,

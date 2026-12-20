@@ -47,6 +47,7 @@ const scenarios = [_]Scenario{
     .{ .name = "12_remote_local_shells", .func = scenarioRemoteLocalShells },
     .{ .name = "13_driver_profile", .func = scenarioDriverProfile },
     .{ .name = "14_meditation", .func = scenarioMeditation },
+    .{ .name = "15_panes", .func = scenarioPanes },
 };
 
 pub fn main(init: std.process.Init) !u8 {
@@ -1019,6 +1020,18 @@ fn scenarioRemoteLocalShells(ctx: *const Context) !void {
     try again.waitForText("LOCAL_HOST", default_timeout_ms);
     try again.sendKey(.digit_1, .{ .alt = true });
     try again.waitForText("SESSION_HOST", default_timeout_ms);
+    try again.sendText("/rename remote-build\r");
+    try again.waitForRowContains(0, "remote-build", default_timeout_ms);
+    try again.sendKey(.digit_2, .{ .alt = true });
+    try again.waitForText("LOCAL_HOST", default_timeout_ms);
+    try again.sendText("/vsplit remote-build\r");
+    try again.waitForAll(&.{ "LOCAL_HOST", "SESSION_HOST", "▌" }, default_timeout_ms);
+    try again.sendText("!! echo REMOTE_SIDE_$((3+5))\r");
+    try again.waitForAll(&.{ "LOCAL_HOST", "REMOTE_SIDE_8", "exited 0" }, default_timeout_ms);
+    try again.sendKey(.digit_2, .{ .alt = true });
+    try again.sendText("/only\r");
+    try again.waitForAbsent("REMOTE_SIDE_8", default_timeout_ms);
+    try again.waitForText("LOCAL_HOST", default_timeout_ms);
     try detachCleanly(again);
 }
 
@@ -1156,4 +1169,74 @@ fn scenarioMeditation(ctx: *const Context) !void {
     try sb.prov.?.waitAndExpectSuccess(default_timeout_ms);
     try term.waitForText("Include a concrete example", default_timeout_ms);
     try detachCleanly(term);
+}
+
+fn windowKey(term: *PtyTerm, key: []const u8) !void {
+    try term.sendKey(.key_w, .{ .ctrl = true });
+    try term.sendText(key);
+}
+
+fn scenarioPanes(ctx: *const Context) !void {
+    var sb = try Sandbox.create(ctx.gpa, ctx.io, ctx.marlin_bin, ctx.fakeprov_bin, "15", .{});
+    defer sb.deinit();
+    const term = try sb.spawnMarlin(&.{}, 141, 40);
+    defer term.destroy();
+    try term.waitForText("testing", default_timeout_ms);
+    try term.sendText("left-draft");
+    try term.sendKey(.escape, .{});
+    try windowKey(term, "v");
+    try term.waitForAll(&.{ "left-draft", "▌" }, default_timeout_ms);
+    try term.sendText("right-draft");
+    try term.waitForAll(&.{ "left-draft", "right-draft" }, default_timeout_ms);
+    try term.sendKey(.escape, .{});
+    try windowKey(term, "h");
+    try windowKey(term, "z");
+    try term.waitForAbsent("right-draft", default_timeout_ms);
+    try term.waitForText("left-draft", default_timeout_ms);
+    try windowKey(term, "z");
+    try term.waitForText("right-draft", default_timeout_ms);
+    try term.resize(38, 18);
+    try term.waitForAbsent("right-draft", default_timeout_ms);
+    try term.resize(141, 40);
+    try term.waitForAll(&.{ "left-draft", "right-draft" }, default_timeout_ms);
+    try windowKey(term, "l");
+    try term.sendText("A");
+    try term.sendKey(.key_u, .{ .ctrl = true });
+    try term.sendText("/split !! echo REMOTE_$((6*7))\r");
+    try term.waitForAll(&.{ "left-draft", "REMOTE_42", "exited 0" }, default_timeout_ms);
+    try term.sendText("/split !\r");
+    try term.waitForText("local shell", default_timeout_ms);
+    try term.sendText("echo LOCAL_$((2+3))\r");
+    try term.waitForAll(&.{ "left-draft", "REMOTE_42", "LOCAL_5" }, default_timeout_ms);
+    try term.sendKey(.key_b, .{ .ctrl = true });
+    try term.sendText("wz");
+    try term.waitForAbsent("REMOTE_42", default_timeout_ms);
+    try term.waitForText("LOCAL_5", default_timeout_ms);
+    try term.sendKey(.key_b, .{ .ctrl = true });
+    try term.sendText("wz");
+    try term.waitForText("REMOTE_42", default_timeout_ms);
+    try term.sendKey(.key_b, .{ .ctrl = true });
+    try term.sendText("wc");
+    try term.waitForAbsent("LOCAL_5", default_timeout_ms);
+    try term.waitForAll(&.{ "left-draft", "REMOTE_42" }, default_timeout_ms);
+    try term.sendKey(.digit_4, .{ .alt = true });
+    try term.waitForText("LOCAL_5", default_timeout_ms);
+    try term.sendKey(.digit_3, .{ .alt = true });
+    try term.waitForText("REMOTE_42", default_timeout_ms);
+    try term.sendText("/workspace save panes\r");
+    try term.waitForText("saved workspace panes", default_timeout_ms);
+    try term.sendText("/only\r");
+    try term.waitForAbsent("left-draft", default_timeout_ms);
+    try term.waitForText("REMOTE_42", default_timeout_ms);
+    try term.sendKey(.digit_1, .{ .alt = true });
+    try term.waitForText("left-draft", default_timeout_ms);
+    try term.sendKey(.digit_3, .{ .alt = true });
+    try term.waitForText("REMOTE_42", default_timeout_ms);
+    try term.sendText("/workspace open panes\r");
+    try term.waitForAll(&.{ "REMOTE_42", "left-draft", "▌" }, default_timeout_ms);
+    try detachCleanly(term);
+    const again = try sb.spawnMarlin(&.{}, 141, 40);
+    defer again.destroy();
+    try again.waitForAll(&.{ "REMOTE_42", "left-draft", "▌" }, default_timeout_ms);
+    try detachCleanly(again);
 }

@@ -59,23 +59,11 @@ These are enabling tasks rather than product features:
 
 ## M4 decisions to settle
 
-### 1. Do we actually want splits?
+### 1. Split panes
 
-No sidebar does not answer this. The useful choices are:
-
-- one focused session plus `/sessions` only;
-- at most two on-demand panes;
-- arbitrary binary-tree tiling.
-
-**Proposed:** ship one focused session and the picker first. Preserve a pane
-abstraction internally, but do not expose splits until side-by-side sessions
-prove useful in dogfooding. If they do, add a maximum of two panes; do not build
-arbitrary tiling pre-emptively.
-
-A 2026-09-04 feasibility review of splits, per-pane status bars, resize/zoom,
-and a scriptable per-project Marlinfile is recorded in `docs/PANES_PLAN.md`,
-including what the current `tui.zig` shape costs and the slice order that
-pays off even if splits never ship.
+The [split controls](USING.md#split-panes) support recursive layouts across
+agent and shell sessions. The earlier [feasibility review](PANES_PLAN.md)
+is retained for the separate project-file proposal.
 
 ### 2. Background-session visibility
 

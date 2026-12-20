@@ -29,7 +29,10 @@ pub fn handle(self: *App, line: []u8) void {
     defer arena_state.deinit();
     const msg = proto.decode(proto.DaemonMsg, arena_state.allocator(), line) catch return;
 
+    const scope = @import("pane_ui.zig").route(self, msg);
+    defer if (scope) |s| s.leave();
     switch (msg) {
+        .show_pane => |p| @import("pane_ui.zig").showRequested(self, p.sid, p.target_sid) catch self.setNotice("could not show session", .{}),
         .shell_opened => |m| shell_tab.opened(self, m),
         .shell_snapshot => |m| shell_tab.snapshot(self, m),
         .shell_output => |m| shell_tab.output(self, m),
@@ -385,7 +388,10 @@ pub fn handle(self: *App, line: []u8) void {
             self.setNotice("saved project write roots: {s} — next turn; full access remains separate", .{if (roots.len == 0) "none" else roots});
         },
         .session_created => |sc| self.handleSessionCreated(sc.sid, sc.request_id),
-        .session_list_result => |sl| self.replaceSessionSummaries(sl.sessions),
+        .session_list_result => |sl| {
+            self.catalog_ready = true;
+            self.replaceSessionSummaries(sl.sessions);
+        },
         .input_history_result => |history| {
             const view = if (history.sid == 0 or history.sid == self.view.sid) &self.view else self.saved_views.get(history.sid) orelse return;
             // The daemon sends newest-first. Push oldest-first so the
@@ -635,6 +641,7 @@ pub fn handle(self: *App, line: []u8) void {
                 self.beginSetup(self.setup.required);
             }
             if (self.awaiting_new_session and e.request_id != 0 and e.request_id == self.pending_new_session_request_id) {
+                self.cancelPaneRequest();
                 self.awaiting_new_session = false;
                 self.reset_after_new_session = false;
                 self.pending_new_session_request_id = 0;

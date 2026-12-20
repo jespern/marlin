@@ -17,6 +17,9 @@ pub const ShellState = struct {
     /// False while the connection is down, until reattached.
     attached: bool = true,
     capture: bool = false,
+    local_scroll: bool = false,
+    screen_top: u16 = 0,
+    screen_height: u16 = 0,
     finished: bool = false,
     exit_code: ?i32 = null,
     /// Input typed before the shell was confirmed.

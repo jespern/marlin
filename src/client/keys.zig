@@ -364,6 +364,11 @@ pub fn handleKey(app: *App, key: vaxis.Key) !void {
         return;
     }
 
+    if (app.mode == .normal and app.copy_cursor == null and key.matches('w', .{ .ctrl = true })) {
+        app.clearPending();
+        app.pane_prefix = true;
+        return;
+    }
     // Close-pane muscle memory without risking a draft or attachment.
     if (isArchiveCurrentKey(app, key)) {
         app.archiveCurrentSession();
@@ -916,10 +921,8 @@ pub fn handleMouse(app: *App, m: vaxis.Mouse) void {
                         app.openWeb();
                         return;
                     }
-                    app.local.leave(app);
-                    app.web_view = false;
                     const target = app.awaitingSessionInTree(sid) orelse sid;
-                    app.switchSession(target, true) catch app.setNotice("could not switch session", .{});
+                    app.chooseTab(null, target, null);
                 },
                 // Reserved for a future tab menu; right-click intentionally
                 // has no product behavior yet.
@@ -1111,8 +1114,7 @@ pub fn isNewSessionKey(key: vaxis.Key) bool {
 /// Ctrl+D aliases Ctrl+W at an empty input prompt. In normal/copy mode it
 /// remains page-down so reading a transcript cannot accidentally archive it.
 pub fn isArchiveCurrentKey(app: *const App, key: vaxis.Key) bool {
-    return (key.matches('w', .{ .ctrl = true }) or
-        (app.mode == .insert and key.matches('d', .{ .ctrl = true }))) and
+    return app.mode == .insert and (key.matches('w', .{ .ctrl = true }) or key.matches('d', .{ .ctrl = true })) and
         app.view.editor.isEmpty() and app.activeAttachmentCount() == 0 and
         app.copy_cursor == null;
 }

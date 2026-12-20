@@ -47,6 +47,10 @@ pub const composer_commands = [_]ComposerCommand{
     .{ .name = "/sessions", .description = "switch sessions" },
     .{ .name = "/web", .usage = " [enable|disable|pair|unpair <n>]", .description = "companion status, phone pairing, and access log; enable/disable persists to config", .accepts_args = true },
     .{ .name = "/top", .description = "live session overview and switcher" },
+    .{ .name = "/split", .usage = " [session|!|!! [command]]", .description = "split below", .accepts_args = true },
+    .{ .name = "/vsplit", .usage = " [session|!|!! [command]]", .description = "split right", .accepts_args = true },
+    .{ .name = "/only", .description = "keep only this pane" },
+    .{ .name = "/zoom", .description = "toggle full-size pane" },
     .{ .name = "/workspace", .usage = " save|open <name>|off", .description = "save or restore host tabs and reading positions", .accepts_args = true },
     .{ .name = "/go", .usage = " [filter]", .description = "find a project, host, session, shell or command", .accepts_args = true },
     .{ .name = "/host", .usage = " <ssh-host|local>", .description = "open or focus another machine in this window", .accepts_args = true },
@@ -458,6 +462,10 @@ pub fn isLocalShellInput(text: []const u8) bool {
     if (!isCommandInput(text)) return false;
     var words = std.mem.tokenizeAny(u8, text, " \t\r\n");
     const head = words.next() orelse return false;
+    if (std.mem.eql(u8, head, "/split") or std.mem.eql(u8, head, "/vsplit")) {
+        const arg = words.next() orelse return false;
+        return arg[0] == '!' and !std.mem.startsWith(u8, arg, "!!");
+    }
     if (head[0] != '!' or std.mem.startsWith(u8, head, "!!")) return false;
     if (head.len == 1 or std.mem.eql(u8, head, "!c")) return true;
     for (composer_commands) |command| if (std.mem.eql(u8, head, command.name)) return false;
@@ -548,6 +556,10 @@ pub fn runCommand(self: *App, cmd: []const u8) void {
         self.conn.send(.{ .driver_profile = .{ .sid = self.view.sid, .args = if (shortcut) "reflect" else it.rest(), .ticket = self.view.profile_ticket } }) catch {
             self.setNotice("could not request profile", .{});
         };
+    } else if (std.mem.eql(u8, head, "/split") or std.mem.eql(u8, head, "/vsplit")) {
+        @import("pane_ui.zig").split(self, if (head[1] == 'v') .columns else .rows, it.rest()) catch |e| self.setNotice("split failed ({t})", .{e});
+    } else if (std.mem.eql(u8, head, "/only") or std.mem.eql(u8, head, "/zoom")) {
+        @import("pane_ui.zig").key(self, .{ .codepoint = head[1] });
     } else if (std.mem.eql(u8, head, "/workspace")) {
         const usage = "usage: /workspace save <name>, open <name> or off";
         const action = it.next() orelse return self.setNotice(usage, .{});

@@ -65,6 +65,7 @@ pub const SkyOverride = union(enum) { cycle, hour: f32 };
 const media = @import("media.zig");
 const render = @import("render.zig");
 const top_view = @import("top.zig");
+const pane_ui = @import("pane_ui.zig");
 const shell_tab = @import("shell_tab.zig");
 const workspace_file = @import("workspace.zig");
 const local_shell = @import("local_shell.zig");
@@ -719,6 +720,11 @@ pub const App = struct {
     /// The focused session's complete client-side view. Everything that is
     /// per-session lives there so a switch (or, later, a second pane) moves
     /// one value instead of a field list.
+    pane_rect: ?@import("panes.zig").Rect = null,
+    pane_images: ?struct { transcript: []const shell_images.Want, shell: []const shell_images.Want } = null,
+    catalog_ready: bool = false,
+    pane_prefix: bool = false,
+    pane_request: ?pane_ui.Pending = null,
     view: SessionView,
 
     mode: Mode = .insert,
@@ -1031,6 +1037,7 @@ pub const App = struct {
     }
 
     pub fn deinit(self: *App) void {
+        self.cancelPaneRequest();
         self.restore_positions.deinit(self.gpa);
         self.shell_images.deinit(self.gpa);
         self.image_display.deinit(self.gpa);
@@ -1711,12 +1718,15 @@ pub const App = struct {
         // A half-buffered page is stale once parked. The baked layout stays:
         // reopening the tab shows it as it was instead of laying the whole
         // window out again. The window trim bounds what each cached tab holds.
-        self.clearHistoryBackfill();
-        self.trimHistoryWindow(!self.view.history_has_newer);
-        // A background tab hears no live text, and none is replayed: what
-        // streamed so far would come back stale, shown below the block it
-        // became, or with new text glued on after a gap.
-        self.view.releaseStreamingBuffers(self.gpa);
+        self.view.pane_live = pane_ui.visible(self, self.view.sid);
+        if (!self.view.pane_live) {
+            self.clearHistoryBackfill();
+            self.trimHistoryWindow(!self.view.history_has_newer);
+            // A background tab hears no live text, and none is replayed: what
+            // streamed so far would come back stale, shown below the block it
+            // became, or with new text glued on after a gap.
+            self.view.releaseStreamingBuffers(self.gpa);
+        }
         saved.* = self.view;
         saved.last_used = self.saved_view_clock;
         try self.saved_views.put(self.gpa, saved.sid, saved);
@@ -1736,7 +1746,7 @@ pub const App = struct {
             var oldest_tick: u64 = std.math.maxInt(u64);
             var it = self.saved_views.iterator();
             while (it.next()) |entry| {
-                if (hasPendingInput(entry.value_ptr.*.blocks.items)) continue;
+                if (pane_ui.visible(self, entry.key_ptr.*) or hasPendingInput(entry.value_ptr.*.blocks.items)) continue;
                 if (entry.value_ptr.*.last_used < oldest_tick) {
                     oldest_tick = entry.value_ptr.*.last_used;
                     oldest_sid = entry.key_ptr.*;
@@ -1797,7 +1807,7 @@ pub const App = struct {
         const focused_root_sid = self.rootSessionId(sid);
         const old_sid = self.view.sid;
         try self.saveActiveView();
-        self.conn.send(.{ .unsub = .{ .sid = old_sid } }) catch {};
+        if (!pane_ui.visible(self, old_sid)) self.conn.send(.{ .unsub = .{ .sid = old_sid } }) catch {};
         self.view.sid = sid;
 
         if (self.saved_views.get(sid)) |saved| {
@@ -1831,6 +1841,25 @@ pub const App = struct {
     pub fn switchSession(self: *App, sid: u64, touch_recent: bool) !void {
         if (sid == self.view.sid) return;
         self.disarmCompact();
+        if (pane_ui.visible(self, sid)) {
+            if (self.saved_views.get(sid)) |v| if (v.pane_live) {
+                self.view.pane_live = pane_ui.visible(self, self.view.sid);
+                self.syncDraft(&self.view);
+                _ = self.saved_views.remove(sid);
+                std.mem.swap(SessionView, &self.view, v);
+                self.saved_views.putAssumeCapacity(v.sid, v);
+                self.resetChromeAfterMove();
+                self.hover_mouse = null;
+                self.vim = .{};
+                self.git_label.clearRetainingCapacity();
+                self.git_next_poll_ms = 0;
+                if (touch_recent) self.touchRecentSession(sid);
+                _ = self.unread_completions.remove(self.rootSessionId(sid));
+                self.rememberSession(sid);
+                self.syncAnimationTicker();
+                return;
+            };
+        }
         try self.focusSession(sid, touch_recent);
         defer self.restorePosition();
         if (self.view.last_seq == 0) {
@@ -1901,7 +1930,12 @@ pub const App = struct {
     pub fn chooseTab(self: *App, h: ?*Host, sid: u64, local_id: ?u64) void {
         if (local_id) |id| return self.local.select(self, id);
         const target = if (h) |host| &host.app else self;
-        target.local.leave(target);
+        if (target.host) |owner| {
+            if (owner.workspace.panes.find(.{ .host = owner, .sid = sid })) |i| return pane_ui.focus(self, i);
+        }
+        if (target != self and target.local.state != null and target.host.?.workspace.panes.find(@import("panes.zig").Target.current(target.host.?)) != null) {
+            target.local.park(target) catch return;
+        } else target.local.leave(target);
         target.web_view = false;
         target.switchSession(sid, true) catch return self.setNotice("could not switch tab", .{});
         if (self.host) |owner| owner.workspace.requested = null;
@@ -1962,9 +1996,7 @@ pub const App = struct {
         } else {
             const roots = self.rootIndices(arena.allocator()) catch return;
             if (rootTabSidAtIndex(self, roots, number)) |sid| {
-                self.local.leave(self);
-                self.switchSession(sid, true) catch self.setNotice("could not switch tab", .{});
-                return;
+                return self.chooseTab(null, sid, null);
             }
             if (roots.len == 0 and number == 1 and self.local.catalog.len != 0) return self.local.leave(self);
             number -|= @max(roots.len, 1);
@@ -2466,8 +2498,13 @@ pub const App = struct {
     /// per contiguous run of an image's rows, cropped to what is on screen.
     pub fn showTranscriptImages(self: *App, writer: *std.Io.Writer, arena: std.mem.Allocator) !void {
         if (self.viewedImage()) |hash| return self.showViewedImage(writer, hash);
-        const covered = self.imagesCovered();
+        if (self.pane_images) |batch| return self.image_display.update(self.gpa, writer, batch.transcript);
         var wants: std.ArrayList(shell_images.Want) = .empty;
+        try self.collectTranscriptImages(arena, &wants);
+        try self.image_display.update(self.gpa, writer, wants.items);
+    }
+    pub fn collectTranscriptImages(self: *App, arena: std.mem.Allocator, wants: *std.ArrayList(shell_images.Want)) !void {
+        const covered = self.imagesCovered();
         const rows = self.image_rows.items;
         var i: usize = 0;
         while (!covered and i < rows.len) {
@@ -2496,7 +2533,6 @@ pub const App = struct {
                 .source = .{ .x = 0, .y = src_y, .width = entry.image.width, .height = src_end - src_y },
             });
         }
-        try self.image_display.update(self.gpa, writer, wants.items);
     }
 
     const AgentInput = struct {
@@ -2752,12 +2788,8 @@ pub const App = struct {
 
     // ------------------------------------------------------ daemon input --
 
-    /// The live view for `sid`, or null when that session is not on screen.
-    /// Per-session daemon traffic routes through this instead of comparing
-    /// against `view.sid`, so a layout that shows several sessions at once
-    /// only has to widen the lookup. Parked views in `saved_views` are
-    /// deliberately not returned: they are unsubscribed and receive only
-    /// the status/approval events handled explicitly below.
+    /// The dispatch scope has already selected the receiving pane for
+    /// session traffic. Only the view inside this scope is live here.
     pub fn liveView(self: *App, sid: u64) ?*SessionView {
         return if (sid == self.view.sid) &self.view else null;
     }
@@ -4718,11 +4750,22 @@ pub const App = struct {
         }
     }
 
+    pub fn cancelPaneRequest(self: *App) void {
+        if (self.pane_request) |p| p.deinit(self.gpa);
+        self.pane_request = null;
+    }
     pub fn handleSessionCreated(self: *App, sid: u64, request_id: u64) void {
         if (!self.awaiting_new_session) return;
         if (request_id != 0 and request_id != self.pending_new_session_request_id) return;
         self.awaiting_new_session = false;
         self.pending_new_session_request_id = 0;
+        if (self.pane_request) |p| {
+            defer self.cancelPaneRequest();
+            defer self.pending_new_cwd.clearRetainingCapacity();
+            self.rememberSession(sid);
+            pane_ui.created(self, sid, p) catch |e| self.setNotice("split failed ({t})", .{e});
+            return;
+        }
         const reset = self.reset_after_new_session;
         self.reset_after_new_session = false;
         self.rememberSession(sid);
@@ -5594,6 +5637,20 @@ fn adoptReconnectedConn(app: *App, loop: *vaxis.Loop(Event), lines: *DaemonLines
         new_conn.deinit();
         return false;
     };
+    var cached = app.saved_views.valueIterator();
+    while (cached.next()) |slot| {
+        if (!pane_ui.visible(app, slot.*.sid)) continue;
+        const replay = reconnectSubscription(slot.*);
+        new_conn.send(.{ .sub = replay }) catch {
+            new_conn.deinit();
+            return false;
+        };
+        const scope = pane_ui.Scope.enter(app, slot.*.sid) orelse continue;
+        defer scope.leave();
+        app.clearHistoryBackfill();
+        app.view.history_loading = true;
+        app.view.history_tail_reload = app.view.last_seq != 0 and replay.tail_limit != 0;
+    }
     if (app.view.last_seq != 0) {
         // An interrupted page belongs to the old subscription. Its buffered
         // blocks must never be merged into this replay.
@@ -5647,6 +5704,7 @@ fn adoptReconnectedConn(app: *App, loop: *vaxis.Loop(Event), lines: *DaemonLines
     shell_tab.connected(app);
     if (app.awaiting_new_session) {
         const command: []const u8 = if (app.reset_after_new_session) "/reset" else "/new";
+        app.cancelPaneRequest();
         app.awaiting_new_session = false;
         app.reset_after_new_session = false;
         app.pending_new_session_request_id = 0;
@@ -5794,6 +5852,7 @@ pub fn dispatchEvent(
     event: Event,
     _: *TransportVerdicts,
 ) !void {
+    defer pane_ui.reconcile(app);
     switch (event) {
         .key_press => |key| {
             if (app.host) |h| h.workspace.requested = null;
@@ -5805,9 +5864,19 @@ pub fn dispatchEvent(
                 app.link_super_held = true;
             if (key.isModifier()) return;
             app.cancelTabRestore();
+            if (app.host) |h| if (h.workspace.saved.restore_pending) {
+                h.workspace.saved.restore_pending = false;
+                h.workspace.saved.incomplete = true;
+            };
             app.hover_mouse = null;
             app.recordUserActivity();
             if (screenshot.isKey(key)) return screenshot.request(app, .full);
+            if (app.pane_prefix) return pane_ui.key(app, key);
+            if (app.shell_prefix_pending and key.matches('w', .{})) {
+                app.shell_prefix_pending = false;
+                app.pane_prefix = true;
+                return;
+            }
             if (app.local.state != null) return app.local.key(app, key);
             if (shell_tab.key(app, key)) return;
             if (app.dismissScreensaver()) return;
@@ -5823,18 +5892,22 @@ pub fn dispatchEvent(
         .voice => |vev| app.handleVoiceEvent(vev),
         .stream_frame => app.paceStream(),
         .screenshot => |outcome| screenshot.done(app, outcome),
-        .mouse => |m| {
+        .mouse => |raw| {
             app.presence_last_activity_ms = nowWallMs(app.io);
             if (app.screensaver_active) return;
-            if (m.type == .press) app.cancelTabRestore();
-            if (m.type == .press or m.type == .drag) app.pressed_file_link.clearRetainingCapacity();
-            if (m.row < app.tabBarRows() and m.button == .left) return handleMouse(app, m);
+            if (raw.type == .press) app.cancelTabRestore();
+            if (raw.type == .press or raw.type == .drag) app.pressed_file_link.clearRetainingCapacity();
+            if (raw.row < app.tabBarRows() and raw.button == .left) return handleMouse(app, raw);
+            const m = pane_ui.mouse(app, raw) orelse return;
+            const bar = app.show_tab_bar;
+            if (app.pane_rect != null) app.show_tab_bar = false;
+            defer app.show_tab_bar = bar;
             if (app.local.state != null) return app.local.mouse(app, m);
             if (shell_tab.mouse(app, m)) return;
             app.hover_mouse = if (m.type == .motion and m.button == .none) m else null;
-            const link = linkUriAtMouse(&vx.screen_last, m);
+            const link = linkUriAtMouse(&vx.screen_last, raw);
             vx.setMouseShape(if (link != null or (app.image_view_len == 0 and app.imageAtMouse(m) != null) or app.ctxHitAtMouse(m) or app.statusHitAtMouse(app.approval_hit, m)) .pointer else .default);
-            if (linkAtMouse(&vx.screen_last, m, app.link_super_held)) |uri| {
+            if (linkAtMouse(&vx.screen_last, raw, app.link_super_held)) |uri| {
                 openExternalLink(app, uri);
                 return;
             }
@@ -6450,6 +6523,7 @@ pub const Workspace = struct {
     cfg: config.Config,
     exe: []const u8,
     loop: ?*vaxis.Loop(Event) = null,
+    panes: @import("panes.zig").Tree = .{},
     hosts: std.ArrayList(*Host) = .empty,
     saved: workspace_file.Saved = .{},
     connecting: std.ArrayList(*Host) = .empty,
@@ -6458,6 +6532,7 @@ pub const Workspace = struct {
     ticker: std.atomic.Value(?*App) = .init(null),
 
     fn deinit(ws: *Workspace) void {
+        ws.panes.deinit(ws.gpa);
         for (ws.connecting.items) |h| h.destroy();
         for (ws.hosts.items) |h| h.destroy();
         ws.hosts.deinit(ws.gpa);
@@ -6586,7 +6661,7 @@ pub const Workspace = struct {
         h.last_focus = null;
         previous.terminal_focused = false;
         previous.sendPresence(true);
-        previous.local.leave(previous);
+        if (ws.panes.find(@import("panes.zig").Target.current(previous.host.?)) == null) previous.local.leave(previous);
         next.term_rows = previous.term_rows;
         next.term_cols = previous.term_cols;
         next.cell_px_w = previous.cell_px_w;
@@ -6717,6 +6792,7 @@ pub fn run(
         }
 
         try first.begin(&loop);
+        workspace_file.resumeLayout(app);
         const animation_thread = try std.Thread.spawn(.{}, animationThread, .{ &ws, &loop });
         defer {
             ws.ticker.store(null, .release);
@@ -6747,7 +6823,7 @@ pub fn run(
         while (!app.should_quit) {
             const event = try loop.nextEvent();
             app.composer_edited = false;
-            var edit_rows = if (event == .key_press and app.paste_collect == null and ws.connecting.items.len == 0)
+            var edit_rows = if (event == .key_press and app.paste_collect == null and ws.connecting.items.len == 0 and !ws.panes.active())
                 drawing.editRows(app, &vx)
             else
                 0;
@@ -6772,12 +6848,14 @@ pub fn run(
                     } else app.setNotice("{s} offline · /host {s} to retry", .{ h.name(), h.name() });
                 };
             }
+            ws.saved.finish(app);
             if (ws.focus != null) {
                 edit_rows = 0;
                 app = ws.activate(app);
                 try loop.postEvent(.daemon_ready);
             }
 
+            pane_ui.reconcile(app);
             if (app.refresh_requested) {
                 app.refresh_requested = false;
                 vx.queueRefresh();
@@ -6867,12 +6945,13 @@ pub fn run(
             try updateTerminalWorkingDirectory(app, writer);
             try updateTerminalProgress(app, writer);
             try flushTerminalNotification(app, writer, frame_arena.allocator());
-            if (!app.composer_edited or !try drawing.renderEdit(app, &vx, writer, edit_rows)) {
+            if (ws.panes.active() or !app.composer_edited or !try drawing.renderEdit(app, &vx, writer, edit_rows)) {
                 try draw(app, &vx, frame_arena.allocator());
                 try vx.render(writer);
                 screenshot.takePending(app, &vx.screen);
                 if (app.kitty_graphics) shell_tab.showImages(app, writer, frame_arena.allocator()) catch {};
                 if (app.kitty_graphics) app.showTranscriptImages(writer, frame_arena.allocator()) catch {};
+                app.pane_images = null;
             }
             if (app.bell_pending) {
                 app.bell_pending = false;
@@ -6887,6 +6966,7 @@ pub fn run(
             if (app.host.?.env.get(attach.remote_env)) |host| try environ.put(attach.remote_env, host) else _ = environ.swapRemove(attach.remote_env);
         }
     }
+    workspace_file.saveLayout(app);
     ws.saved.save(app) catch |err| try eprint(io, "marlin: workspace not saved ({t})\n", .{err});
     if (reboot_out) |ro| {
         ro.* = .{ .request = app.reboot_request, .sid = app.view.sid };

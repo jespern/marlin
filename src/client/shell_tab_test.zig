@@ -723,7 +723,7 @@ test "local shell cursor and mouse reports start below the conversation" {
     defer vx.deinit(gpa, &output.writer);
     try vx.resize(gpa, &output.writer, .{ .rows = 25, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
     try tui.draw(app, &vx, h.arena.allocator());
-    const top = app.local.screen_top;
+    const top = state.screen_top;
     try std.testing.expect(top > app.tabBarRows());
     try std.testing.expectEqual(top, vx.screen.cursor.row);
     try std.testing.expectEqualStrings("$", vx.window().readCell(0, top).?.char.grapheme);

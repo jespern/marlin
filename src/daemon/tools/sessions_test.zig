@@ -6,10 +6,10 @@ fn b(seq: u64, body: block.Body) block.Block {
     return .{ .id = seq, .session_id = 1, .turn_id = 1, .seq = seq, .ts = 0, .body = body };
 }
 
-test "the four tools are known by name, and only they" {
+test "the session tools are known by name, and only they" {
     for (sessions.names) |name| try std.testing.expect(sessions.isTool(name));
     try std.testing.expect(!sessions.isTool("bash"));
-    try std.testing.expectEqual(@as(usize, 4), sessions.specs.len);
+    try std.testing.expectEqual(sessions.names.len, sessions.specs.len);
     for (sessions.specs) |spec| {
         const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, spec.schema, .{});
         parsed.deinit();

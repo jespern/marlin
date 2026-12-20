@@ -143,6 +143,7 @@ Inside the TUI:
 | `Ctrl+S`, `/top` | live work tree and session switcher |
 | `/host <ssh-host>`, `/host local` | open or focus a machine in this window |
 | `/go [filter]`, Ctrl+Shift+P | find a host, project, session, local shell or command |
+| `/vsplit`, `/split` | [split right or below](docs/USING.md#split-panes) with an agent or shell. Esc then Ctrl+W for pane keys |
 | `/workspace save <name>`, `/workspace open <name>` | save or restore a group of hosts |
 | `/search <query>` | search transcripts on this host. Add `--all` before the query for all connected hosts |
 | `/cwd <path>` | change the session's directory |

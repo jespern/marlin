@@ -728,6 +728,7 @@ pub fn sendInputOn(app: *App, conn: *@import("attach.zig").Conn, state: *ShellSt
 /// After each frame: show the focused shell's Kitty images over their rows
 /// (or the full-screen grid), and drop what is no longer shown or stored.
 pub fn showImages(app: *App, writer: *std.Io.Writer, arena: std.mem.Allocator) !void {
+    if (app.pane_images) |batch| return app.shell_images.update(app.gpa, writer, batch.shell);
     const covered = app.imagesCovered() or app.viewedImage() != null;
     const wants = if (covered) &.{} else try imageWants(app, arena);
     try app.shell_images.update(app.gpa, writer, wants);

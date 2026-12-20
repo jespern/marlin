@@ -180,6 +180,54 @@ Names accept letters, digits, hyphens and underscores. Layouts live in
 `$XDG_STATE_HOME/marlin/workspaces` (normally under `~/.local/state`).
 Plain `marlin` still starts in the current project.
 
+## Split panes
+
+Use `/vsplit` for a new session on the right or `/split` for one below.
+Each new session inherits the focused session's host, directory, model and
+effort. Repeat inside any pane to subdivide it.
+
+| Command | Result |
+|---|---|
+| `/vsplit robin` | Show an existing session by unique title or directory name across connected hosts |
+| `/vsplit !` | Start a persistent shell on the machine running the TUI |
+| `/split !!` | Start a shell in a new session on the focused host |
+| `/split !! zig build` | Run a build there and keep its output in that session |
+| `/split ! make test` | Run a local command and keep its output visible until Enter |
+| `/zoom`, `/only` | Toggle full size, or remove all other panes from the layout |
+
+Press Esc for normal mode, then Ctrl+W and one key. In a live shell use
+the shell prefix followed by `w` and the same key. With the default prefix,
+Ctrl+B `w h` moves left while Ctrl+W still reaches the program in the shell.
+
+| Key | Action |
+|---|---|
+| `v` / `s` | Split right / below |
+| `h j k l` | Focus left, down, up or right |
+| `w` / `p` | Cycle / previous focus |
+| `H J K L` | Move to the corresponding outer edge |
+| `x` | Exchange with the next pane |
+| `<` / `>` / `+` / `-` | Narrow, widen, grow taller or grow shorter |
+| `=` | Equalise rows and columns |
+| `z` | Zoom or restore the focused pane |
+| `c` / `o` | Close this view / keep only this view |
+
+The `▌` in the status line marks keyboard focus. Click a pane to focus it,
+drag a divider to resize, or scroll under the pointer without moving focus.
+Choosing an already visible tab focuses it. Other tabs replace the focused
+pane. Closing a pane leaves its session or shell running. Ctrl+W in insert
+mode still deletes a word or archives an empty session, as does Ctrl+D
+on an empty prompt.
+
+A small terminal temporarily shows just the focused pane. Clean detach and
+reboot save the layout on this client for the same starting host and session.
+Use `/workspace save day` to keep a named layout. Restore reattaches surviving
+shells and never reruns a command. If a session or shell is gone, the layout
+can fall back to one pane.
+
+When asked, agents can use `show_pane` to display another existing session
+on the same host. The foreground TUI keeps keyboard focus. The tool accepts
+a session handle and has no shell execution or keystroke capability.
+
 ## Shells
 
 | Type in the TUI | Where it runs | Where output goes |
@@ -198,7 +246,8 @@ both shortcuts start in the session directory. Existing shortcuts such as
 `!rb` and `!c` still work. Use a space after `!` to run a command with the
 same name as a shortcut.
 
-Both `!` and `!!` show the prompt below the conversation. As shell
+In a single pane, `!` and `!!` show the prompt below the conversation.
+A separate local shell pane uses its full area for the shell. As shell
 output grows, earlier messages scroll out of view. Full-screen programs
 like Vim take the whole terminal area. Local shells keep their own tab
 and scrollback. Their output stays on the TUI machine and never enters

@@ -1871,7 +1871,7 @@ pub fn toolAllowed(opts: RunOpts, spec: *const tools_registry.Spec) bool {
         if (opts.on_agent_tool == null) return false;
         // Messaging changes another session: not from plan mode or a
         // read-only child, which may still look.
-        const sends = std.mem.eql(u8, spec.name, sessions_tool.message_name);
+        const sends = std.mem.eql(u8, spec.name, sessions_tool.message_name) or std.mem.eql(u8, spec.name, sessions_tool.pane_name);
         return !(sends and (opts.tool_profile == .plan or opts.tool_profile == .read_only));
     }
     // Asking needs a human on the other end: a headless or child session has

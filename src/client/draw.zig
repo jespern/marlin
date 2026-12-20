@@ -327,6 +327,10 @@ pub const shortcut_help_rows = [_]ShortcutHelpRow{
     .{ .key = "u / Ctrl+R", .description = "undo / redo (normal mode)" },
     .{ .key = "s S C Y o O r ~", .description = "vim synonyms, open line, replace, case" },
     .{ .key = "p", .description = "paste the yank register" },
+    .{ .description = "PANES · Ctrl+W in normal mode or shell prefix then w", .heading = true },
+    .{ .key = "v s · h j k l", .description = "split right or below · focus by direction" },
+    .{ .key = "w p · H J K L · x", .description = "cycle or previous · move to edge · exchange" },
+    .{ .key = "< > + - = · z c o", .description = "resize, equalize · zoom, close, keep only" },
     .{ .description = "COPY MODE", .heading = true },
     .{ .key = "v", .description = "enter copy mode (cursor over transcript)" },
     .{ .key = "hjkl w b 0 $ g G", .description = "move the cursor" },
@@ -340,7 +344,7 @@ pub const shortcut_help_rows = [_]ShortcutHelpRow{
     .{ .key = "↑ / Ctrl+X (queued)", .description = "edit / cancel the newest queued message" },
     .{ .key = "Ctrl+N", .description = "create a new session" },
     .{ .key = "Ctrl+S", .description = "open the live session and process tree" },
-    .{ .key = "Ctrl+W (empty)", .description = "archive the current session" },
+    .{ .key = "Ctrl+W/D (empty insert)", .description = "archive the current session" },
     .{ .key = "␣text", .description = "leading space sends a /… or !… message verbatim" },
     .{ .key = "Ctrl+L", .description = "redraw and return to bottom" },
     .{ .key = "Ctrl+T", .description = "toggle tool transcript" },
@@ -997,8 +1001,120 @@ pub fn drawShellContext(app: *App, win: vaxis.Window, arena: std.mem.Allocator, 
     return top + @as(u16, @intCast(lines.len() - first)) + gap;
 }
 
+const panes = @import("panes.zig");
+const pane_ui = @import("pane_ui.zig");
+const Want = @import("shell_images.zig").Want;
+
 pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
     const win = vx.window();
+    app.pane_images = null;
+    app.pane_rect = null;
+    if (app.host) |h| {
+        const t = &h.workspace.panes;
+        if (t.active() and !app.web_view and app.top_view == null and app.image_view_len == 0 and !app.screensaver_active and app.picker == null and !app.shortcut_help and app.ui_animation == null and app.council_detail_name.items.len == 0) {
+            const top: u16 = @intCast(app.tabBarRows());
+            const area = panes.Rect{ .w = win.width, .h = win.height -| top, .y = top };
+            t.layout(area);
+            win.clear();
+            var images: std.ArrayList(Want) = .empty;
+            var graphics: std.ArrayList(Want) = .empty;
+            var animating = false;
+            // The focused window paints last. Only it owns the hardware
+            // cursor and its hit regions must survive until the next event.
+            for (0..t.nodes.items.len + 1) |pass| {
+                const last = pass == t.nodes.items.len;
+                const i = if (last) t.focus else pass;
+                if (!last and i == t.focus) continue;
+                const node = t.at(i);
+                const r = t.visible(i, area) orelse continue;
+                const target = node.target orelse {
+                    const d = node.divider;
+                    win.child(.{ .x_off = d.x, .y_off = d.y, .width = d.w, .height = d.h }).fill(.{ .char = .{ .grapheme = if (node.split.?.axis == .columns) "│" else "─", .width = 1 }, .style = Palette.status_muted });
+                    continue;
+                };
+                const a = &target.host.app;
+                const scope = if (!last) pane_ui.Scope.enter(a, if (target.local != null) a.view.sid else target.sid) orelse continue else null;
+                defer if (scope) |s| s.leave();
+                const scroll = a.local.scroll_mode;
+                defer a.local.scroll_mode = scroll;
+                if (!last) if (target.local) |request| {
+                    const state = if (scope.?.local != null and scope.?.local.?.request_id == request) scope.?.local.? else a.local.byRequest(request) orelse continue;
+                    a.local.state = state;
+                    a.local.scroll_mode = state.local_scroll;
+                };
+                const show = a.show_tab_bar;
+                const pacing = a.stream_pacing;
+                const prefix = a.shell_prefix_pending;
+                const notice = a.notice;
+                const hover = a.hover_mouse;
+                defer {
+                    a.show_tab_bar = show;
+                    a.stream_pacing = pacing;
+                    a.shell_prefix_pending = prefix;
+                    if (!last) {
+                        a.hover_mouse = hover;
+                        a.notice.deinit(a.gpa);
+                        a.notice = notice;
+                    }
+                }
+                if (!last) {
+                    a.notice = .empty;
+                    a.shell_prefix_pending = false;
+                    a.hover_mouse = null;
+                    a.stream_pacing = false;
+                }
+                a.show_tab_bar = false;
+                a.term_cols = r.w;
+                a.term_rows = r.h;
+                a.cell_px_w = app.cell_px_w;
+                a.cell_px_h = app.cell_px_h;
+                const child = win.child(.{ .x_off = r.x, .y_off = r.y, .width = r.w, .height = r.h });
+                if (last) {
+                    app.pane_rect = r;
+                    win.hideCursor();
+                }
+                try drawBody(a, child, arena);
+                if (r.h > 0 and r.w > 0) {
+                    _ = child.printSegment(.{ .text = if (last) "▌" else "│", .style = if (last) Palette.prompt_mark else Palette.status_muted }, .{ .row_offset = r.h - 1, .wrap = .none });
+                }
+                animating = animating or a.needsAnimationTick();
+                if (app.kitty_graphics and !a.imagesCovered()) {
+                    const start = images.items.len;
+                    try a.collectTranscriptImages(arena, &images);
+                    for (images.items[start..]) |*want| {
+                        want.row += r.y;
+                        want.col += r.x;
+                    }
+                    for (try shell_tab.imageWants(a, arena)) |want| {
+                        var shifted = want;
+                        shifted.row += r.y;
+                        shifted.col += r.x;
+                        try graphics.append(arena, shifted);
+                    }
+                }
+            }
+            app.animation_active.store(animating, .release);
+            if (app.view.delta.items.len == 0) app.stream_pacing_active.store(false, .release);
+            if (app.kitty_graphics) app.pane_images = .{ .transcript = images.items, .shell = graphics.items };
+            if (app.show_tab_bar and win.height >= top and win.width >= 20) try drawTabBar(app, win, arena);
+            if (app.pane_prefix) paneHint(win);
+            return;
+        }
+    }
+    app.term_cols = win.width;
+    app.term_rows = win.height;
+    try drawBody(app, win, arena);
+    if (app.pane_prefix) paneHint(win);
+}
+
+fn paneHint(win: vaxis.Window) void {
+    if (win.height == 0) return;
+    const bar = win.child(.{ .y_off = win.height - 1, .height = 1 });
+    bar.fill(.{ .style = Palette.status_bar });
+    _ = bar.printSegment(.{ .text = " v right · s below · hjkl focus · w cycle · z zoom · c close · o only", .style = Palette.status_approval }, .{ .wrap = .none });
+}
+
+fn drawBody(app: *App, win: vaxis.Window, arena: std.mem.Allocator) !void {
     win.clear();
     app.tab_hits.clearRetainingCapacity();
     app.ctx_hit = null;
@@ -1465,7 +1581,7 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
     if (app.shell_prefix_pending and shell_tab.active(app)) {
         _ = status_win.print(&.{
             .{ .text = " shell ▸ ", .style = Palette.status_approval },
-            .{ .text = "1-9 tab · n/p next/prev · c new session · l local shell · [ normal mode · : command · prefix again sends it", .style = Palette.status_bar },
+            .{ .text = "w panes · 1-9 tab · n/p next/prev · c new session · l local shell · [ normal mode · : command · prefix again sends it", .style = Palette.status_bar },
         }, .{ .wrap = .none });
         return;
     }
@@ -1601,6 +1717,12 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
     var status_n: usize = 0;
     status_segments[status_n] = .{ .text = " ", .style = Palette.status_bar };
     status_n += 1;
+    if (app.host) |owner| if (owner.workspace.panes.active()) {
+        const label = tabLabel(app, app.sessionSummary(app.view.sid));
+        const end = hardCellBreak(label, 0, @min(w / 4, 16));
+        status_segments[status_n] = .{ .text = try std.fmt.allocPrint(arena, "{s} · ", .{label[0..end]}), .style = Palette.status_model };
+        status_n += 1;
+    };
     status_segments[status_n] = .{ .text = state_txt, .style = state_style };
     status_n += 1;
     if (app.meditating) {

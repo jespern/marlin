@@ -205,6 +205,8 @@ test {
     _ = @import("client/starfield_test.zig");
     _ = @import("client/strings_test.zig");
     _ = @import("client/tui_test.zig");
+    _ = @import("client/panes_test.zig");
+    _ = @import("client/pane_ui_test.zig");
     _ = @import("daemon/git_status_test.zig");
     _ = @import("daemon/daemon_test.zig");
     _ = @import("client/session_view_test.zig");

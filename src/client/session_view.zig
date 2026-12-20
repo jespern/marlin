@@ -129,6 +129,7 @@ pub fn deinitPlan(gpa: std.mem.Allocator, items: *std.ArrayList(PlanItemOwned)) 
 pub const SessionView = struct {
     profile_ticket: ?[32]u8 = null,
     sid: u64,
+    pane_live: bool = false,
     editor: Editor,
     /// Images staged for this session's draft. They belong to the draft, not
     /// the client: switching tabs must not carry them into another session.
