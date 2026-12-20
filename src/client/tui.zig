@@ -2391,7 +2391,6 @@ pub const App = struct {
     /// True when a modal or full-screen overlay covers the transcript/shell,
     /// so Kitty graphics placements must be hidden and ignored for mouse clicks.
     pub fn imagesCovered(self: *const App) bool {
-        if (self.local.state != null) return true;
         if (self.picker != null or self.top_view != null or self.shortcut_help or
             self.council_detail_name.items.len > 0 or self.screensaver_active or self.web_view)
             return true;

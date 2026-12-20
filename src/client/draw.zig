@@ -947,6 +947,56 @@ pub fn renderEdit(app: *App, vx: *vaxis.Vaxis, writer: *std.Io.Writer, rows: u16
     return true;
 }
 
+fn drawTranscriptRow(app: *App, win: vaxis.Window, row: u16, ln: Line) void {
+    if (ln.image) |image| app.image_rows.append(app.gpa, .{ .image = image, .screen_row = row }) catch {};
+    const w = win.width;
+    if (ln.fill_style) |fill_style| {
+        const fill_start = @min(ln.fill_start, w);
+        const fill_width = @min(ln.fill_width orelse (w -| fill_start), w -| fill_start);
+        const row_win = win.child(.{
+            .x_off = @intCast(fill_start),
+            .y_off = row,
+            .height = 1,
+            .width = fill_width,
+        });
+        row_win.fill(.{ .style = fill_style });
+    }
+    var segs_buf: [3]vaxis.Segment = undefined;
+    var n: usize = 0;
+    segs_buf[n] = .{ .text = ln.text, .style = ln.style };
+    n += 1;
+    if (ln.text2.len > 0) {
+        segs_buf[n] = .{ .text = ln.text2, .style = ln.style2 };
+        n += 1;
+    }
+    if (ln.text3.len > 0) {
+        segs_buf[n] = .{ .text = ln.text3, .style = ln.style3 };
+        n += 1;
+    }
+    _ = win.print(segs_buf[0..n], .{
+        .row_offset = row,
+        .wrap = .none,
+    });
+    applyLineSyntax(win, row, ln);
+    applyLineLinks(win, row, ln);
+}
+
+/// Paint only the tail that fits above the local PTY. Its input, output and
+/// viewport stay independent of the session and its saved reading position.
+pub fn drawShellContext(app: *App, win: vaxis.Window, arena: std.mem.Allocator, room: u16) !u16 {
+    const top: u16 = @intCast(app.tabBarRows());
+    if (room == 0) return top;
+    var transcript = transcriptView(app);
+    const lines = try layout_mod.layoutView(arena, app.gpa, &transcript, win.width);
+    const last = lines.last() orelse return top;
+    const gap: u16 = @intFromBool(!layout_mod.isPlainBlank(last));
+    const first = lines.len() -| (room - gap);
+    for (first..lines.len(), 0..) |index, row| {
+        drawTranscriptRow(app, win, @intCast(top + row), lines.at(index));
+    }
+    return top + @as(u16, @intCast(lines.len() - first)) + gap;
+}
+
 pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
     const win = vx.window();
     win.clear();
@@ -1232,41 +1282,12 @@ pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
     for (visible.items, 0..) |display, row| {
         const ln = display.line;
         const abs_line = display.abs_line;
-        if (ln.image) |image| app.image_rows.append(app.gpa, .{ .image = image, .screen_row = @intCast(top_rows + row) }) catch {};
         if (app.hover_mouse) |mouse| {
             if (mouse.row == top_rows + row and mouse.col >= 0 and mouse.col < w and
                 !app.view.sel_dragging)
                 hovered_timestamp = ln.timestamp_ms;
         }
-        if (ln.fill_style) |fill_style| {
-            const fill_start = @min(ln.fill_start, w);
-            const fill_width = @min(ln.fill_width orelse (w -| fill_start), w -| fill_start);
-            const row_win = win.child(.{
-                .x_off = @intCast(fill_start),
-                .y_off = @intCast(top_rows + row),
-                .height = 1,
-                .width = fill_width,
-            });
-            row_win.fill(.{ .style = fill_style });
-        }
-        var segs_buf: [3]vaxis.Segment = undefined;
-        var n: usize = 0;
-        segs_buf[n] = .{ .text = ln.text, .style = ln.style };
-        n += 1;
-        if (ln.text2.len > 0) {
-            segs_buf[n] = .{ .text = ln.text2, .style = ln.style2 };
-            n += 1;
-        }
-        if (ln.text3.len > 0) {
-            segs_buf[n] = .{ .text = ln.text3, .style = ln.style3 };
-            n += 1;
-        }
-        _ = win.print(segs_buf[0..n], .{
-            .row_offset = @intCast(top_rows + row),
-            .wrap = .none,
-        });
-        applyLineSyntax(win, @intCast(top_rows + row), ln);
-        applyLineLinks(win, @intCast(top_rows + row), ln);
+        drawTranscriptRow(app, win, @intCast(top_rows + row), ln);
         if (display.selectable and app.search.highlight_line == abs_line) {
             var col: usize = 0;
             const width = @min(lineWidth(win, ln), @as(usize, w));

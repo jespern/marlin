@@ -138,6 +138,21 @@ pub const Emulator = struct {
         }));
     }
 
+    /// Leave space for the conversation above a short prompt. Once the
+    /// terminal has scrollback, the entire viewport belongs to the PTY.
+    pub fn inlineRows(self: *const Emulator) u16 {
+        const screen = self.terminal.screens.active;
+        var shown = self.rows();
+        if (self.onAlternateScreen() or screen.pages.total_rows > shown) return shown;
+        var it = screen.pages.rowIterator(.left_up, .{ .active = .{} }, null);
+        while (shown > screen.cursor.y + 1) {
+            const pin = it.next() orelse break;
+            if (!vt.Cell.isEmptyAll(pin.cells(.all))) break;
+            shown -= 1;
+        }
+        return shown;
+    }
+
     pub fn cols(self: *const Emulator) u16 {
         return self.terminal.cols;
     }

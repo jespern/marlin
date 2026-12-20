@@ -198,6 +198,12 @@ both shortcuts start in the session directory. Existing shortcuts such as
 `!rb` and `!c` still work. Use a space after `!` to run a command with the
 same name as a shortcut.
 
+Both `!` and `!!` show the prompt below the conversation. As shell
+output grows, earlier messages scroll out of view. Full-screen programs
+like Vim take the whole terminal area. Local shells keep their own tab
+and scrollback. Their output stays on the TUI machine and never enters
+the agent transcript.
+
 A yellow `●` beside a shell tab means a foreground command is running.
 It stays visible when you switch tabs and clears when the prompt returns.
 Marlin uses command markers from the shell when available. Otherwise it

@@ -3258,7 +3258,7 @@ pub const LineView = struct {
     }
 };
 
-fn isPlainBlank(line: Line) bool {
+pub fn isPlainBlank(line: Line) bool {
     return line.text.len == 0 and line.text2.len == 0 and line.text3.len == 0 and line.fill_style == null;
 }
 

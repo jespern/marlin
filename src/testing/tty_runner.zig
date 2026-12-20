@@ -872,10 +872,17 @@ fn scenarioLocalShellTabs(ctx: *const Context) !void {
         const term = try sb.spawnMarlin(&.{}, default_cols, default_rows);
         defer term.destroy();
         try term.waitForText("testing", default_timeout_ms);
+        try term.sendText("!! echo BEFORE_LOCAL_SHELL\r");
+        try term.waitForAll(&.{ "BEFORE_LOCAL_SHELL", "exited 0", "local/testing" }, default_timeout_ms);
+        try term.sendText("! echo LOCAL_ONESHOT\r");
+        try term.waitForAll(&.{ "BEFORE_LOCAL_SHELL", "LOCAL_ONESHOT", "press Enter to return" }, default_timeout_ms);
+        try term.sendKey(.enter, .{});
+        try term.waitForText("local/testing", default_timeout_ms);
+        try term.waitForAbsent("LOCAL_ONESHOT", default_timeout_ms);
         try term.sendText("!\r");
         try term.waitForText("local shell", default_timeout_ms);
         try term.sendText("kept=eleven; echo FIRST-$kept\r");
-        try term.waitForText("FIRST-eleven", default_timeout_ms);
+        try term.waitForAll(&.{ "BEFORE_LOCAL_SHELL", "FIRST-eleven", "local shell" }, default_timeout_ms);
         try term.waitForAbsent("●", default_timeout_ms);
         try term.sendText("cat\r");
         try term.waitForRowContains(0, "●", default_timeout_ms);
@@ -902,7 +909,7 @@ fn scenarioLocalShellTabs(ctx: *const Context) !void {
     const term = try sb.spawnMarlin(&.{"attach"}, default_cols, default_rows);
     defer term.destroy();
     try term.waitForRowContains(0, "$ ⌂3 ", default_timeout_ms);
-    try term.waitForText("FIRST-eleven", default_timeout_ms);
+    try term.waitForAll(&.{ "BEFORE_LOCAL_SHELL", "FIRST-eleven" }, default_timeout_ms);
     try term.sendText("echo RESTORED-$kept\r");
     try term.waitForText("RESTORED-eleven", default_timeout_ms);
     try term.sendKey(.key_d, .{ .ctrl = true });

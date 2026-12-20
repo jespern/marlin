@@ -163,3 +163,24 @@ test "mouse reports go to programs that track the mouse, in their format" {
     try emulator.encodeMouse(&out.writer, .{ .col = 0, .row = 0, .button = .wheel_up, .mods = .{}, .type = .press }, 0, 0, 0, 0);
     try std.testing.expectEqualStrings("\x1b[<64;1;1M", out.written());
 }
+
+test "an inline terminal leaves room above the prompt until content fills the screen" {
+    const gpa = std.testing.allocator;
+    var threaded: std.Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    const em = try Emulator.create(gpa, threaded.io(), 20, 6);
+    defer em.destroy();
+    em.feed("$ ");
+    try std.testing.expectEqual(1, em.inlineRows());
+    em.feed("\r\n\r\nlast\x1b[H");
+    try std.testing.expectEqual(3, em.inlineRows());
+    em.feed("\x1b[?1049h");
+    try std.testing.expectEqual(6, em.inlineRows());
+    em.feed("\x1b[?1049l");
+    try std.testing.expectEqual(3, em.inlineRows());
+    try em.resize(30, 8);
+    try std.testing.expectEqual(3, em.inlineRows());
+    em.feed("\x1b[8;1H\r\n");
+    em.scroll(-1);
+    try std.testing.expectEqual(8, em.inlineRows());
+}

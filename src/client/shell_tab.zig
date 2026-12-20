@@ -735,6 +735,8 @@ pub fn showImages(app: *App, writer: *std.Io.Writer, arena: std.mem.Allocator) !
 }
 
 pub fn imageWants(app: *App, arena: std.mem.Allocator) ![]const shell_images.Want {
+    // A local shell can show transcript images above it, but covers the session PTY.
+    if (app.local.state != null) return &.{};
     const state = live(app) orelse return &.{};
     const emulator = state.emulator.?;
     const t = &emulator.terminal;

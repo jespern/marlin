@@ -696,3 +696,44 @@ test "a bracketed paste reaches the shell as one paste" {
     try std.testing.expect(std.mem.indexOf(u8, bytes, "a") != null);
     try std.testing.expect(std.mem.indexOf(u8, bytes, "b") != null);
 }
+
+test "local shell cursor and mouse reports start below the conversation" {
+    const gpa = std.testing.allocator;
+    var h: Harness = undefined;
+    h.init(true);
+    defer h.deinit();
+    const app = &h.app;
+    app.pushBlock(.assistant_msg, "previous reply", "", .ok);
+    app.view.scroll_up = 3;
+    app.local.conn = &h.conn;
+    app.local.open(app);
+    const open = (try h.sent())[0].shell_open;
+    const state = app.local.state.?;
+    state.shell_id = 5;
+    state.attached = true;
+    const em = try @import("shell_term.zig").Emulator.create(gpa, app.io, open.cols, open.rows);
+    state.emulator = em;
+    em.feed("\x1b[?1000h\x1b[?1006h$ ");
+
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    var output: std.Io.Writer.Allocating = .init(gpa);
+    defer output.deinit();
+    var vx = try vaxis.init(app.io, gpa, &env, .{});
+    defer vx.deinit(gpa, &output.writer);
+    try vx.resize(gpa, &output.writer, .{ .rows = 25, .cols = 80, .x_pixel = 0, .y_pixel = 0 });
+    try tui.draw(app, &vx, h.arena.allocator());
+    const top = app.local.screen_top;
+    try std.testing.expect(top > app.tabBarRows());
+    try std.testing.expectEqual(top, vx.screen.cursor.row);
+    try std.testing.expectEqualStrings("$", vx.window().readCell(0, top).?.char.grapheme);
+    try std.testing.expectEqual(3, app.view.scroll_up);
+
+    var click = vaxis.Mouse{ .col = 4, .row = @intCast(top - 1), .button = .left, .mods = .{}, .type = .press };
+    app.local.mouse(app, click);
+    click.row = @intCast(top);
+    app.local.mouse(app, click);
+    const sent = try h.sent();
+    try std.testing.expectEqual(1, sent.len);
+    try std.testing.expectEqualStrings("\x1b[<0;5;1M", try decodedInput(h.arena.allocator(), sent[0]));
+}

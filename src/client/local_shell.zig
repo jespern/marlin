@@ -28,6 +28,8 @@ pub const Tabs = struct {
     cancel: attach.ConnectCancel = .{},
     discovering: bool = false,
     scroll_mode: bool = false,
+    screen_top: u16 = 0,
+    screen_height: u16 = 0,
 
     /// Discover surviving tabs without starting a local daemon just because
     /// the user attached to a remote one. Neither path blocks the UI.
@@ -423,8 +425,8 @@ pub const Tabs = struct {
 
     pub fn mouse(self: *Tabs, app: *App, m: vaxis.Mouse) void {
         const em = self.state.?.live() orelse return;
-        const row = @as(i32, m.row) - @as(i32, @intCast(app.tabBarRows()));
-        if (row < 0 or row >= em.rows() or m.col < 0 or m.col >= em.cols()) return;
+        const row = @as(i32, m.row) - self.screen_top;
+        if (row < 0 or row >= self.screen_height or m.col < 0 or m.col >= em.cols()) return;
         if (em.tracksMouse() and !self.scroll_mode and !self.state.?.finished) {
             const grid = shell.gridSize(app, 0);
             var out: std.Io.Writer.Allocating = .init(app.gpa);
@@ -448,14 +450,17 @@ pub const Tabs = struct {
             .{ .text = "  ", .style = Palette.status_bar },
             .{ .text = cwd, .style = Palette.status_bar },
         }, .{ .wrap = .none });
-        const em = state.live() orelse return win.hideCursor();
-        if (!state.finished and (grid.cols != state.sent_cols or grid.rows != state.sent_rows)) {
+        const live = state.live();
+        if (live) |em| if (!state.finished and (grid.cols != state.sent_cols or grid.rows != state.sent_rows)) {
             try em.resize(grid.cols, grid.rows);
             self.conn.?.send(.{ .shell_resize = .{ .shell_id = state.shell_id.?, .cols = grid.cols, .rows = grid.rows, .cell_width = grid.cell_width, .cell_height = grid.cell_height } }) catch return;
             state.sent_cols = grid.cols;
             state.sent_rows = grid.rows;
-        }
-        try em.draw(arena, win.child(.{ .y_off = @intCast(app.tabBarRows()), .height = grid.rows }));
+        };
+        self.screen_height = if (live) |em| @min(em.inlineRows(), grid.rows) else 1;
+        self.screen_top = try @import("draw.zig").drawShellContext(app, win, arena, grid.rows - self.screen_height);
+        const em = live orelse return win.hideCursor();
+        try em.draw(arena, win.child(.{ .y_off = self.screen_top, .height = self.screen_height }));
         if (self.scroll_mode or state.finished) win.hideCursor();
     }
 };

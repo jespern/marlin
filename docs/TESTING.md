@@ -501,6 +501,11 @@ until a second terminal sees completion, and checks the original draft,
 reading position and result. This simulates the transport loss of a
 sleeping laptop. It does not suspend the OS or contact a remote machine.
 
+`zig build tty-test -- --filter 11_local` checks that the conversation
+stays visible above a local command and an interactive shell, including
+after reattachment. It also checks that local output stays out of the
+session transcript.
+
 `zig build tty-test -- --filter 12_remote` runs the TUI with separate
 local and remote stores. A test SSH executable starts the real Marlin
 pipe transport. The test checks command routing, clipboard bytes,

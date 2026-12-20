@@ -1828,10 +1828,12 @@ lifecycle.
   paths resolve against the session's current cwd. The daemon requires an
   existing directory, canonicalizes it, and broadcasts the new value. Native
   turns and guest turns use that value on their next start/resume.
-  `! <command>` runs through the TUI machine's `$SHELL -c` with inherited
-  stdio. The TUI leaves the alternate screen and reattaches after the
-  command. Bare `!` opens a standalone local shell tab. Both use the
-  session directory locally or the TUI's launch directory over `--remote`.
+  Bare `!` opens a persistent local shell tab. `! <command>` runs one
+  command through the same local daemon. Both use the session directory
+  locally or the TUI's launch directory over `--remote`. The TUI draws
+  the conversation above the occupied terminal rows without changing the
+  PTY size or the session's reading position. Full-screen programs and
+  shells with scrollback use the full grid.
   `!!` and `!! <command>` use the session daemon and record a transcript.
 
   The [local tab client](../src/client/local_shell.zig) probes the Unix
