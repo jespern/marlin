@@ -41,7 +41,10 @@ Without a selection, Enter uses the typed path.
 
 Agent tabs use the last directory name, so a session in `/work/marlin`
 shows `marlin`. Use `/rename <name>` to give a tab a lasting name.
-Prompt-based titles remain searchable in `/sessions`. As tabs fill the row,
+Prompt-based titles remain searchable in `/sessions`. The blue background
+marks the selected tab. Shell tabs have a `$` prefix. A blue dot means work
+is running, a check mark means it finished in the background, and a yellow
+`!` means approval is needed. As tabs fill the row,
 Marlin shortens the longest labels first and reduces padding. Even when
 only activity markers fit, each one is clickable. If there are more tabs
 than columns, the strip keeps the focused tab in view.

@@ -28,7 +28,11 @@ pub const Palette = struct {
     pub const command_bg: vaxis.Color = .{ .rgb = .{ 0x2d, 0x30, 0x35 } };
     pub const tab_bar: vaxis.Style = .{ .bg = status_bg, .fg = .{ .index = 8 } };
     pub const tab_inactive: vaxis.Style = .{ .bg = command_bg, .fg = .{ .index = 7 } };
-    pub const tab_active: vaxis.Style = .{ .bg = prompt_bg, .fg = .{ .index = 7 }, .bold = true };
+    pub const tab_label: vaxis.Style = .{ .bg = status_bg, .fg = .{ .rgb = .{ 0xb8, 0xc1, 0xca } } };
+    pub const tab_index: vaxis.Color = .{ .rgb = .{ 0x81, 0x8d, 0x99 } };
+    pub const tab_active: vaxis.Style = .{ .bg = .{ .rgb = .{ 0x3b, 0x52, 0x69 } }, .fg = prompt_text.fg, .bold = true };
+    pub const tab_active_index: vaxis.Color = .{ .rgb = .{ 0xb6, 0xdc, 0xff } };
+    pub const tab_running: vaxis.Color = .{ .rgb = .{ 0x83, 0xca, 0xef } };
     pub const tab_overflow: vaxis.Style = .{ .bg = status_bg, .fg = .{ .index = 8 }, .dim = true };
     pub const command_menu: vaxis.Style = .{ .bg = command_bg, .fg = .{ .index = 7 } };
     pub const command_name: vaxis.Style = .{ .bg = command_bg, .fg = .{ .index = 6 }, .bold = true };

@@ -1528,7 +1528,9 @@ session is running, so both status and project follow in-app tab switches. Agent
 tabs show the cwd basename unless `/rename` set an explicit title. The daemon
 includes the stored `title_locked` flag in session lists and updates so the
 client can distinguish explicit names from prompt-derived session titles.
-Child activity rolls up to the root. The strip caps the longest labels first,
+Child activity rolls up to the root. Labeled tabs reserve a status cell
+even while idle so a state change leaves each click target in place.
+The strip caps the longest labels first,
 removes padding as space tightens and keeps a clickable activity marker per
 tab down to one column each. Only then does overflow follow the focused tab.
 `/sessions` remains the fuzzy complete hierarchy picker showing title,

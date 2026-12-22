@@ -919,7 +919,7 @@ fn scenarioLocalShellTabs(ctx: *const Context) !void {
         });
         try term.sendText("! make install\r");
         try term.waitForAll(&.{ "BEFORE_LOCAL_SHELL", "INSTALL_READY" }, default_timeout_ms);
-        try term.waitForRowContains(0, "❯ 1 work ●", default_timeout_ms);
+        try term.waitForRowContains(0, " 1 work ●", default_timeout_ms);
         try term.waitForAbsent("$ ⌂3 ", default_timeout_ms);
         try term.sendKey(.arrow_right, .{ .alt = true });
         try term.waitForText("FIRST-eleven", default_timeout_ms);
@@ -1023,8 +1023,8 @@ fn scenarioRemoteLocalShells(ctx: *const Context) !void {
     try term.sendText("/host local");
     try term.waitForText("/host local", default_timeout_ms);
     try term.sendKey(.enter, .{});
-    try term.waitForRowContains(0, "❯ v1 work", default_timeout_ms);
-    try term.waitForRowContains(0, "❯ ⌂2 work", default_timeout_ms);
+    try term.waitForRowContains(0, " v1 work", default_timeout_ms);
+    try term.waitForRowContains(0, " ⌂2 work", default_timeout_ms);
     try term.waitForAbsent("SESSION_HOST", default_timeout_ms);
     try term.expectClipboard("!!c cat where\r", "LOCAL_HOST");
     try term.waitForText("LOCAL_HOST", default_timeout_ms);
@@ -1050,7 +1050,7 @@ fn scenarioRemoteLocalShells(ctx: *const Context) !void {
     defer again.destroy();
     try again.waitForText("SESSION_HOST", default_timeout_ms);
     try again.sendText("/workspace open demo\r");
-    try again.waitForRowContains(0, "❯ ⌂2 work", default_timeout_ms);
+    try again.waitForRowContains(0, " ⌂2 work", default_timeout_ms);
     try again.waitForText("LOCAL_HOST", default_timeout_ms);
     try again.sendKey(.digit_1, .{ .alt = true });
     try again.waitForText("SESSION_HOST", default_timeout_ms);

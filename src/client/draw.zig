@@ -145,8 +145,10 @@ fn layoutTabs(arena: std.mem.Allocator, candidates: []TabCandidate, width: usize
     // Activity-only strips never show titles. Even counting index cells can
     // stop once the indices and one marker per tab no longer fit.
     var indices: usize = 0;
+    var shell_prefixes: usize = 0;
     for (candidates, 0..) |tab, i| {
         if (tab.active) active = i;
+        if (tab.shell) shell_prefixes += 2; // "$ "
         if (indices + n <= width) indices += tab.indexWidth();
     }
 
@@ -162,18 +164,20 @@ fn layoutTabs(arena: std.mem.Allocator, candidates: []TabCandidate, width: usize
             regular_min += @min(4, len);
             compact_min += @min(2, len);
         }
-        // Drop padding before sacrificing the last few letters.
-        if (indices + 7 * n + gaps + regular_min <= width) break :choose .regular;
-        if (indices + 3 * n + gaps + compact_min <= width) break :choose .compact;
+        // " 1 title ● " has its own gutters. Compact drops both outside
+        // spaces and shares one gap between adjacent tabs.
+        if (indices + shell_prefixes + 5 * n + regular_min <= width) break :choose .regular;
+        if (indices + shell_prefixes + 3 * n + gaps + compact_min <= width) break :choose .compact;
         break :choose .tight;
     };
     const fixed: usize = switch (density) {
-        .regular => 7,
+        .regular => 5,
         .compact => 3,
         .tight, .activity => 1,
     };
-    const base = fixed * n + if (density == .activity) 0 else indices;
-    const gap: usize = @intFromBool(base + gaps <= width);
+    const show_prefix = density == .regular or density == .compact;
+    const base = fixed * n + (if (density == .activity) 0 else indices) + (if (show_prefix) shell_prefixes else 0);
+    const gap: usize = @intFromBool(density != .regular and base + gaps <= width);
 
     // One activity cell per tab is the physical limit. Only then keep a
     // window around the active tab, with a chevron for each hidden side.
@@ -211,7 +215,8 @@ fn layoutTabs(arena: std.mem.Allocator, candidates: []TabCandidate, width: usize
             if (capacity == 1 and displayWidth(label) > 1) label = "";
             if (extra and displayWidth(label) > limit) remaining -= 1;
         }
-        const item_width = if (density == .activity) 1 else fixed + tab.indexWidth() + displayWidth(label);
+        const prefix: usize = if (show_prefix and tab.shell) 2 else 0;
+        const item_width = if (density == .activity) 1 else fixed + prefix + tab.indexWidth() + displayWidth(label);
         item.* = .{
             .sid = tab.sid,
             .local_id = tab.local_id,
@@ -578,7 +583,7 @@ fn tabActivityStyle(activity: TabActivity, base: vaxis.Style) vaxis.Style {
     var style: vaxis.Style = switch (activity) {
         .idle, .paused => .{ .fg = .{ .index = 8 }, .dim = true },
         .done => .{ .fg = .{ .index = 2 } },
-        .running => .{ .fg = .{ .index = 3 }, .bold = true },
+        .running => .{ .fg = Palette.tab_running },
         .err => .{ .fg = .{ .index = 1 }, .bold = true },
         .approval => .{ .fg = .{ .index = 3 }, .bold = true },
     };
@@ -589,41 +594,44 @@ fn tabActivityStyle(activity: TabActivity, base: vaxis.Style) vaxis.Style {
 const tab_segment_count = 8;
 const TabSegments = [tab_segment_count]vaxis.Segment;
 
-fn tabSegments(arena: std.mem.Allocator, item: anytype, density: TabLayout.Density, style: vaxis.Style) !TabSegments {
-    const idle_shell = item.shell and item.activity == .idle;
+fn tabSegments(arena: std.mem.Allocator, item: anytype, density: TabLayout.Density, style: vaxis.Style, surface: enum { strip, pane }) !TabSegments {
     const marker_style = tabActivityStyle(item.activity, style);
     const regular = density == .regular;
-    const show_kind = regular or density == .compact;
+    const spaced = regular or density == .compact;
     const index_text = try std.fmt.allocPrint(arena, "{s}{d}", .{ item.mark, item.index });
     var index_style = style;
     index_style.bold = false;
-    index_style.dim = true;
+    if (surface == .pane) {
+        index_style.dim = true;
+    } else {
+        index_style.fg = if (style.bold) Palette.tab_active_index else Palette.tab_index;
+    }
     const padding: []const u8 = if (regular) " " else "";
-    const glyph: []const u8 = if (item.shell) "$" else "❯";
-    const marker: []const u8 = if (idle_shell)
-        (if (show_kind) " " else "$")
-    else
-        tabActivityText(item.activity);
+    const prefix: []const u8 = if (item.shell and spaced) "$ " else if (surface == .pane) "❯ " else "";
+    // Keep the status cell reserved. Finishing work must never move a tab.
+    const marker: []const u8 = if (item.activity != .idle) tabActivityText(item.activity) else if (item.shell)
+        (if (spaced) " " else "$")
+    else if (surface == .pane or item.label.len == 0) "·" else " ";
     return .{
         .{ .text = padding, .style = style },
-        .{ .text = if (show_kind) glyph else "", .style = index_style },
-        .{ .text = padding, .style = style },
+        .{ .text = prefix, .style = index_style },
         .{ .text = index_text, .style = index_style },
-        .{ .text = if (show_kind) " " else "", .style = style },
+        .{ .text = if (spaced) " " else "", .style = style },
         .{ .text = item.label, .style = style },
-        .{ .text = padding, .style = style },
+        .{ .text = if (spaced) " " else "", .style = style },
         .{ .text = marker, .style = marker_style },
+        .{ .text = if (surface == .strip) padding else "", .style = style },
     };
 }
 
-// Match the uncompressed strip, even when only activity dots fit above.
+// Pane labels retain their prompt glyph even when only activity dots fit above.
 fn paneLabel(arena: std.mem.Allocator, host: *tui.Host, target: panes.Target, tabs: []const TabCandidate, width: u16) !?TabSegments {
     const tab = pane_ui.Tab.fromPane(target) orelse return null;
     for (tabs) |candidate| {
         if (!tab.matches(candidate.host orelse host, candidate.sid, candidate.local_id)) continue;
         var item = candidate;
         item.label = item.label[0..hardCellBreak(item.label, 0, @min(width / 4, tab_label_max_cells))];
-        return try tabSegments(arena, item, .regular, Palette.status_model);
+        return try tabSegments(arena, item, .regular, Palette.status_model, .pane);
     }
     return null;
 }
@@ -638,9 +646,10 @@ fn drawTabBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, candidates
     const layout = try layoutTabs(arena, candidates, available_width);
     if (app.web_available) {
         const web = bar.child(.{ .x_off = available_width, .width = web_width, .height = 1 });
-        const style = if (app.web_view) Palette.tab_active else Palette.tab_inactive;
-        const text: []const u8 = if (web_width >= 5) " web " else if (web_width >= 3) "web" else "w";
-        _ = web.printSegment(.{ .text = text, .style = style }, .{ .wrap = .none });
+        const style = if (app.web_view) Palette.tab_active else Palette.tab_label;
+        const text: []const u8 = if (web_width >= 3) "web" else "w";
+        web.fill(.{ .style = style });
+        _ = web.printSegment(.{ .text = text, .style = style }, .{ .col_offset = @intCast((web_width - text.len) / 2), .wrap = .none });
         try app.tab_hits.append(app.gpa, .{ .start_col = available_width, .end_col = win.width, .sid = 0 });
     }
     if (layout.hidden_left) {
@@ -662,7 +671,7 @@ fn drawTabBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, candidates
             .local_id = item.local_id,
             .host = item.host,
         }) catch {};
-        const style = if (item.active and !app.web_view) Palette.tab_active else Palette.tab_inactive;
+        const style = if (item.active and !app.web_view) Palette.tab_active else Palette.tab_label;
         if (layout.density == .activity) {
             const idle_shell = item.shell and item.activity == .idle;
             // Each activity marker occupies exactly one cell.
@@ -678,7 +687,7 @@ fn drawTabBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, candidates
             .height = 1,
         });
         tab.fill(.{ .style = style });
-        const segments = try tabSegments(arena, item, layout.density, style);
+        const segments = try tabSegments(arena, item, layout.density, style, .strip);
         _ = tab.print(&segments, .{ .wrap = .none });
     }
 }

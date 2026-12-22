@@ -4565,7 +4565,7 @@ test "tab labels share space, preserve short names and never split wide characte
     });
     var frame = std.heap.ArenaAllocator.init(gpa);
     defer frame.deinit();
-    const bar = try layoutTabBar(frame.allocator(), &app, 38);
+    const bar = try layoutTabBar(frame.allocator(), &app, 30);
     try std.testing.expectEqualStrings("go", bar.items[0].label);
     try std.testing.expectEqualStrings("long-", bar.items[1].label);
     try std.testing.expectEqualStrings("中文", bar.items[2].label);
@@ -4661,8 +4661,8 @@ test "mixed hosts use one cell each and preserve the tab label and click target"
     for (bar.items, &hosts, 0..) |item, *h, i| {
         try std.testing.expectEqualStrings("api", item.label);
         try std.testing.expectEqualStrings(h.tab_mark, item.mark);
-        try std.testing.expectEqual(12, item.width);
-        try std.testing.expectEqual(13 * i, item.x);
+        try std.testing.expectEqual(10, item.width);
+        try std.testing.expectEqual(10 * i, item.x);
         try std.testing.expect(item.host == h and item.active == (h == &hosts[1]));
     }
     const narrow = try layoutTabBar(arena.allocator(), app, 14);
@@ -4712,8 +4712,8 @@ test "tab bar marks shell tabs apart from agent tabs and sizes for the glyph" {
     try std.testing.expectEqualStrings("●", tui.tabActivityText(running.items[1].activity));
     try std.testing.expectEqual(layout.items[1].width, running.items[1].width);
     try std.testing.expectEqual(TabActivity.idle, running.items[0].activity);
-    // " ❯ 1 agent" + two activity cells + " ": the glyph and its gap cost two.
-    try std.testing.expectEqual(@as(usize, 1 + 1 + 1 + 1 + 1 + 5 + 2 + 1), layout.items[0].width);
+    try std.testing.expectEqual(" 1 alpha   ".len, layout.items[0].width);
+    try std.testing.expectEqual(" $ 2 beta   ".len, layout.items[1].width);
 }
 
 test "background completion is unread until its root tab is focused" {
@@ -5140,15 +5140,12 @@ test "draw permanently reserves and paints the clickable tab row" {
     try std.testing.expectEqual(@as(u64, 1), app.tab_hits.items[0].sid);
     try std.testing.expectEqual(@as(usize, 6), app.view.last_view_h);
     const tab_cell = vx.window().readCell(0, 0).?;
-    try std.testing.expect(vaxis.Color.eql(tab_cell.style.bg, Palette.prompt_bg));
-    const glyph_cell = vx.window().readCell(1, 0).?;
-    try std.testing.expectEqualStrings("❯", glyph_cell.char.grapheme);
-    try std.testing.expect(glyph_cell.style.dim);
-    const index_cell = vx.window().readCell(3, 0).?;
+    try std.testing.expect(vaxis.Color.eql(tab_cell.style.bg, Palette.tab_active.bg));
+    const index_cell = vx.window().readCell(1, 0).?;
     try std.testing.expectEqualStrings("1", index_cell.char.grapheme);
-    try std.testing.expect(index_cell.style.dim);
+    try std.testing.expect(vaxis.Color.eql(index_cell.style.fg, Palette.tab_active_index));
     try std.testing.expect(!index_cell.style.bold);
-    const title_cell = vx.window().readCell(5, 0).?;
+    const title_cell = vx.window().readCell(3, 0).?;
     try std.testing.expectEqualStrings("m", title_cell.char.grapheme);
     try std.testing.expect(title_cell.style.bold);
 
@@ -5175,7 +5172,7 @@ test "draw permanently reserves and paints the clickable tab row" {
     roots[12].state = .awaiting_approval;
     app.replaceSessionSummaries(&roots);
     app.web_available = true;
-    for ([_]u16{ 120, 80, 40, 20 }) |width| {
+    for ([_]u16{ 188, 120, 80, 40, 20 }) |width| {
         try vx.resize(gpa, &output.writer, .{ .rows = 12, .cols = width, .x_pixel = 0, .y_pixel = 0 });
         try draw(&app, &vx, arena_state.allocator());
         try std.testing.expectEqual(14, app.tab_hits.items.len);
@@ -5186,6 +5183,11 @@ test "draw permanently reserves and paints the clickable tab row" {
             try std.testing.expectEqual(@as(?u64, sid), app.tabAtColumn(hit.end_col - 1));
         }
         const painted = try paintedRow(arena_state.allocator(), vx.window(), 0);
+        if (width >= 120) {
+            try std.testing.expect(std.mem.indexOf(u8, painted, "❯") == null);
+            try std.testing.expect(std.mem.indexOf(u8, painted, "·") == null);
+            try std.testing.expect(std.mem.indexOf(u8, painted, " !") != null);
+        }
         try std.testing.expect(std.mem.indexOf(u8, painted, "!") != null);
         if (width >= 80) try std.testing.expect(std.mem.indexOf(u8, painted, "mar") != null);
     }
