@@ -508,6 +508,7 @@ pub fn handle(self: *App, line: []u8) void {
         },
         .blob_result => |blob| self.blobArrived(blob.hash, blob.bytes),
         .model_list_result => |ml| {
+            self.model_rows = null;
             const track_picker = self.picker != null and self.picker_kind.usesCatalog();
             var picker_arena_state = std.heap.ArenaAllocator.init(self.gpa);
             defer picker_arena_state.deinit();

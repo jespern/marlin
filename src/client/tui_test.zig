@@ -9477,6 +9477,57 @@ test "clicking status bar ctx % arms compact? and a second click sends session_c
     try std.testing.expectEqual(@as(?tui.CtxHit, null), app.ctx_hit);
 }
 
+test "model picker wheel and clicks follow the painted filtered rows without touching the transcript" {
+    const gpa = std.testing.allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var env = std.process.Environ.Map.init(gpa);
+    defer env.deinit();
+    var probe = try RenderProbe.init(threaded.io(), &env);
+    defer probe.deinit();
+    try probe.resize(80, 10);
+    var conn: attach.Conn = undefined;
+    conn.gpa = gpa;
+    conn.writer = &probe.output.writer;
+    conn.sandbox_available = false;
+    conn.network_filtering = false;
+    conn.network_configured = false;
+    conn.otel_enabled = false;
+    conn.otel_content = false;
+    var app = App{ .gpa = gpa, .io = threaded.io(), .conn = &conn, .view = .{ .sid = 1, .editor = Editor.init(gpa) } };
+    defer app.deinit();
+    app.cfg.model_favorites = &.{ "other/model", "test/a", "test/b", "test/c", "test/d" };
+    app.openPicker(.model);
+    try app.picker_filter.appendSlice(gpa, "test");
+    var frame = std.heap.ArenaAllocator.init(gpa);
+    defer frame.deinit();
+    const arena = frame.allocator();
+    try draw(&app, &probe.vx, arena);
+    const click = vaxis.Mouse{ .row = 3, .col = 30, .button = .left, .mods = .{}, .type = .press };
+    try std.testing.expect(std.mem.indexOf(u8, try paintedRow(arena, probe.vx.window(), 3), "test/a") != null);
+    var verdicts = TransportVerdicts{};
+    var wheel = click;
+    wheel.button = .wheel_up;
+    try dispatchEvent(&app, &probe.vx, undefined, gpa, .{ .mouse = wheel }, &verdicts);
+    try std.testing.expectEqual(0, app.view.scroll_up);
+    wheel.button = .wheel_down;
+    try dispatchEvent(&app, &probe.vx, undefined, gpa, .{ .mouse = wheel }, &verdicts);
+    try draw(&app, &probe.vx, arena);
+    try std.testing.expect(std.mem.indexOf(u8, try paintedRow(arena, probe.vx.window(), 3), "test/b") != null);
+    handleMouse(&app, .{ .row = 2, .col = 30, .button = .left, .mods = .{}, .type = .press });
+    handleMouse(&app, .{ .row = 3, .col = 0, .button = .left, .mods = .{}, .type = .press });
+    try std.testing.expect(app.picker != null and app.view.sel_anchor == null);
+    // A refreshed catalog invalidates the old rows until the next paint.
+    app.handleDaemonLine(try proto.encode(gpa, proto.DaemonMsg{ .model_list_result = .{ .models = &.{ "test/a", "test/b", "test/c", "test/d" } } }));
+    try dispatchEvent(&app, &probe.vx, undefined, gpa, .{ .mouse = click }, &verdicts);
+    try std.testing.expect(app.picker != null);
+    try draw(&app, &probe.vx, arena);
+    try dispatchEvent(&app, &probe.vx, undefined, gpa, .{ .mouse = click }, &verdicts);
+    try std.testing.expect(app.picker == null);
+    try std.testing.expectEqualStrings("test/b", app.view.model.items);
+    try std.testing.expect(std.mem.indexOf(u8, probe.output.written(), "session_set_model") != null);
+}
+
 test "model picker shows an animated unclipped loading indicator while catalog loads and refreshes" {
     const gpa = std.testing.allocator;
     var threaded: std.Io.Threaded = .init(gpa, .{});

@@ -25,6 +25,10 @@ Inside the TUI, `/new` starts a session, `/model` selects its agent/model,
 and `/reset` archives idle sessions and opens a fresh session with the startup
 screen. Running sessions, pending approvals, and their parents stay open.
 Archived transcripts remain searchable.
+
+In `/model` or `/profile model`, type to filter, scroll the list with the
+mouse wheel and click a row to choose it. The arrow keys and Enter work too.
+
 After a completed turn sits idle for three minutes, a short recap is added to
 the session scrollback. Escape keeps its normal Vim behavior. Recaps summarize the task, outcome, and
 unfinished work without starting another agent turn. They use `model_compaction`

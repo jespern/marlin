@@ -745,6 +745,8 @@ pub const App = struct {
     /// Selector overlay: null = closed; value = highlighted index into the
     /// filtered model or effort list (see pickerItems).
     picker: ?usize = null,
+    model_rows: ?struct { bounds: @import("panes.zig").Rect, first: usize, total: usize } = null,
+    model_scroll: usize = 0,
     navigator: @import("navigator.zig").Navigator = .{},
     picker_kind: PickerKind = .model,
     /// Full-screen live session overview and switcher.
@@ -3930,6 +3932,8 @@ pub const App = struct {
 
     pub fn openPicker(self: *App, kind: PickerKind) void {
         self.picker_kind = kind;
+        self.model_rows = null;
+        self.model_scroll = 0;
         self.picker = 0;
         self.picker_filter.clearRetainingCapacity();
         defer self.syncAnimationTicker();
@@ -5897,6 +5901,12 @@ pub fn dispatchEvent(
             if (app.screensaver_active) return;
             if (raw.type == .press) app.cancelTabRestore();
             if (raw.type == .press or raw.type == .drag) app.pressed_file_link.clearRetainingCapacity();
+            // The model picker is terminal-wide, even above split panes and links.
+            if (app.picker != null and app.picker_kind.isModel()) {
+                const over_row = if (app.model_rows) |rows| rows.bounds.contains(raw.col, raw.row) else false;
+                vx.setMouseShape(if (over_row) .pointer else .default);
+                return handleMouse(app, raw);
+            }
             if (raw.row < app.tabBarRows() and raw.button == .left) return handleMouse(app, raw);
             const m = pane_ui.mouse(app, raw) orelse return;
             const bar = app.show_tab_bar;
@@ -5954,6 +5964,7 @@ pub fn dispatchEvent(
             app.expireCompactArm();
         },
         .winsize => |ws| {
+            app.model_rows = null;
             app.hover_mouse = null;
             app.term_cols = ws.cols;
             app.term_rows = ws.rows;

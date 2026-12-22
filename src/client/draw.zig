@@ -1009,6 +1009,7 @@ pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
     const win = vx.window();
     app.pane_images = null;
     app.pane_rect = null;
+    app.model_rows = null;
     if (app.host) |h| {
         const t = &h.workspace.panes;
         if (t.active() and !app.web_view and app.top_view == null and app.image_view_len == 0 and !app.screensaver_active and app.picker == null and !app.shortcut_help and app.ui_animation == null and app.council_detail_name.items.len == 0) {
@@ -1966,7 +1967,11 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
         };
 
         const list_max: u16 = @min(@as(u16, 14), h -| 7);
-        const win_start = if (sel >= list_max) sel + 1 - list_max else 0;
+        const first = @min(items.len, sel + 1) -| list_max;
+        const win_start = if (app.picker_kind.isModel()) blk: {
+            app.model_scroll = @max(first, @min(app.model_scroll, @min(sel, items.len -| list_max)));
+            break :blk app.model_scroll;
+        } else first;
         const visible_end = @min(items.len, win_start + list_max);
         var widest: usize = 30;
         const header_width = displayWidth(header_prefix) +
@@ -2004,6 +2009,14 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
             .border = .{ .where = .all, .style = Palette.tool },
         });
         box.fill(.{ .style = .{} });
+
+        if (app.picker_kind.isModel() and shown > 0) {
+            app.model_rows = .{
+                .bounds = .{ .x = @intCast(px + 1), .y = @intCast(py + 2), .w = box.width, .h = shown },
+                .first = win_start,
+                .total = items.len,
+            };
+        }
 
         // Filter line (acts as a mini prompt). Keep the live catalog spinner
         // before the filter input so typing never pushes it off the edge.

@@ -288,18 +288,12 @@ pub fn handleKey(app: *App, key: vaxis.Key) !void {
                     else
                         app.toggleCouncilModel(pick);
                 } else {
-                    app.picker = null;
-                    app.applyPickerItem(pick);
-                    app.picker_filter.clearRetainingCapacity();
-                    app.syncAnimationTicker();
+                    acceptPickerItem(app, pick);
                 }
             } else if (app.typedModelFallback(n)) |typed| {
                 // Nothing listed matches, but the text is a model id: a
                 // guest may accept a model no catalog knows yet.
-                app.picker = null;
-                app.applyPickerItem(typed);
-                app.picker_filter.clearRetainingCapacity();
-                app.syncAnimationTicker();
+                acceptPickerItem(app, typed);
             }
         } else if (app.picker_kind.usesCatalog() and key.matches('r', .{ .ctrl = true })) {
             app.refreshModelCatalog();
@@ -312,11 +306,13 @@ pub fn handleKey(app: *App, key: vaxis.Key) !void {
         } else if (key.matches(vaxis.Key.backspace, .{})) {
             if (app.picker_filter.items.len > 0) {
                 _ = app.picker_filter.pop();
+                app.model_rows = null;
                 app.picker = 0;
             }
         } else if (key.text) |txt| {
             if (txt.len > 0 and txt[0] >= 0x20 and txt[0] != 0x7f) {
                 app.picker_filter.appendSlice(app.gpa, txt) catch {};
+                app.model_rows = null;
                 app.picker = 0;
             }
         }
@@ -860,12 +856,41 @@ pub fn handleKey(app: *App, key: vaxis.Key) !void {
     }
 }
 
-/// Mouse: the wheel ALWAYS scrolls the session view — never the input box,
-/// never history. A left click on the permanent top strip activates its tab.
+fn acceptPickerItem(app: *App, item: []const u8) void {
+    app.picker = null;
+    app.applyPickerItem(item);
+    app.picker_filter.clearRetainingCapacity();
+    app.syncAnimationTicker();
+}
+
+fn modelMouse(app: *App, m: vaxis.Mouse) void {
+    const rows = app.model_rows orelse return;
+    if (m.type != .press or !rows.bounds.contains(m.col, m.row)) return;
+    switch (m.button) {
+        .wheel_down, .wheel_up => {
+            const down = m.button == .wheel_down;
+            const sel = app.picker.?;
+            app.picker = if (down) @min(sel + 1, rows.total - 1) else sel -| 1;
+            app.model_scroll = if (down) @min(app.model_scroll + 1, rows.total -| rows.bounds.h) else app.model_scroll -| 1;
+        },
+        .left => {
+            const index = rows.first + @as(usize, @intCast(m.row)) - rows.bounds.y;
+            var arena = std.heap.ArenaAllocator.init(app.gpa);
+            defer arena.deinit();
+            const items = app.pickerItems(arena.allocator()) catch return;
+            if (index < items.len) acceptPickerItem(app, items[index]);
+        },
+        else => {},
+    }
+}
+
+/// Outside the model picker, the wheel scrolls the session view.
+/// A left click on the permanent top strip activates its tab.
 /// Left press/drag/release below it selects terminal-cell ranges; release
 /// copies the precise range via OSC52. A left press on a code panel's header
 /// row (the ⧉ copy affordance) copies the whole block instead.
 pub fn handleMouse(app: *App, m: vaxis.Mouse) void {
+    if (app.picker != null and app.picker_kind.isModel()) return modelMouse(app, m);
     if (app.top_view != null) return;
     // A full-size image closes on any click, on it or outside it.
     if (app.image_view_len > 0) {
