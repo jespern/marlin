@@ -9240,6 +9240,47 @@ test "a recap survives the window reload of a tab switch or reconnect" {
     try std.testing.expectEqual(@as(usize, 1), app.view.blocks.items.len);
 }
 
+test "a 3022 by 74 screenshot keeps its aspect and scrolls by physical rows" {
+    const gpa = std.testing.allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var app = App{
+        .gpa = gpa,
+        .io = threaded.io(),
+        .conn = undefined,
+        .view = .{ .sid = 1, .editor = Editor.init(gpa) },
+        .cell_px_w = 16,
+        .cell_px_h = 34,
+        .kitty_graphics = true,
+    };
+    defer app.deinit();
+    try std.testing.expect(app.images.want(gpa, "strip"));
+    const entry = app.images.map.getPtr("strip").?;
+    entry.* = .{ .state = .ready, .image = .{ .format = .png, .width = 3022, .height = 74, .data = &.{} } };
+    const cells = @import("transcript_images.zig").fit(3022, 74, 16, 34, 183, 24);
+    try std.testing.expectEqual(3, cells.rows);
+    for (0..cells.rows) |row| try app.image_rows.append(gpa, .{
+        .image = .{ .hash = "strip", .row = @intCast(row), .rows = cells.rows, .cols = cells.cols, .col = 4 },
+        .screen_row = @intCast(row),
+    });
+    var frame = std.heap.ArenaAllocator.init(gpa);
+    defer frame.deinit();
+    var wants: std.ArrayList(@import("shell_images.zig").Want) = .empty;
+    try app.collectTranscriptImages(frame.allocator(), &wants);
+    try std.testing.expectEqual(183, wants.items[0].cols);
+    try std.testing.expectEqual(0, wants.items[0].rows);
+    try std.testing.expectEqual(74, wants.items[0].source.height);
+    var output: Io.Writer.Allocating = .init(gpa);
+    defer output.deinit();
+    try app.showTranscriptImages(&output.writer, frame.allocator());
+    try std.testing.expect(std.mem.indexOf(u8, output.written(), ",c=183,x=0,y=0,w=3022,h=74,") != null);
+    _ = app.image_rows.orderedRemove(0);
+    wants.clearRetainingCapacity();
+    try app.collectTranscriptImages(frame.allocator(), &wants);
+    try std.testing.expectEqual(35, wants.items[0].source.y);
+    try std.testing.expectEqual(39, wants.items[0].source.height);
+}
+
 test "clicking a transcript image opens it full size; any click or key closes it" {
     const gpa = std.testing.allocator;
     var threaded: std.Io.Threaded = .init(gpa, .{});

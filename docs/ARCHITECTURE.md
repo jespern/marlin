@@ -1925,8 +1925,11 @@ assets are grabbed out-of-band:
   no reread. Explicit repeats get separate placements sharing one cached
   image. Ordinary reads of an already displayed attachment stay folded.
 - **Rendering.** User cards show a durable `▣ name · mime · size` attachment
-  row. Inline terminal thumbnails remain optional polish over the same media
-  reference; they are not required for provider vision or replay correctness.
+  row. On terminals with Kitty graphics, the transcript reserves whole cells
+  and sends only the dimension that limits the image, or neither at native
+  size. The terminal preserves the aspect ratio even when the last row is
+  partly filled. Scrolling maps cell boundaries back to source pixels at
+  that scale. The full-screen viewer uses the same sizing rules.
 - **Known limitation (by design):** clipboard-image paste requires the
   client to run where the clipboard lives. Under `ssh box → marlin` the
   client is remote and the local clipboard image cannot reach it (no

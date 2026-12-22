@@ -42,6 +42,23 @@ test "images fit the cell box without upscaling and keep their aspect" {
     try std.testing.expectEqual(transcript_images.Cells{ .cols = 10, .rows = 5 }, transcript_images.fit(80, 80, 0, 0, 100, 24));
 }
 
+test "native and height-limited images leave their unconstrained axes automatic" {
+    const image = shell_images.Encoded{ .format = .png, .width = 17, .height = 81, .data = &.{} };
+    const native = transcript_images.fit(image.width, image.height, 10, 20, 100, 24);
+    const last = transcript_images.placement(&image, 10, 20, native, 4, 1);
+    try std.testing.expectEqual(0, last.cols);
+    try std.testing.expectEqual(0, last.rows);
+    try std.testing.expectEqual(80, last.source.y);
+    try std.testing.expectEqual(1, last.source.height);
+
+    const tall = transcript_images.fit(image.width, image.height, 10, 20, 100, 3);
+    const middle = transcript_images.placement(&image, 10, 20, tall, 1, 1);
+    try std.testing.expectEqual(0, middle.cols);
+    try std.testing.expectEqual(1, middle.rows);
+    try std.testing.expectEqual(27, middle.source.y);
+    try std.testing.expectEqual(27, middle.source.height);
+}
+
 test "the cache requests an image once and reports whether it can draw" {
     const gpa = std.testing.allocator;
     var cache: transcript_images.Cache = .{};

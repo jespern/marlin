@@ -2507,15 +2507,16 @@ pub const App = struct {
         const rows: u16 = self.term_rows -| 1;
         const cells = transcript_images.fit(entry.image.width, entry.image.height, self.cell_px_w, self.cell_px_h, cols, rows);
         if (cells.rows == 0) return self.image_display.update(self.gpa, writer, &.{});
+        const placement = transcript_images.placement(&entry.image, self.cell_px_w, self.cell_px_h, cells, 0, cells.rows);
         const want: shell_images.Want = .{
             .image = .{ .encoded = &entry.image },
             .key = .{ .owner = @intFromPtr(&self.images), .image_id = 0, .data = @intFromPtr(entry.image.data.ptr), .len = entry.image.data.len },
             .placement = 1,
             .col = (cols - cells.cols) / 2,
             .row = (rows - cells.rows) / 2,
-            .cols = cells.cols,
-            .rows = cells.rows,
-            .source = .{ .x = 0, .y = 0, .width = entry.image.width, .height = entry.image.height },
+            .cols = placement.cols,
+            .rows = placement.rows,
+            .source = placement.source,
         };
         try self.image_display.update(self.gpa, writer, &.{want});
     }
@@ -2538,25 +2539,22 @@ pub const App = struct {
             var j = i;
             while (j + 1 < rows.len and std.mem.eql(u8, rows[j + 1].image.hash, first.image.hash) and
                 rows[j + 1].image.row == rows[j].image.row + 1 and rows[j + 1].screen_row == rows[j].screen_row + 1) j += 1;
-            const shown: u32 = @intCast(j - i + 1);
+            const shown: u16 = @intCast(j - i + 1);
             i = j + 1;
             const entry = self.images.get(first.image.hash) orelse continue;
             if (entry.state != .ready) continue;
-            const height = entry.image.height;
-            const total: u32 = first.image.rows;
-            const top: u32 = first.image.row;
-            const src_y = top * height / total;
-            const src_end = if (top + shown >= total) height else (top + shown) * height / total;
-            if (src_end <= src_y) continue;
+            const cells = transcript_images.Cells{ .cols = first.image.cols, .rows = first.image.rows };
+            const placement = transcript_images.placement(&entry.image, self.cell_px_w, self.cell_px_h, cells, first.image.row, shown);
+            if (placement.source.height == 0) continue;
             try wants.append(arena, .{
                 .image = .{ .encoded = &entry.image },
                 .key = .{ .owner = @intFromPtr(&self.images), .image_id = 0, .data = @intFromPtr(entry.image.data.ptr), .len = entry.image.data.len },
                 .placement = @intCast(wants.items.len + 1),
                 .col = first.image.col,
                 .row = first.screen_row,
-                .cols = first.image.cols,
-                .rows = @intCast(shown),
-                .source = .{ .x = 0, .y = src_y, .width = entry.image.width, .height = src_end - src_y },
+                .cols = placement.cols,
+                .rows = placement.rows,
+                .source = placement.source,
             });
         }
     }

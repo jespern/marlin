@@ -37,6 +37,7 @@ pub const Want = struct {
     placement: u32,
     col: u16,
     row: u16,
+    /// Zero leaves an axis automatic. Two zeros display at native size.
     cols: u16,
     rows: u16,
     x_offset: u32 = 0,
@@ -167,9 +168,10 @@ fn transmitEncoded(gpa: std.mem.Allocator, w: *std.Io.Writer, id: u32, image: *c
 /// Put (or move) one placement (a=p); the cursor stays put (C=1).
 fn place(w: *std.Io.Writer, id: u32, want: Want) !void {
     try w.print("\x1b7\x1b[{d};{d}H", .{ @as(u32, want.row) + 1, @as(u32, want.col) + 1 });
-    try w.print("\x1b_Ga=p,i={d},p={d},c={d},r={d},x={d},y={d},w={d},h={d},X={d},Y={d},C=1,q=2;\x1b\\", .{
-        id,                want.placement,
-        want.cols,         want.rows,
+    try w.print("\x1b_Ga=p,i={d},p={d}", .{ id, want.placement });
+    if (want.cols != 0) try w.print(",c={d}", .{want.cols});
+    if (want.rows != 0) try w.print(",r={d}", .{want.rows});
+    try w.print(",x={d},y={d},w={d},h={d},X={d},Y={d},C=1,q=2;\x1b\\", .{
         want.source.x,     want.source.y,
         want.source.width, want.source.height,
         want.x_offset,     want.y_offset,

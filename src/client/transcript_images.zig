@@ -208,29 +208,54 @@ pub fn downscale(gpa: std.mem.Allocator, rgba: []const u8, width: u32, height: u
 
 pub const Cells = struct { cols: u16, rows: u16 };
 
+const Scale = struct {
+    axis: enum { native, width, height } = .native,
+    num: u64 = 1,
+    den: u64 = 1,
+
+    fn within(width: u32, height: u32, cw: u32, ch: u32, bounds: Cells) Scale {
+        const w: u64 = cw *| @as(u32, bounds.cols);
+        const h: u64 = ch *| @as(u32, bounds.rows);
+        if (width <= w and height <= h) return .{};
+        if (width * h >= height * w) return .{ .axis = .width, .num = w, .den = width };
+        return .{ .axis = .height, .num = h, .den = height };
+    }
+
+    fn cells(self: Scale, pixels: u32, cell: u32) u16 {
+        const scaled = @max(1, (pixels * self.num + self.den / 2) / self.den);
+        return @intCast((scaled + cell - 1) / cell);
+    }
+
+    fn sourceY(self: Scale, row: u16, ch: u32, height: u32) u32 {
+        const pixels = ch *| @as(u32, row);
+        return @intCast(@min(height, (pixels * self.den + self.num / 2) / self.num));
+    }
+};
+
 /// The cell box an image takes: never wider than `max_cols` or taller than
 /// `max_rows`, never upscaled, aspect kept. Unknown cell size assumes 8×16.
 pub fn fit(width: u32, height: u32, cell_w: u32, cell_h: u32, max_cols: u16, max_rows: u16) Cells {
-    const cw: u64 = if (cell_w > 0) cell_w else 8;
-    const ch: u64 = if (cell_h > 0) cell_h else 16;
+    const cw = if (cell_w > 0) cell_w else 8;
+    const ch = if (cell_h > 0) cell_h else 16;
     if (width == 0 or height == 0 or max_cols == 0 or max_rows == 0) return .{ .cols = 0, .rows = 0 };
-    // Scale (as a fraction of the native size) that fits both bounds.
-    var scale_num: u64 = 1;
-    var scale_den: u64 = 1;
-    const max_w_px = @as(u64, max_cols) * cw;
-    const max_h_px = @as(u64, max_rows) * ch;
-    if (width > max_w_px) {
-        scale_num = max_w_px;
-        scale_den = width;
-    }
-    if (@as(u64, height) * scale_num > max_h_px * scale_den) {
-        scale_num = max_h_px;
-        scale_den = height;
-    }
-    const shown_w = @max(1, @as(u64, width) * scale_num / scale_den);
-    const shown_h = @max(1, @as(u64, height) * scale_num / scale_den);
+    const scale = Scale.within(width, height, cw, ch, .{ .cols = max_cols, .rows = max_rows });
+    return .{ .cols = scale.cells(width, cw), .rows = scale.cells(height, ch) };
+}
+
+pub const Placement = struct { cols: u16, rows: u16, source: shell_images.Rect };
+
+/// A partially filled last row reserves a whole cell in layout. Give Kitty
+/// only the limiting axis so it doesn't stretch the image into that space.
+/// Map scroll boundaries back through the same pixel scale used for layout.
+pub fn placement(image: *const Encoded, cell_w: u32, cell_h: u32, cells: Cells, top: u16, shown: u16) Placement {
+    const cw = if (cell_w > 0) cell_w else 8;
+    const ch = if (cell_h > 0) cell_h else 16;
+    const scale = Scale.within(image.width, image.height, cw, ch, cells);
+    const y = scale.sourceY(top, ch, image.height);
+    const end = if (top + shown >= cells.rows) image.height else scale.sourceY(top + shown, ch, image.height);
     return .{
-        .cols = @intCast(@min(max_cols, (shown_w + cw - 1) / cw)),
-        .rows = @intCast(@min(max_rows, (shown_h + ch - 1) / ch)),
+        .cols = if (scale.axis == .width) cells.cols else 0,
+        .rows = if (scale.axis == .height) shown else 0,
+        .source = .{ .x = 0, .y = y, .width = image.width, .height = end - y },
     };
 }
