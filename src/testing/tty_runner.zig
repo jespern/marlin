@@ -1061,8 +1061,13 @@ fn scenarioRemoteLocalShells(ctx: *const Context) !void {
     try again.sendText("/vsplit remote-build\r");
     try again.waitForAll(&.{ "LOCAL_HOST", "SESSION_HOST", "▌" }, default_timeout_ms);
     try again.sendText("!! echo REMOTE_SIDE_$((3+5))\r");
-    try again.waitForAll(&.{ "LOCAL_HOST", "REMOTE_SIDE_8", "exited 0" }, default_timeout_ms);
-    try again.sendKey(.digit_2, .{ .alt = true });
+    // Earlier commands also say "exited 0". Until this one exits, its shell
+    // still owns the keyboard.
+    try again.waitForAll(&.{ "LOCAL_HOST", "REMOTE_SIDE_8", "REMOTE_SIDE_$((3+5)) · exited 0" }, default_timeout_ms);
+    // Alt+2 would leave focus here because that tab already has a pane.
+    try again.sendKey(.key_w, .{ .ctrl = true });
+    try again.sendKey(.arrow_left, .{});
+    try again.waitForText("▌❯ ⌂2 work", default_timeout_ms);
     try again.sendText("/only\r");
     try again.waitForAbsent("REMOTE_SIDE_8", default_timeout_ms);
     try again.waitForText("LOCAL_HOST", default_timeout_ms);

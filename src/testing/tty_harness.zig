@@ -641,6 +641,11 @@ pub const Sandbox = struct {
         const home_dir = try std.fs.path.join(gpa, &.{ dir.path, "home" });
         defer gpa.free(home_dir);
         try Io.Dir.cwd().createDirPath(io, home_dir);
+        // A long hostname wraps the default prompt in a split. On resize the
+        // shell then redraws over the line above, hiding what a test expects.
+        const profile = try std.fs.path.join(gpa, &.{ home_dir, ".profile" });
+        defer gpa.free(profile);
+        try Io.Dir.cwd().writeFile(io, .{ .sub_path = profile, .data = "PS1='$ '\n" });
         const cfg_root = try std.fs.path.join(gpa, &.{ dir.path, "config" });
         defer gpa.free(cfg_root);
         const state_root = try std.fs.path.join(gpa, &.{ dir.path, "state" });
