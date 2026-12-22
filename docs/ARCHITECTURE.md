@@ -1556,7 +1556,11 @@ after five minutes or a reported reset. A failed query also waits five
 minutes before another turn can retry.
 Model-scoped rows never replace an account-wide weekly meter.
 
-A split pane identifies its session with a compact pane label.
+The strip and pane status lines share one tab list per frame. Each pane
+shows the tab type, host mark, number, name and activity marker, even if
+the strip has compressed its titles. Tab cycling skips occupied panes.
+Numbered jumps and strip clicks keep focus in place if the tab is already
+in another pane. Clicking an approval still opens the pending request.
 
 **Ctrl+S is one work tree, not a session picker plus a process inspector.**
 Session-watch clients receive complete live activity snapshots for every
@@ -1589,10 +1593,9 @@ lifecycle.
   a/A/I enter insert mode in the composer, a bare Esc returns to insert
   (with a count/operator pending it cancels that instead and stays),
   `:` opens the command menu,
-  Ctrl+W for pane commands in normal mode, Ctrl+W on an empty insert-mode composer or
-  `/archive [children]` for explicit lifecycle changes (Ctrl+D aliases Ctrl+W
-  at an empty insert-mode prompt with no attachments; in normal/copy mode it
-  stays page-down), `/sessions` for
+  Ctrl+W for pane commands in normal mode or at an empty prompt,
+  Ctrl+D at an empty insert prompt with no attachments or `/archive [children]`
+  for archiving (Ctrl+D stays page-down in normal/copy mode), `/sessions` for
   arbitrary attach, v visual-select,
   y yank).
 - **[Split panes](USING.md#split-panes)**. A client workspace owns the tree
@@ -1604,6 +1607,7 @@ lifecycle.
   the focused view before the event loop continues. The local shell
   connection routes output by shell ID and open replies by request ID.
   Only the focused pane owns keyboard input and the terminal cursor.
+  One animation clock advances the spinners of all visible sessions.
   Named workspaces and the clean-exit layout store preorder geometry,
   ratios, focus and shell identity. Restore requires the same creation
   timestamp for a local shell. `show_pane` sends an ephemeral reference to
@@ -1836,7 +1840,9 @@ lifecycle.
   existing directory, canonicalizes it, and broadcasts the new value. Native
   turns and guest turns use that value on their next start/resume.
   Bare `!` opens a persistent local shell tab. `! <command>` runs one
-  command through the same local daemon. Both use the session directory
+  command through the same local daemon. The client associates the command
+  with its originating session and omits it from the standalone tabs across
+  connected hosts. Explicit shell splits keep their own pane. Both use the session directory
   locally or the TUI's launch directory over `--remote`. The TUI draws
   the conversation above the occupied terminal rows without changing the
   PTY size or the session's reading position. Full-screen programs and

@@ -172,14 +172,45 @@ pub const Tabs = struct {
             }
         };
         if (self.state) |state| if (state.shell_id == id) return;
-        self.begin(app, id, "", false);
+        self.begin(app, id, "", false, null);
     }
 
     pub fn run(self: *Tabs, app: *App, command: []const u8, capture: bool) void {
-        self.begin(app, null, command, capture);
+        self.begin(app, null, command, capture, if (command.len == 0) null else app.view.sid);
     }
 
-    fn begin(self: *Tabs, app: *App, id: ?u64, command: []const u8, capture: bool) void {
+    pub fn runSplit(self: *Tabs, app: *App, command: []const u8) void {
+        self.begin(app, null, command, false, null);
+    }
+
+    pub fn standalone(self: *const Tabs) bool {
+        const state = self.state orelse return false;
+        return state.inline_sid == null;
+    }
+
+    pub fn forSession(self: *const Tabs, sid: u64) ?*ShellState {
+        if (self.state) |s| if (s.inline_sid == sid) return s;
+        for (self.parked.items) |s| if (s.inline_sid == sid) return s;
+        return null;
+    }
+
+    // Keep the PTY attached when switching away. Returning to its session
+    // restores the live command or its exit status without rerunning it.
+    pub fn switchAway(self: *Tabs, app: *App) void {
+        if (self.standalone()) return self.leave(app);
+        self.park(app) catch self.leave(app);
+    }
+
+    pub fn syncSession(self: *Tabs, app: *App) void {
+        if (app.web_view) return;
+        if (self.state) |s| {
+            if (s.inline_sid == null or s.inline_sid == app.view.sid) return;
+            self.switchAway(app);
+        }
+        if (self.forSession(app.view.sid)) |s| self.unpark(app, s.request_id);
+    }
+
+    fn begin(self: *Tabs, app: *App, id: ?u64, command: []const u8, capture: bool, inline_sid: ?u64) void {
         if (self.lines == null and self.conn == null) {
             app.setNotice("local shell connection unavailable", .{});
             return;
@@ -192,7 +223,8 @@ pub const Tabs = struct {
             };
             state.capture = capture;
         }
-        self.leave(app);
+        self.switchAway(app);
+        state.inline_sid = inline_sid;
         app.web_view = false;
         app.shell_prefix_pending = false;
         self.state = state;
@@ -265,6 +297,34 @@ pub const Tabs = struct {
         for (self.parked.items) |s| if (s.request_id == r) return s;
         return null;
     }
+
+    fn inlineCommand(self: *const Tabs, id: u64) bool {
+        if (self.state) |s| if (s.inline_sid != null and s.shell_id == id) return true;
+        for (self.parked.items) |s| if (s.inline_sid != null and s.shell_id == id) return true;
+        for (self.captures.items) |c| if (c.id == id) return true;
+        return false;
+    }
+
+    // Each host watches the same local daemon. Its list can arrive before
+    // the opener sees shell_opened, so reconcile on both messages.
+    fn hideCommands(self: *Tabs, owner: *const Tabs) void {
+        if (self.catalog_arena == null) return;
+        // proto.decode allocates the entire list in our private arena.
+        const entries = @constCast(self.catalog);
+        var count: usize = 0;
+        for (entries, 0..) |info, i| {
+            if (owner.inlineCommand(info.shell_id)) continue;
+            if (i != count) entries[count] = info;
+            count += 1;
+        }
+        self.catalog = entries[0..count];
+    }
+
+    fn hideOnOtherHosts(self: *const Tabs, app: *const App) void {
+        const host = app.host orelse return;
+        for (host.workspace.hosts.items) |h| if (h != host) h.app.local.hideCommands(self);
+    }
+
     pub fn handle(self: *Tabs, app: *App, line: []u8) void {
         defer app.gpa.free(line);
         const c = self.conn orelse return;
@@ -296,6 +356,7 @@ pub const Tabs = struct {
         for (self.captures.items, 0..) |*capture, i| switch (msg) {
             .shell_opened => |opened| if (opened.request_id == capture.request) {
                 capture.id = opened.shell_id;
+                self.hideOnOtherHosts(app);
                 return;
             },
             .shell_exited => |exit| if (capture.id == exit.shell_id) {
@@ -319,6 +380,10 @@ pub const Tabs = struct {
                 arena = .init(app.gpa);
                 self.catalog = list.shells;
                 if (state) |s| if (s.attached and !s.finished and self.indexOf(s.shell_id.?) == null) self.leave(app);
+                self.hideCommands(self);
+                if (app.host) |host| for (host.workspace.hosts.items) |h| {
+                    if (h != host) self.hideCommands(&h.app.local);
+                };
                 app.restoreShell();
                 app.saved_shell = null;
             },
@@ -330,6 +395,7 @@ pub const Tabs = struct {
                 }
                 state.?.shell_id = opened.shell_id;
                 state.?.attached = true;
+                if (state.?.inline_sid != null) self.hideOnOtherHosts(app);
             },
             .shell_snapshot => |snap| {
                 const s = state orelse return;
@@ -422,7 +488,7 @@ pub const Tabs = struct {
                 '1'...'9' => return app.jumpToTab(k.codepoint - '0'),
                 'l' => return self.open(app),
                 'c' => {
-                    self.leave(app);
+                    self.switchAway(app);
                     app.newSession() catch app.setNotice("could not create session", .{});
                     return;
                 },
@@ -445,7 +511,7 @@ pub const Tabs = struct {
             if (k.mods.alt and k.codepoint >= '1' and k.codepoint <= '9') return app.jumpToTab(k.codepoint - '0');
             if (@import("keys.zig").optionTabNavigationDirection(k)) |direction| return app.cycleTab(direction);
             if (!self.scroll_mode and emulator != null and !emulator.?.onAlternateScreen() and @import("keys.zig").isNewSessionKey(k)) {
-                self.leave(app);
+                self.switchAway(app);
                 app.newSession() catch app.setNotice("could not create session", .{});
                 return;
             }
@@ -507,18 +573,19 @@ pub const Tabs = struct {
         }
     }
 
-    pub fn draw(self: *Tabs, app: *App, win: vaxis.Window, arena: std.mem.Allocator) !void {
+    pub fn draw(self: *Tabs, app: *App, win: vaxis.Window, arena: std.mem.Allocator, pane_label: []const vaxis.Segment) !void {
         const state = self.state orelse return;
         const grid = shell.gridSize(app, 0);
         const bar = win.child(.{ .y_off = win.height - 1, .height = 1 });
         bar.fill(.{ .style = Palette.status_bar });
         const status = if (state.finished) (if (state.exit_code) |code| try std.fmt.allocPrint(arena, " local · exit {d} · press Enter to return · y copy", .{code}) else " local · stopped · press Enter to return · y copy") else if (app.shell_prefix_pending) " local shell · w panes · 1-9 tab · n/p next/prev · l local shell · c session · d return · q detach" else if (self.scroll_mode) " local shell · scroll · i resume" else if (state.live() == null) " opening local shell…" else " local shell";
-        const cwd = if (state.shell_id) |id| if (self.indexOf(id)) |i| self.catalog[i].cwd else "" else "";
+        const cwd = if (state.inline_sid != null) app.localShellCwd() else if (state.shell_id) |id| if (self.indexOf(id)) |i| self.catalog[i].cwd else "" else "";
+        const prefix = bar.print(pane_label, .{ .wrap = .none });
         _ = bar.print(&.{
             .{ .text = status, .style = Palette.status_approval },
             .{ .text = "  ", .style = Palette.status_bar },
-            .{ .text = cwd, .style = Palette.status_bar },
-        }, .{ .wrap = .none });
+            .{ .text = if (app.notice.items.len > 0) app.notice.items else cwd, .style = if (app.notice.items.len > 0) Palette.status_notice else Palette.status_bar },
+        }, .{ .col_offset = prefix.col, .wrap = .none });
         const live = state.live();
         if (live) |em| if (!state.finished and (grid.cols != state.sent_cols or grid.rows != state.sent_rows)) {
             try em.resize(grid.cols, grid.rows);
@@ -528,7 +595,7 @@ pub const Tabs = struct {
         };
         // A standalone split has no conversation of its own. Drawing
         // app.view here could duplicate a neighbour's private transcript.
-        if (app.host != null and app.host.?.workspace.panes.active()) {
+        if (state.inline_sid == null and app.host != null and app.host.?.workspace.panes.active()) {
             state.screen_height = grid.rows;
             state.screen_top = @intCast(app.tabBarRows());
         } else {

@@ -503,8 +503,11 @@ sleeping laptop. It does not suspend the OS or contact a remote machine.
 
 `zig build tty-test -- --filter 11_local` checks that the conversation
 stays visible above a local command and an interactive shell, including
-after reattachment. It also checks that local output stays out of the
-session transcript.
+after reattachment. It runs `! make install` against an isolated Makefile
+whose install target only prints markers and reads input. Switching tabs
+during the command must preserve its output and the tab count. Local output
+stays out of the session transcript. Scenario `15_panes` repeats the
+command and focus checks in a split.
 
 `zig build tty-test -- --filter 12_remote` runs the TUI with separate
 local and remote stores. A test SSH executable starts the real Marlin

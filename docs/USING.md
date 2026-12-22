@@ -199,14 +199,19 @@ effort. Repeat inside any pane to subdivide it.
 | `/split ! make test` | Run a local command and keep its output visible until Enter |
 | `/zoom`, `/only` | Toggle full size, or remove all other panes from the layout |
 
-Press Esc for normal mode, then Ctrl+W and one key. In a live shell use
-the shell prefix followed by `w` and the same key. With the default prefix,
-Ctrl+B `w h` moves left while Ctrl+W still reaches the program in the shell.
+At an empty prompt, press Ctrl+W then `v` to split right or `s` to split
+below. Press Ctrl+W then an arrow key to focus the pane in that direction.
+Ctrl+W shows the pane keys in the status line. Press Esc to cancel.
+
+While typing a draft, Ctrl+W deletes the preceding word. Press Esc first
+to use pane commands in normal mode without changing the draft. In a live
+shell, use the shell prefix followed by `w` and the same key. With the
+default prefix, Ctrl+B `w` then ← moves left while Ctrl+W reaches the shell.
 
 | Key | Action |
 |---|---|
 | `v` / `s` | Split right / below |
-| `h j k l` | Focus left, down, up or right |
+| `← ↓ ↑ →` or `h j k l` | Focus left, down, up or right |
 | `w` / `p` | Cycle / previous focus |
 | `H J K L` | Move to the corresponding outer edge |
 | `x` | Exchange with the next pane |
@@ -215,12 +220,18 @@ Ctrl+B `w h` moves left while Ctrl+W still reaches the program in the shell.
 | `z` | Zoom or restore the focused pane |
 | `c` / `o` | Close this view / keep only this view |
 
-The `▌` in the status line marks keyboard focus. Click a pane to focus it,
-drag a divider to resize, or scroll under the pointer without moving focus.
-Choosing an already visible tab focuses it. Other tabs replace the focused
-pane. Closing a pane leaves its session or shell running. Ctrl+W in insert
-mode still deletes a word or archives an empty session, as does Ctrl+D
-on an empty prompt.
+Each pane shows its tab type, number, name and activity marker in the status
+line. The `▌` marks keyboard focus. Click a pane to focus it, drag a divider
+to resize, or scroll under the pointer without moving focus.
+
+A tab can occupy one pane at a time. Next and previous skip tabs in other
+panes. If all tabs are on screen, focus stays put. Clicking an occupied tab
+or pressing Alt+number for it shows a notice. To switch panes, click inside
+the pane or use Ctrl+W then an arrow. A tab flagged for approval still
+takes you to the pending request when clicked.
+
+Closing a pane leaves its session or shell running. Ctrl+D at an empty
+insert prompt archives the current session.
 
 A small terminal temporarily shows just the focused pane. Clean detach and
 reboot save the layout on this client for the same starting host and session.
@@ -237,7 +248,7 @@ a session handle and has no shell execution or keystroke capability.
 | Type in the TUI | Where it runs | Where output goes |
 |---|---|---|
 | `!` | New login shell on the TUI machine | A persistent shell tab marked `⌂` |
-| `!pwd` or `! pwd` | One command on the TUI machine | A local tab, then Enter returns to Marlin |
+| `!pwd` or `! pwd` | One command on the TUI machine | Inline in the current tab and pane. Press Enter after exit to return to the conversation |
 | `!c pwd` | One command on the TUI machine | System clipboard only |
 | `!!c pwd` | One command on the session host | Clipboard and session transcript |
 | `!!` | Login shell in the current agent session | The session transcript when the shell exits |
@@ -250,12 +261,16 @@ both shortcuts start in the session directory. Existing shortcuts such as
 `!rb` and `!c` still work. Use a space after `!` to run a command with the
 same name as a shortcut.
 
-In a single pane, `!` and `!!` show the prompt below the conversation.
-A separate local shell pane uses its full area for the shell. As shell
-output grows, earlier messages scroll out of view. Full-screen programs
-like Vim take the whole terminal area. Local shells keep their own tab
-and scrollback. Their output stays on the TUI machine and never enters
-the agent transcript.
+A one-off command like `! make install` runs below the conversation. Its
+tab shows `●` while it runs. Switch tabs or panes and come back to see
+the output and exit status. Local output stays on the TUI machine and
+never enters the agent transcript.
+
+Bare `!` opens a persistent shell tab. In a single pane, both `!` and
+`!!` show the prompt below the conversation. An explicit `/split !` or
+`/split ! make test` gives the shell its own pane. As output grows, earlier
+messages scroll out of view. Full-screen programs like Vim take the
+available terminal area.
 
 A yellow `●` beside a shell tab means a foreground command is running.
 It stays visible when you switch tabs and clears when the prompt returns.

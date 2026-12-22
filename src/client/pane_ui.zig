@@ -23,6 +23,52 @@ pub fn visible(app: *const App, sid: u64) bool {
     return h.workspace.panes.find(.{ .host = h, .sid = sid }) != null;
 }
 
+// The strip numbers root sessions by host and standalone shells by their
+// local daemon ID. A shell may still be waiting for its open reply.
+pub const Tab = struct {
+    host: ?*tui.Host,
+    id: u64,
+
+    pub fn fromPane(target: Target) ?Tab {
+        const app = &target.host.app;
+        if (target.local) |request| {
+            const state = app.local.byRequest(request) orelse return null;
+            return .{ .host = null, .id = state.shell_id orelse return null };
+        }
+        return .{ .host = target.host, .id = app.rootSessionId(target.sid) };
+    }
+
+    pub fn matches(tab: Tab, host: *tui.Host, sid: u64, local_id: ?u64) bool {
+        if (local_id) |id| return tab.host == null and tab.id == id;
+        return tab.host == host and tab.id == sid;
+    }
+};
+
+pub fn occupied(host: *tui.Host, sid: u64, local_id: ?u64) bool {
+    const t = &host.workspace.panes;
+    for (t.nodes.items, 0..) |node, i| {
+        if (i == t.focus) continue;
+        const tab = Tab.fromPane(node.target orelse continue) orelse continue;
+        if (tab.matches(host, sid, local_id)) return true;
+    }
+    return false;
+}
+
+pub fn tickSpinners(app: *App) void {
+    app.view.spinner_frame +%= 1;
+    if (app.pane_rect == null) return;
+    const t = &app.host.?.workspace.panes;
+    if (t.zoom or t.compact) return;
+    for (t.nodes.items) |node| {
+        const target = node.target orelse continue;
+        if (target.local != null) continue;
+        const owner = &target.host.app;
+        const view = if (target.sid == owner.view.sid) &owner.view else owner.saved_views.get(target.sid) orelse continue;
+        // A focused local shell can have another pane's session underneath it.
+        if (view != &app.view) view.spinner_frame +%= 1;
+    }
+}
+
 // During synchronous event handling or painting, expose a second live
 // view to the existing single-view routines. No I/O loop reentry here.
 pub const Scope = struct {
@@ -97,7 +143,7 @@ pub fn split(app: *App, axis: panes.Axis, args: []const u8) !void {
         try app.local.park(app);
         const initial = initialSize(app, axis);
         defer initial.restore(app);
-        app.local.run(app, std.mem.trimStart(u8, arg[1..], " \t"), false);
+        app.local.runSplit(app, std.mem.trimStart(u8, arg[1..], " \t"));
         if (app.local.state == null) {
             if (source.local) |r| app.local.unpark(app, r);
             return;
@@ -215,8 +261,9 @@ pub fn close(app: *App, i: usize) void {
     if (t.at(t.root).split == null) t.deinit(app.gpa);
 }
 
-// Tab changes replace this window. A tab already on screen just takes focus.
+// Explicit session jumps can still focus a visible view, e.g. a pending approval.
 pub fn reconcile(app: *App) void {
+    app.local.syncSession(app);
     const h = app.host orelse return;
     const t = &h.workspace.panes;
     if (!t.active() or h.workspace.focus != null) return;
@@ -250,7 +297,13 @@ pub fn key(app: *App, k: vaxis.Key) void {
         '.' => @as(u21, '>'),
         '=' => @as(u21, '+'),
         else => k.codepoint,
-    } else k.codepoint;
+    } else switch (k.codepoint) {
+        vaxis.Key.left => 'h',
+        vaxis.Key.down => 'j',
+        vaxis.Key.up => 'k',
+        vaxis.Key.right => 'l',
+        else => k.codepoint,
+    };
     if (code == 'v' or code == 's') return split(app, if (code == 'v') .columns else .rows, "") catch |e| app.setNotice("split failed ({t})", .{e});
     if (!t.active()) return;
     switch (code) {
@@ -299,6 +352,7 @@ pub fn mouse(app: *App, original: vaxis.Mouse) ?vaxis.Mouse {
             if (m.type == .press and m.button == .left) focus(app, i) else if (m.button == .wheel_up or m.button == .wheel_down) {
                 const p = n.target.?;
                 const a = &p.host.app;
+                const command = a.local.forSession(p.sid);
                 const scope = Scope.enter(a, if (p.local != null) a.view.sid else p.sid) orelse return null;
                 defer scope.leave();
                 const bar = a.show_tab_bar;
@@ -308,6 +362,9 @@ pub fn mouse(app: *App, original: vaxis.Mouse) ?vaxis.Mouse {
                 m.row -= @intCast(n.rect.y);
                 if (p.local) |request| {
                     a.local.state = if (scope.local != null and scope.local.?.request_id == request) scope.local else a.local.byRequest(request) orelse return null;
+                    a.local.mouse(a, m);
+                } else if (command) |s| {
+                    a.local.state = s;
                     a.local.mouse(a, m);
                 } else if (!shell.mouse(a, m)) tui.handleMouse(a, m);
             }

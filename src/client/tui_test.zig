@@ -1563,6 +1563,50 @@ test "bang command captures a local one-shot and keeps its history" {
     try std.testing.expectEqualStrings("/workspace", app.localShellCwd());
 }
 
+test "a local command occupies its session tab across host catalogs and tab switches" {
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    var output: Io.Writer.Allocating = .init(gpa);
+    defer output.deinit();
+    var conn: attach.Conn = undefined;
+    conn.gpa = gpa;
+    conn.writer = &output.writer;
+    conn.shell_capture = true;
+    var ws: tui.Workspace = undefined;
+    ws.hosts = .empty;
+    ws.panes = .{};
+    var hosts: [2]tui.Host = undefined;
+    for (&hosts) |*host| {
+        host.workspace = &ws;
+        host.app = .{ .gpa = gpa, .io = std.testing.io, .conn = &conn, .host = host, .view = .{ .sid = 3, .editor = Editor.init(gpa) } };
+        host.app.local.conn = &conn;
+        try ws.hosts.append(arena.allocator(), host);
+    }
+    defer for (&hosts) |*host| host.app.deinit();
+    const app = &hosts[0].app;
+    const other = &hosts[1].app;
+    app.runCommand("! make install");
+    const command = app.local.state.?;
+    try std.testing.expectEqual(3, command.inline_sid.?);
+    const list = proto.DaemonMsg{ .shell_list_result = .{ .shells = &.{ .{ .shell_id = 5 }, .{ .shell_id = 6 }, .{ .shell_id = 7 } } } };
+    other.local.handle(other, try proto.encode(gpa, list));
+    app.local.handle(app, try proto.encode(gpa, proto.DaemonMsg{ .shell_opened = .{ .shell_id = 6, .request_id = command.request_id } }));
+    app.local.handle(app, try proto.encode(gpa, list));
+    app.local.switchAway(app);
+    other.local.handle(other, try proto.encode(gpa, list));
+    for (&hosts) |*host| {
+        const tabs = host.app.local.catalog;
+        try std.testing.expectEqual(2, tabs.len);
+        try std.testing.expect(tabs[0].shell_id == 5 and tabs[1].shell_id == 7);
+    }
+    app.local.handle(app, try proto.encode(gpa, proto.DaemonMsg{ .shell_exited = .{ .shell_id = 6, .code = 0 } }));
+    app.local.syncSession(app);
+    try std.testing.expect(app.local.state == command and command.finished);
+    app.removeSessionSummary(3);
+    try std.testing.expect(app.local.forSession(3) == null);
+}
+
 // Case: a half-written prompt was gone after a reboot. The client hands the
 // daemon each tab's draft when the tab is parked and before it exits; the
 // daemon hands it back on the next attach.
@@ -2679,7 +2723,7 @@ test "deleting an image placeholder removes the block atomically and drops it fr
     try std.testing.expectEqual(@as(usize, 0), fourth_msg.input.attachments.len);
 }
 
-test "Ctrl+D aliases Ctrl+W at an empty input prompt but keeps normal-mode scrolling" {
+test "Ctrl+W opens pane commands at an empty prompt and Ctrl+D alone archives" {
     const gpa = std.testing.allocator;
     var threaded: std.Io.Threaded = .init(gpa, .{});
     defer threaded.deinit();
@@ -2697,7 +2741,10 @@ test "Ctrl+D aliases Ctrl+W at an empty input prompt but keeps normal-mode scrol
     const ctrl_w = vaxis.Key{ .codepoint = 'w', .mods = .{ .ctrl = true } };
 
     try std.testing.expect(isArchiveCurrentKey(&app, ctrl_d));
-    try std.testing.expect(isArchiveCurrentKey(&app, ctrl_w));
+    try std.testing.expect(!isArchiveCurrentKey(&app, ctrl_w));
+    try handleKey(&app, ctrl_w);
+    try std.testing.expect(app.pane_prefix);
+    app.pane_prefix = false;
     app.mode = .normal;
     try std.testing.expect(!isArchiveCurrentKey(&app, ctrl_d));
     try std.testing.expect(!isArchiveCurrentKey(&app, ctrl_w));
@@ -2711,6 +2758,9 @@ test "Ctrl+D aliases Ctrl+W at an empty input prompt but keeps normal-mode scrol
     app.view.editor.insertSlice("draft survives");
     try std.testing.expect(!isArchiveCurrentKey(&app, ctrl_d));
     try std.testing.expect(!isArchiveCurrentKey(&app, ctrl_w));
+    try handleKey(&app, ctrl_w);
+    try std.testing.expect(!app.pane_prefix);
+    try std.testing.expectEqualStrings("draft ", app.view.editor.text.items);
     app.view.editor.clear();
 
     try app.view.attachments.append(gpa, .{
@@ -2730,8 +2780,8 @@ test "Ctrl+D aliases Ctrl+W at an empty input prompt but keeps normal-mode scrol
     // The shared /archive path retains its running-session guard.
     app.view.state = .running;
     try handleKey(&app, ctrl_w);
-    try std.testing.expect(std.mem.indexOf(u8, app.notice.items, "interrupt it first") != null);
-    app.notice.clearRetainingCapacity();
+    try std.testing.expect(app.pane_prefix);
+    app.pane_prefix = false;
     try handleKey(&app, ctrl_d);
     try std.testing.expect(std.mem.indexOf(u8, app.notice.items, "interrupt it first") != null);
 }
@@ -4558,6 +4608,33 @@ test "tab navigation keeps the source label and only visible titles get clipped"
     for (tiny.items) |item| try std.testing.expectEqualStrings("", item.label);
     const wide = try layoutTabBar(arena, &app, 120);
     for (wide.items) |item| try std.testing.expectEqualStrings(prefix, item.label);
+}
+
+test "occupied tab clicks and recent session jumps keep the current pane" {
+    const gpa = std.testing.allocator;
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    var ws: tui.Workspace = undefined;
+    ws.panes = .{};
+    defer ws.panes.deinit(gpa);
+    var h: tui.Host = undefined;
+    h.workspace = &ws;
+    const app = &h.app;
+    app.* = .{ .host = &h, .gpa = gpa, .io = threaded.io(), .conn = undefined, .view = .{ .sid = 3, .editor = Editor.init(gpa) } };
+    defer app.deinit();
+    try ws.panes.divide(gpa, .{ .host = &h, .sid = 3 }, .{ .host = &h, .sid = 4 }, .rows);
+    const upper = ws.panes.find(.{ .host = &h, .sid = 3 }).?;
+    ws.panes.select(upper);
+    try app.tab_hits.append(gpa, .{ .start_col = 3, .end_col = 11, .sid = 4 });
+    handleMouse(app, .{ .row = 0, .col = 4, .button = .left, .mods = .{}, .type = .press });
+    try std.testing.expectEqualStrings("tab already in another pane", app.notice.items);
+    try app.recent_sessions.appendSlice(gpa, &.{ 3, 4 });
+    app.cycleSession(1);
+    app.cycleSession(-1);
+    app.jumpToSession(2);
+    try std.testing.expectEqual(0, app.recent_cursor);
+    try std.testing.expectEqual(3, app.view.sid);
+    try std.testing.expectEqual(upper, ws.panes.focus);
 }
 
 test "mixed hosts use one cell each and preserve the tab label and click target" {

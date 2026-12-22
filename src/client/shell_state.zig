@@ -17,6 +17,9 @@ pub const ShellState = struct {
     /// False while the connection is down, until reattached.
     attached: bool = true,
     capture: bool = false,
+    /// A one-off local command occupies its originating session's tab.
+    /// Client-only, never sent to the local daemon.
+    inline_sid: ?u64 = null,
     local_scroll: bool = false,
     screen_top: u16 = 0,
     screen_height: u16 = 0,

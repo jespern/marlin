@@ -558,6 +558,14 @@ fn scenarioMidturnSteerEditAndInterrupt(ctx: *const Context) !void {
     try term.sendText("cancelable turn");
     try term.sendKey(.enter, .{});
     try sb.waitForGateReady("turn3", default_timeout_ms);
+    // The provider is blocked. Only animation ticks can advance the spinner
+    // in pane 1 while the new, idle pane has keyboard focus.
+    try windowKey(term, "s");
+    try term.waitForAll(&.{ "│❯ 1 work ●", "▌❯ 3 work ·" }, default_timeout_ms);
+    try term.waitForText("⠙", default_timeout_ms);
+    try term.waitForText("⠹", default_timeout_ms);
+    try windowKey(term, "c");
+    try term.waitForAbsent("▌❯ 3", default_timeout_ms);
     try term.sendKey(.key_c, .{ .ctrl = true });
     try term.waitForText("interrupted", default_timeout_ms);
     try sb.releaseGate("turn3");
@@ -789,7 +797,7 @@ fn scenarioLiveShellTab(ctx: *const Context) !void {
 }
 
 /// 10. Day-to-day history recall (`Up`), fuzzy history search (`Ctrl+R`),
-/// `/help`, `/cwd`, `/model` picker, and `Ctrl+W` archive on empty composer.
+/// `/help`, `/cwd`, `/model` picker, and empty-composer shortcuts.
 fn scenarioHistoryRecallAndCommands(ctx: *const Context) !void {
     const json =
         \\{
@@ -856,11 +864,17 @@ fn scenarioHistoryRecallAndCommands(ctx: *const Context) !void {
     try term.sendKey(.escape, .{});
     try term.waitForAbsent("NORMAL MODE · shortcuts", default_timeout_ms);
 
-    // Ctrl+N opens a second tab so Ctrl+W can archive it cleanly.
+    // Ctrl+D archives the new session and returns to the previous tab.
     try term.sendKey(.key_n, .{ .ctrl = true });
     try term.waitForAbsent("ack-beta", default_timeout_ms);
-    try term.sendKey(.key_w, .{ .ctrl = true });
+    try term.sendKey(.key_d, .{ .ctrl = true });
     try term.waitForText("ack-beta", default_timeout_ms);
+
+    // Without Esc, Ctrl+W must keep this conversation and offer a split.
+    try term.sendKey(.key_w, .{ .ctrl = true });
+    try term.waitForAll(&.{ "ack-beta", "v right · s below" }, default_timeout_ms);
+    try term.sendText("v");
+    try term.waitForAll(&.{ "ack-beta", "▌" }, default_timeout_ms);
 
     try detachCleanly(term);
     try sb.prov.?.waitAndExpectSuccess(default_timeout_ms);
@@ -896,6 +910,26 @@ fn scenarioLocalShellTabs(ctx: *const Context) !void {
         try term.waitForAbsent("●", default_timeout_ms);
         try term.sendKey(.digit_1, .{ .alt = true });
         try term.waitForText("testing", default_timeout_ms);
+        // Keep the command alive long enough to observe its tab identity.
+        const makefile = try std.fs.path.join(ctx.gpa, &.{ sb.work_dir, "Makefile" });
+        defer ctx.gpa.free(makefile);
+        try Io.Dir.cwd().writeFile(ctx.io, .{
+            .sub_path = makefile,
+            .data = "install:\n\t@echo INSTALL_READY; read answer; echo FINISHED-$$answer\n",
+        });
+        try term.sendText("! make install\r");
+        try term.waitForAll(&.{ "BEFORE_LOCAL_SHELL", "INSTALL_READY" }, default_timeout_ms);
+        try term.waitForRowContains(0, "❯ 1 work ●", default_timeout_ms);
+        try term.waitForAbsent("$ ⌂3 ", default_timeout_ms);
+        try term.sendKey(.arrow_right, .{ .alt = true });
+        try term.waitForText("FIRST-eleven", default_timeout_ms);
+        try term.waitForAbsent("INSTALL_READY", default_timeout_ms);
+        try term.sendKey(.arrow_left, .{ .alt = true });
+        try term.waitForText("INSTALL_READY", default_timeout_ms);
+        try term.sendText("done\r");
+        try term.waitForAll(&.{ "FINISHED-done", "press Enter to return" }, default_timeout_ms);
+        try term.sendKey(.enter, .{});
+        try term.waitForText("local/testing", default_timeout_ms);
         try term.sendText("!\r");
         try term.waitForRowContains(0, "$ ⌂3 ", default_timeout_ms);
         try term.sendText("echo SECOND-${kept:-empty}\r");
@@ -1190,9 +1224,20 @@ fn scenarioPanes(ctx: *const Context) !void {
     try term.waitForAll(&.{ "left-draft", "right-draft" }, default_timeout_ms);
     try term.sendKey(.escape, .{});
     try windowKey(term, "h");
+    // With both tabs on screen, cycling must leave the left pane focused.
+    try term.sendKey(.arrow_right, .{});
     try windowKey(term, "z");
     try term.waitForAbsent("right-draft", default_timeout_ms);
     try term.waitForText("left-draft", default_timeout_ms);
+    // Zoom makes focus observable. The draft in each pane must survive.
+    try term.sendKey(.key_w, .{ .ctrl = true });
+    try term.sendKey(.arrow_right, .{});
+    try term.waitForText("right-draft", default_timeout_ms);
+    try term.waitForAbsent("left-draft", default_timeout_ms);
+    try term.sendKey(.key_w, .{ .ctrl = true });
+    try term.sendKey(.arrow_left, .{});
+    try term.waitForText("left-draft", default_timeout_ms);
+    try term.waitForAbsent("right-draft", default_timeout_ms);
     try windowKey(term, "z");
     try term.waitForText("right-draft", default_timeout_ms);
     try term.resize(38, 18);
@@ -1204,6 +1249,19 @@ fn scenarioPanes(ctx: *const Context) !void {
     try term.sendKey(.key_u, .{ .ctrl = true });
     try term.sendText("/split !! echo REMOTE_$((6*7))\r");
     try term.waitForAll(&.{ "left-draft", "REMOTE_42", "exited 0" }, default_timeout_ms);
+    try term.sendText("! echo INLINE_$((5+6)); read answer; echo END-$answer\r");
+    try term.waitForAll(&.{ "left-draft", "REMOTE_42", "INLINE_11", "▌❯ 3 " }, default_timeout_ms);
+    try term.waitForAbsent("$ ⌂4 ", default_timeout_ms);
+    try term.sendKey(.key_b, .{ .ctrl = true });
+    try term.sendText("wk");
+    try term.waitForText("▌❯ 2 ", default_timeout_ms);
+    try term.waitForAll(&.{ "REMOTE_42", "INLINE_11" }, default_timeout_ms);
+    try windowKey(term, "j");
+    try term.waitForText("▌❯ 3 ", default_timeout_ms);
+    try term.sendText("yes\r");
+    try term.waitForAll(&.{ "END-yes", "press Enter to return" }, default_timeout_ms);
+    try term.sendKey(.enter, .{});
+    try term.waitForAbsent("INLINE_11", default_timeout_ms);
     try term.sendText("/split !\r");
     try term.waitForText("local shell", default_timeout_ms);
     try term.sendText("echo LOCAL_$((2+3))\r");
@@ -1212,6 +1270,36 @@ fn scenarioPanes(ctx: *const Context) !void {
     try term.sendText("wz");
     try term.waitForAbsent("REMOTE_42", default_timeout_ms);
     try term.waitForText("LOCAL_5", default_timeout_ms);
+    // Leave a live shell via its prefix, then return from an empty prompt.
+    try term.sendKey(.key_b, .{ .ctrl = true });
+    try term.sendText("w");
+    try term.sendKey(.arrow_up, .{});
+    try term.waitForText("REMOTE_42", default_timeout_ms);
+    try term.waitForAbsent("LOCAL_5", default_timeout_ms);
+    // Tab 3 above tab 4. A direct jump must not pull focus into the shell.
+    try term.sendKey(.digit_4, .{ .alt = true });
+    try term.waitForText("tab already in another pane", default_timeout_ms);
+    try term.waitForText("REMOTE_42", default_timeout_ms);
+    // Close the pane above 3 so tab 2 becomes available.
+    try windowKey(term, "k");
+    try term.waitForText("▌❯ 2 work ·", default_timeout_ms);
+    try windowKey(term, "c");
+    try term.waitForText("▌❯ 3 work ·", default_timeout_ms);
+    // Wrap in both directions, skipping the shell (4) and the left pane (1).
+    try term.sendKey(.arrow_right, .{ .alt = true });
+    try term.waitForText("▌❯ 2 work ·", default_timeout_ms);
+    try term.waitForAbsent("REMOTE_42", default_timeout_ms);
+    try term.sendKey(.arrow_left, .{ .alt = true });
+    try term.waitForText("REMOTE_42", default_timeout_ms);
+    try term.waitForText("▌❯ 3 work ·", default_timeout_ms);
+    try term.sendKey(.key_w, .{ .ctrl = true });
+    try term.sendKey(.arrow_down, .{});
+    try term.waitForText("LOCAL_5", default_timeout_ms);
+    try term.waitForText("▌$ ⌂4 ", default_timeout_ms);
+    try term.sendKey(.digit_3, .{ .alt = true });
+    try term.waitForText("tab already in another pane", default_timeout_ms);
+    try term.waitForText("LOCAL_5", default_timeout_ms);
+    try term.waitForAbsent("REMOTE_42", default_timeout_ms);
     try term.sendKey(.key_b, .{ .ctrl = true });
     try term.sendText("wz");
     try term.waitForText("REMOTE_42", default_timeout_ms);

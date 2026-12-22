@@ -74,7 +74,7 @@ permissions. What Marlin adds is everything around them:
   ([setup](docs/CONFIGURATION.md#marlin-as-an-mcp-server)).
 - **Local shell tabs.** Type `!` to open a shell on the computer running the
   TUI, even with `--remote`. Switch tabs or detach and the local daemon keeps
-  it running. `!pwd` runs one local command. Both keep output out of the
+  it running. `!pwd` runs inline in the current tab. Both keep output out of the
   agent transcript. `!c pwd` copies local output and `!!c pwd` copies output
   from the session host. See [shell shortcuts](docs/USING.md#shells).
 - **A real shell in every session.** `!!` turns a session into a login shell
@@ -143,13 +143,13 @@ Inside the TUI:
 | `Ctrl+S`, `/top` | live work tree and session switcher |
 | `/host <ssh-host>`, `/host local` | open or focus a machine in this window |
 | `/go [filter]`, Ctrl+Shift+P | find a host, project, session, local shell or command |
-| `/vsplit`, `/split` | [split right or below](docs/USING.md#split-panes) with an agent or shell. Esc then Ctrl+W for pane keys |
+| `/vsplit`, `/split` | [split right or below](docs/USING.md#split-panes) with an agent or shell. Ctrl+W at an empty prompt or in normal mode for pane keys |
 | `/workspace save <name>`, `/workspace open <name>` | save or restore a group of hosts |
 | `/search <query>` | search transcripts on this host. Add `--all` before the query for all connected hosts |
 | `/cwd <path>` | change the session's directory |
 | `/group`, `/move <n>` | group tabs by project, or reorder the current tab |
 | `!` | open a persistent local shell tab |
-| `!<command>` | run one command locally, including over `--remote` |
+| `!<command>` | run one command locally in the current pane, including over `--remote` |
 | `!!` | turn the session into a shell; `Ctrl+D` hands it back |
 | `!! <command>` | run one command in that shell; its output joins the transcript |
 | `Shift+Tab` | Plan mode |

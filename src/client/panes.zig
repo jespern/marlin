@@ -12,7 +12,7 @@ pub const Target = struct {
     local: ?u64 = null,
 
     pub fn current(h: *Host) Target {
-        if (h.app.local.state) |s| return .{ .host = h, .sid = 0, .local = s.request_id };
+        if (h.app.local.standalone()) return .{ .host = h, .sid = 0, .local = h.app.local.state.?.request_id };
         return .{ .host = h, .sid = h.app.view.sid };
     }
 };

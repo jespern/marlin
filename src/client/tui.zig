@@ -18,7 +18,8 @@
 //!   normal:  ? shortcuts; Esc/i insert; j/k scroll; g/G top/bottom; gs screensaver
 //!            (Ctrl+Backspace: the orb, from any mode);
 //!            / searches this transcript; </> or Left/Right switch tabs; q quit
-//!   global:  Ctrl+N creates a session; Ctrl+D/Ctrl+W archive when input is empty;
+//!   global:  Ctrl+N creates a session; Ctrl+D archives at an empty prompt;
+//!            Ctrl+W starts a pane command there or in normal mode;
 //!            Alt+S copies a screenshot of the window to the clipboard (macOS);
 //!            Ctrl+L clears/redraws and returns to bottom;
 //!            Ctrl+T toggles the expanded tool transcript;
@@ -1554,6 +1555,9 @@ pub const App = struct {
                 .activity = if (unread and tabActivityRank(own) <= tabActivityRank(.done)) .done else own,
                 .active = session.sid == self.view.sid,
             };
+            if (self.local.forSession(session.sid)) |command| {
+                if (!command.finished and tabActivityRank(state.activity) < tabActivityRank(.running)) state.activity = .running;
+            }
             has_children = has_children or session.parent_sid != null;
         }
         if (!has_children) return states;
@@ -1607,7 +1611,7 @@ pub const App = struct {
     }
 
     pub fn openWeb(self: *App) void {
-        self.local.leave(self);
+        self.local.switchAway(self);
         self.web_view = true;
         self.top_view = null;
         self.web_scroll = 0;
@@ -1917,18 +1921,29 @@ pub const App = struct {
     pub fn cycleSession(self: *App, direction: i8) void {
         if (self.recent_sessions.items.len < 2) return;
         const len = self.recent_sessions.items.len;
-        if (direction > 0) {
-            self.recent_cursor = (self.recent_cursor + 1) % len;
-        } else {
-            self.recent_cursor = if (self.recent_cursor == 0) len - 1 else self.recent_cursor - 1;
+        var cursor = self.recent_cursor;
+        for (1..len) |_| {
+            cursor = adjacentIndex(cursor, len, direction);
+            const sid = self.recent_sessions.items[cursor];
+            if (pane_ui.visible(self, sid)) continue;
+            self.recent_cursor = cursor;
+            self.switchSession(sid, false) catch self.setNotice("could not switch session", .{});
+            return;
         }
-        const sid = self.recent_sessions.items[self.recent_cursor];
-        self.switchSession(sid, false) catch self.setNotice("could not switch session", .{});
     }
 
-    /// Move in the same root-session order shown by the tab
-    /// strip. This is deliberately separate from gt/gT, whose useful Vim-like
-    /// contract is MRU navigation across every session (including children).
+    fn adjacentIndex(index: usize, len: usize, direction: i8) usize {
+        return if (direction > 0) (index + 1) % len else (index + len - 1) % len;
+    }
+
+    /// Strip clicks and numbered jumps replace only the focused pane.
+    pub fn selectTab(self: *App, h: ?*Host, sid: u64, local_id: ?u64) void {
+        if (h orelse self.host) |owner| {
+            if (pane_ui.occupied(owner, sid, local_id)) return self.setNotice("tab already in another pane", .{});
+        }
+        self.chooseTab(h, sid, local_id);
+    }
+
     pub fn chooseTab(self: *App, h: ?*Host, sid: u64, local_id: ?u64) void {
         if (local_id) |id| return self.local.select(self, id);
         const target = if (h) |host| &host.app else self;
@@ -1937,7 +1952,7 @@ pub const App = struct {
         }
         if (target != self and target.local.state != null and target.host.?.workspace.panes.find(@import("panes.zig").Target.current(target.host.?)) != null) {
             target.local.park(target) catch return;
-        } else target.local.leave(target);
+        } else target.local.switchAway(target);
         target.web_view = false;
         target.switchSession(sid, true) catch return self.setNotice("could not switch tab", .{});
         if (self.host) |owner| owner.workspace.requested = null;
@@ -1954,17 +1969,23 @@ pub const App = struct {
 
     fn cycleWorkspaceTab(self: *App, direction: i8) bool {
         const h = self.host orelse return false;
-        if (h.workspace.hosts.items.len < 2) return false;
+        const inline_command = self.local.state != null and !self.local.standalone();
+        if (h.workspace.hosts.items.len < 2 and !h.workspace.panes.active() and !inline_command) return false;
         var arena = std.heap.ArenaAllocator.init(self.gpa);
         defer arena.deinit();
         const tabs = drawing.tabCandidates(arena.allocator(), self) catch return true;
         if (tabs.len == 0) return true;
-        const current = for (tabs, 0..) |tab, n| {
+        var current = for (tabs, 0..) |tab, n| {
             if (tab.active) break n;
-        } else 0;
-        const selected = if (direction > 0) (current + 1) % tabs.len else (current + tabs.len - 1) % tabs.len;
-        const tab = tabs[selected];
-        self.chooseTab(tab.host, tab.sid, tab.local_id);
+        } else if (direction > 0) tabs.len - 1 else 0;
+        for (0..tabs.len) |_| {
+            current = adjacentIndex(current, tabs.len, direction);
+            const tab = tabs[current];
+            if (tab.active) break;
+            if (pane_ui.occupied(tab.host orelse h, tab.sid, tab.local_id)) continue;
+            self.chooseTab(tab.host, tab.sid, tab.local_id);
+            break;
+        }
         return true;
     }
 
@@ -1991,20 +2012,20 @@ pub const App = struct {
                 // The strip reserves one placeholder for a host without a catalog.
                 if (number <= @max(roots.len, 1)) {
                     const sid = rootTabSidAtIndex(&host.app, roots, number) orelse host.app.view.sid;
-                    return self.chooseTab(host, sid, null);
+                    return self.selectTab(host, sid, null);
                 }
                 number -= @max(roots.len, 1);
             }
         } else {
             const roots = self.rootIndices(arena.allocator()) catch return;
             if (rootTabSidAtIndex(self, roots, number)) |sid| {
-                return self.chooseTab(null, sid, null);
+                return self.selectTab(null, sid, null);
             }
-            if (roots.len == 0 and number == 1 and self.local.catalog.len != 0) return self.local.leave(self);
+            if (roots.len == 0 and number == 1 and self.local.catalog.len != 0) return self.selectTab(null, self.view.sid, null);
             number -|= @max(roots.len, 1);
         }
         if (number > 0 and number <= self.local.catalog.len)
-            return self.local.select(self, self.local.catalog[number - 1].shell_id);
+            return self.selectTab(null, 0, self.local.catalog[number - 1].shell_id);
         self.setNotice("no tab {d}", .{index});
     }
 
@@ -2012,8 +2033,9 @@ pub const App = struct {
     /// recency list). Counts past the end clamp to the oldest, like vim.
     pub fn jumpToSession(self: *App, ordinal: usize) void {
         const idx = recentOrdinalIndex(self.recent_sessions.items.len, ordinal) orelse return;
-        self.recent_cursor = idx;
         const sid = self.recent_sessions.items[idx];
+        if (sid != self.view.sid and pane_ui.visible(self, sid)) return self.setNotice("tab already in another pane", .{});
+        self.recent_cursor = idx;
         self.switchSession(sid, false) catch self.setNotice("could not switch session", .{});
     }
 
@@ -2107,7 +2129,8 @@ pub const App = struct {
         var recent_i: usize = 0;
         while (recent_i < self.recent_sessions.items.len) {
             if (self.sessionSummary(self.recent_sessions.items[recent_i]) == null) {
-                _ = self.recent_sessions.orderedRemove(recent_i);
+                const removed = self.recent_sessions.orderedRemove(recent_i);
+                if (self.local.forSession(removed)) |s| self.local.discard(self, s.request_id);
             } else {
                 recent_i += 1;
             }
@@ -2295,6 +2318,7 @@ pub const App = struct {
 
     pub fn removeSessionSummary(self: *App, sid: u64) void {
         defer self.syncSessionRefs();
+        if (self.local.forSession(sid)) |s| self.local.discard(self, s.request_id);
         // The overlay's fallback is a DISPLAY position (tree order), not the
         // storage index: keep the cursor where the removed row was so the
         // next sibling slides under it and archives can cascade with `a`.
@@ -5442,7 +5466,7 @@ pub fn terminalTitle(buf: []u8, cwd: []const u8, state: proto.SessionState, spin
 
 pub fn updateTerminalTitle(app: *App, vx: *vaxis.Vaxis, writer: *std.Io.Writer) !void {
     var buf: [512]u8 = undefined;
-    const title = if (app.local.state != null) "local shell" else terminalTitle(&buf, app.view.cwd.items, app.view.state, app.view.spinner_frame);
+    const title = if (app.local.standalone()) "local shell" else terminalTitle(&buf, app.view.cwd.items, app.view.state, app.view.spinner_frame);
     if (std.mem.eql(u8, title, app.terminal_title.items)) return;
     try vx.setTitle(writer, title);
     app.terminal_title.clearRetainingCapacity();
@@ -5957,7 +5981,7 @@ pub fn dispatchEvent(
         .tick => {
             app.maybeRequestGitStatus(nowWallMs(app.io));
             app.maybeRequestRecap(nowWallMs(app.io));
-            app.view.spinner_frame +%= 1;
+            pane_ui.tickSpinners(app);
             app.voiceTick();
             app.tickUiAnimation();
             app.expireNotice();
@@ -6672,7 +6696,7 @@ pub const Workspace = struct {
         h.last_focus = null;
         previous.terminal_focused = false;
         previous.sendPresence(true);
-        if (ws.panes.find(@import("panes.zig").Target.current(previous.host.?)) == null) previous.local.leave(previous);
+        if (ws.panes.find(@import("panes.zig").Target.current(previous.host.?)) == null) previous.local.switchAway(previous);
         next.term_rows = previous.term_rows;
         next.term_cols = previous.term_cols;
         next.cell_px_w = previous.cell_px_w;

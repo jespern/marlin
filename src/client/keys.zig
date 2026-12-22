@@ -360,12 +360,14 @@ pub fn handleKey(app: *App, key: vaxis.Key) !void {
         return;
     }
 
-    if (app.mode == .normal and app.copy_cursor == null and key.matches('w', .{ .ctrl = true })) {
+    // With text in insert mode Ctrl+W still deletes the preceding word.
+    if (key.matches('w', .{ .ctrl = true }) and app.copy_cursor == null and
+        (app.mode == .normal or app.view.editor.isEmpty()))
+    {
         app.clearPending();
         app.pane_prefix = true;
         return;
     }
-    // Close-pane muscle memory without risking a draft or attachment.
     if (isArchiveCurrentKey(app, key)) {
         app.archiveCurrentSession();
         return;
@@ -940,14 +942,11 @@ pub fn handleMouse(app: *App, m: vaxis.Mouse) void {
                 // A tab flagged ! takes you TO the parked approval, not to
                 // the tree's root; keyboard jumps (alt+N, gt) stay literal.
                 .activate => {
-                    if (hit.local_id) |id| return app.local.select(app, id);
-                    if (hit.host) |h| return app.chooseTab(h, h.app.awaitingSessionInTree(sid) orelse sid, null);
-                    if (sid == 0) {
-                        app.openWeb();
-                        return;
-                    }
-                    const target = app.awaitingSessionInTree(sid) orelse sid;
-                    app.chooseTab(null, target, null);
+                    if (hit.local_id) |id| return app.selectTab(null, 0, id);
+                    if (hit.host == null and sid == 0) return app.openWeb();
+                    const owner = if (hit.host) |h| &h.app else app;
+                    if (owner.awaitingSessionInTree(sid)) |target| return app.chooseTab(hit.host, target, null);
+                    app.selectTab(hit.host, sid, null);
                 },
                 // Reserved for a future tab menu; right-click intentionally
                 // has no product behavior yet.
@@ -1136,10 +1135,9 @@ pub fn isNewSessionKey(key: vaxis.Key) bool {
     return key.matches('n', .{ .ctrl = true });
 }
 
-/// Ctrl+D aliases Ctrl+W at an empty input prompt. In normal/copy mode it
-/// remains page-down so reading a transcript cannot accidentally archive it.
+/// Ctrl+D archives only at an empty insert prompt. In normal/copy mode it scrolls.
 pub fn isArchiveCurrentKey(app: *const App, key: vaxis.Key) bool {
-    return app.mode == .insert and (key.matches('w', .{ .ctrl = true }) or key.matches('d', .{ .ctrl = true })) and
+    return app.mode == .insert and key.matches('d', .{ .ctrl = true }) and
         app.view.editor.isEmpty() and app.activeAttachmentCount() == 0 and
         app.copy_cursor == null;
 }

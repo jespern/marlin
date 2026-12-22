@@ -110,7 +110,7 @@ pub fn tabCandidates(arena: std.mem.Allocator, app: *const App) ![]TabCandidate 
             }
         }
     } else try appendRoots(arena, app, &candidates);
-    if (app.local.state != null) for (candidates.items) |*candidate| {
+    if (app.local.standalone()) for (candidates.items) |*candidate| {
         candidate.active = false;
     };
     for (app.local.catalog) |info| {
@@ -327,8 +327,8 @@ pub const shortcut_help_rows = [_]ShortcutHelpRow{
     .{ .key = "u / Ctrl+R", .description = "undo / redo (normal mode)" },
     .{ .key = "s S C Y o O r ~", .description = "vim synonyms, open line, replace, case" },
     .{ .key = "p", .description = "paste the yank register" },
-    .{ .description = "PANES · Ctrl+W in normal mode or shell prefix then w", .heading = true },
-    .{ .key = "v s · h j k l", .description = "split right or below · focus by direction" },
+    .{ .description = "PANES · Ctrl+W at empty prompt or in normal mode · shell prefix then w", .heading = true },
+    .{ .key = "v s · arrows or hjkl", .description = "split right or below · focus by direction" },
     .{ .key = "w p · H J K L · x", .description = "cycle or previous · move to edge · exchange" },
     .{ .key = "< > + - = · z c o", .description = "resize, equalize · zoom, close, keep only" },
     .{ .description = "COPY MODE", .heading = true },
@@ -344,7 +344,7 @@ pub const shortcut_help_rows = [_]ShortcutHelpRow{
     .{ .key = "↑ / Ctrl+X (queued)", .description = "edit / cancel the newest queued message" },
     .{ .key = "Ctrl+N", .description = "create a new session" },
     .{ .key = "Ctrl+S", .description = "open the live session and process tree" },
-    .{ .key = "Ctrl+W/D (empty insert)", .description = "archive the current session" },
+    .{ .key = "Ctrl+D (empty insert)", .description = "archive the current session" },
     .{ .key = "␣text", .description = "leading space sends a /… or !… message verbatim" },
     .{ .key = "Ctrl+L", .description = "redraw and return to bottom" },
     .{ .key = "Ctrl+T", .description = "toggle tool transcript" },
@@ -574,7 +574,7 @@ fn drawWelcomeRows(win: vaxis.Window, top_rows: usize, view_h: usize, arena: std
     }
 }
 
-fn tabActivityStyle(activity: TabActivity, active: bool) vaxis.Style {
+fn tabActivityStyle(activity: TabActivity, base: vaxis.Style) vaxis.Style {
     var style: vaxis.Style = switch (activity) {
         .idle, .paused => .{ .fg = .{ .index = 8 }, .dim = true },
         .done => .{ .fg = .{ .index = 2 } },
@@ -582,16 +582,57 @@ fn tabActivityStyle(activity: TabActivity, active: bool) vaxis.Style {
         .err => .{ .fg = .{ .index = 1 }, .bold = true },
         .approval => .{ .fg = .{ .index = 3 }, .bold = true },
     };
-    style.bg = if (active) Palette.prompt_bg else Palette.command_bg;
+    style.bg = base.bg;
     return style;
 }
 
-fn drawTabBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator) !void {
+const tab_segment_count = 8;
+const TabSegments = [tab_segment_count]vaxis.Segment;
+
+fn tabSegments(arena: std.mem.Allocator, item: anytype, density: TabLayout.Density, style: vaxis.Style) !TabSegments {
+    const idle_shell = item.shell and item.activity == .idle;
+    const marker_style = tabActivityStyle(item.activity, style);
+    const regular = density == .regular;
+    const show_kind = regular or density == .compact;
+    const index_text = try std.fmt.allocPrint(arena, "{s}{d}", .{ item.mark, item.index });
+    var index_style = style;
+    index_style.bold = false;
+    index_style.dim = true;
+    const padding: []const u8 = if (regular) " " else "";
+    const glyph: []const u8 = if (item.shell) "$" else "❯";
+    const marker: []const u8 = if (idle_shell)
+        (if (show_kind) " " else "$")
+    else
+        tabActivityText(item.activity);
+    return .{
+        .{ .text = padding, .style = style },
+        .{ .text = if (show_kind) glyph else "", .style = index_style },
+        .{ .text = padding, .style = style },
+        .{ .text = index_text, .style = index_style },
+        .{ .text = if (show_kind) " " else "", .style = style },
+        .{ .text = item.label, .style = style },
+        .{ .text = padding, .style = style },
+        .{ .text = marker, .style = marker_style },
+    };
+}
+
+// Match the uncompressed strip, even when only activity dots fit above.
+fn paneLabel(arena: std.mem.Allocator, host: *tui.Host, target: panes.Target, tabs: []const TabCandidate, width: u16) !?TabSegments {
+    const tab = pane_ui.Tab.fromPane(target) orelse return null;
+    for (tabs) |candidate| {
+        if (!tab.matches(candidate.host orelse host, candidate.sid, candidate.local_id)) continue;
+        var item = candidate;
+        item.label = item.label[0..hardCellBreak(item.label, 0, @min(width / 4, tab_label_max_cells))];
+        return try tabSegments(arena, item, .regular, Palette.status_model);
+    }
+    return null;
+}
+
+fn drawTabBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, candidates: []TabCandidate) !void {
     const bar = win.child(.{ .height = tab_bar_height, .width = win.width });
     bar.fill(.{ .style = Palette.tab_bar });
     app.tab_hits.clearRetainingCapacity();
 
-    const candidates = try tabCandidates(arena, app);
     const web_width: u16 = if (app.web_available) @intCast(std.math.clamp(win.width -| candidates.len, 1, 7)) else 0;
     const available_width = win.width - web_width;
     const layout = try layoutTabs(arena, candidates, available_width);
@@ -621,45 +662,23 @@ fn drawTabBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator) !void {
             .local_id = item.local_id,
             .host = item.host,
         }) catch {};
-        const marker_style = tabActivityStyle(item.activity, item.active and !app.web_view);
-        const idle_shell = item.shell and item.activity == .idle;
+        const style = if (item.active and !app.web_view) Palette.tab_active else Palette.tab_inactive;
         if (layout.density == .activity) {
+            const idle_shell = item.shell and item.activity == .idle;
             // Each activity marker occupies exactly one cell.
             bar.writeCell(@intCast(item.x), 0, .{
                 .char = .{ .grapheme = if (idle_shell) "$" else tabActivityText(item.activity), .width = 1 },
-                .style = marker_style,
+                .style = tabActivityStyle(item.activity, style),
             });
             continue;
         }
-        const style = if (item.active and !app.web_view) Palette.tab_active else Palette.tab_inactive;
         const tab = bar.child(.{
             .x_off = @intCast(item.x),
             .width = @intCast(item.width),
             .height = 1,
         });
         tab.fill(.{ .style = style });
-        const regular = layout.density == .regular;
-        const show_kind = regular or layout.density == .compact;
-        const index_text = try std.fmt.allocPrint(arena, "{s}{d}", .{ item.mark, item.index });
-        var index_style = style;
-        index_style.bold = false;
-        index_style.dim = true;
-        const padding: []const u8 = if (regular) " " else "";
-        const glyph: []const u8 = if (item.shell) "$" else "❯";
-        const marker: []const u8 = if (idle_shell)
-            (if (show_kind) " " else "$")
-        else
-            tabActivityText(item.activity);
-        const segments = [_]vaxis.Segment{
-            .{ .text = padding, .style = style },
-            .{ .text = if (show_kind) glyph else "", .style = index_style },
-            .{ .text = padding, .style = style },
-            .{ .text = index_text, .style = index_style },
-            .{ .text = if (show_kind) " " else "", .style = style },
-            .{ .text = item.label, .style = style },
-            .{ .text = padding, .style = style },
-            .{ .text = marker, .style = marker_style },
-        };
+        const segments = try tabSegments(arena, item, layout.density, style);
         _ = tab.print(&segments, .{ .wrap = .none });
     }
 }
@@ -1016,6 +1035,7 @@ pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
             const top: u16 = @intCast(app.tabBarRows());
             const area = panes.Rect{ .w = win.width, .h = win.height -| top, .y = top };
             t.layout(area);
+            const tabs = try tabCandidates(arena, app);
             win.clear();
             var images: std.ArrayList(Want) = .empty;
             var graphics: std.ArrayList(Want) = .empty;
@@ -1034,6 +1054,7 @@ pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
                     continue;
                 };
                 const a = &target.host.app;
+                const command = if (!last and target.local == null) a.local.forSession(target.sid) else null;
                 const scope = if (!last) pane_ui.Scope.enter(a, if (target.local != null) a.view.sid else target.sid) orelse continue else null;
                 defer if (scope) |s| s.leave();
                 const scroll = a.local.scroll_mode;
@@ -1043,6 +1064,10 @@ pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
                     a.local.state = state;
                     a.local.scroll_mode = state.local_scroll;
                 };
+                if (command) |state| {
+                    a.local.state = state;
+                    a.local.scroll_mode = state.local_scroll;
+                }
                 const show = a.show_tab_bar;
                 const pacing = a.stream_pacing;
                 const prefix = a.shell_prefix_pending;
@@ -1074,7 +1099,8 @@ pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
                     app.pane_rect = r;
                     win.hideCursor();
                 }
-                try drawBody(a, child, arena);
+                const label = try paneLabel(arena, h, target, tabs, r.w);
+                try drawBody(a, child, arena, if (label) |*segments| segments else &.{});
                 if (r.h > 0 and r.w > 0) {
                     _ = child.printSegment(.{ .text = if (last) "▌" else "│", .style = if (last) Palette.prompt_mark else Palette.status_muted }, .{ .row_offset = r.h - 1, .wrap = .none });
                 }
@@ -1097,14 +1123,14 @@ pub fn draw(app: *App, vx: *vaxis.Vaxis, arena: std.mem.Allocator) !void {
             app.animation_active.store(animating, .release);
             if (app.view.delta.items.len == 0) app.stream_pacing_active.store(false, .release);
             if (app.kitty_graphics) app.pane_images = .{ .transcript = images.items, .shell = graphics.items };
-            if (app.show_tab_bar and win.height >= top and win.width >= 20) try drawTabBar(app, win, arena);
+            if (app.show_tab_bar and win.height >= top and win.width >= 20) try drawTabBar(app, win, arena, tabs);
             if (app.pane_prefix) paneHint(win);
             return;
         }
     }
     app.term_cols = win.width;
     app.term_rows = win.height;
-    try drawBody(app, win, arena);
+    try drawBody(app, win, arena, &.{});
     if (app.pane_prefix) paneHint(win);
 }
 
@@ -1112,10 +1138,10 @@ fn paneHint(win: vaxis.Window) void {
     if (win.height == 0) return;
     const bar = win.child(.{ .y_off = win.height - 1, .height = 1 });
     bar.fill(.{ .style = Palette.status_bar });
-    _ = bar.printSegment(.{ .text = " v right · s below · hjkl focus · w cycle · z zoom · c close · o only", .style = Palette.status_approval }, .{ .wrap = .none });
+    _ = bar.printSegment(.{ .text = " v right · s below · arrows/hjkl focus · w cycle · z zoom · c close · o only", .style = Palette.status_approval }, .{ .wrap = .none });
 }
 
-fn drawBody(app: *App, win: vaxis.Window, arena: std.mem.Allocator) !void {
+fn drawBody(app: *App, win: vaxis.Window, arena: std.mem.Allocator, pane_label: []const vaxis.Segment) !void {
     win.clear();
     app.tab_hits.clearRetainingCapacity();
     app.ctx_hit = null;
@@ -1126,14 +1152,14 @@ fn drawBody(app: *App, win: vaxis.Window, arena: std.mem.Allocator) !void {
     app.image_clip_row = h;
     if (h < 4 or w < 20) return;
     if (app.local.state != null) {
-        if (app.show_tab_bar) try drawTabBar(app, win, arena);
-        return app.local.draw(app, win, arena);
+        if (app.show_tab_bar) try drawTabBar(app, win, arena, try tabCandidates(arena, app));
+        return app.local.draw(app, win, arena, pane_label);
     }
     shell_tab.sync(app);
     if (app.top_view != null) return drawTop(app, win, arena);
     if (app.image_view_len > 0) return drawImageView(win);
 
-    if (app.show_tab_bar) try drawTabBar(app, win, arena);
+    if (app.show_tab_bar) try drawTabBar(app, win, arena, try tabCandidates(arena, app));
     const top_rows = app.tabBarRows();
     if (app.web_view) {
         win.hideCursor();
@@ -1472,7 +1498,7 @@ fn drawBody(app: *App, win: vaxis.Window, arena: std.mem.Allocator) !void {
     // ---- status bar ----
     // Hover timestamps overlay the composer row; a shell session has none.
     const timestamp_row: ?u16 = if (shell_session) null else h - input_h;
-    try drawStatusBar(app, win, arena, h, w, if (timestamp_row != null) hovered_timestamp else null, timestamp_row orelse 0);
+    try drawStatusBar(app, win, arena, h, w, pane_label, if (timestamp_row != null) hovered_timestamp else null, timestamp_row orelse 0);
 }
 
 const ComposerGeometry = struct {
@@ -1575,7 +1601,7 @@ fn drawQuota(app: *App, win: vaxis.Window, arena: std.mem.Allocator, quota: prot
     return tooltip;
 }
 
-fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16, w: u16, hovered_timestamp: ?i64, timestamp_row: u16) !void {
+fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16, w: u16, pane_label: []const vaxis.Segment, hovered_timestamp: ?i64, timestamp_row: u16) !void {
     const status_win = win.child(.{ .y_off = h - 1, .height = 1, .width = w });
     status_win.fill(.{ .style = Palette.status_bar });
     // The shell prefix waits for its command: the whole line says which.
@@ -1714,16 +1740,19 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
         if (background_approvals == 0) app.approval_sid = session.sid;
         background_approvals += 1;
     }
-    var status_segments: [42]vaxis.Segment = undefined;
-    var status_n: usize = 0;
+    var status_segments: [42 + tab_segment_count]vaxis.Segment = undefined;
+    var status_n = pane_label.len;
+    @memcpy(status_segments[0..status_n], pane_label);
     status_segments[status_n] = .{ .text = " ", .style = Palette.status_bar };
     status_n += 1;
-    if (app.host) |owner| if (owner.workspace.panes.active()) {
-        const label = tabLabel(app, app.sessionSummary(app.view.sid));
-        const end = hardCellBreak(label, 0, @min(w / 4, 16));
-        status_segments[status_n] = .{ .text = try std.fmt.allocPrint(arena, "{s} · ", .{label[0..end]}), .style = Palette.status_model };
+    // A split has little room left after the model and context gauge.
+    const pane_notice = pane_label.len > 0 and !app.reconnecting and app.notice.items.len > 0;
+    if (pane_notice) {
+        status_segments[status_n] = .{ .text = app.notice.items, .style = Palette.status_notice };
         status_n += 1;
-    };
+        status_segments[status_n] = .{ .text = " · ", .style = Palette.status_sep };
+        status_n += 1;
+    }
     status_segments[status_n] = .{ .text = state_txt, .style = state_style };
     status_n += 1;
     if (app.meditating) {
@@ -1764,7 +1793,7 @@ fn drawStatusBar(app: *App, win: vaxis.Window, arena: std.mem.Allocator, h: u16,
         status_n += 1;
     }
     // Keep feedback visible even when the working directory fills the row.
-    if (app.reconnecting or app.notice.items.len > 0) {
+    if (app.reconnecting or (!pane_notice and app.notice.items.len > 0)) {
         status_segments[status_n] = .{ .text = "  ", .style = Palette.status_bar };
         status_n += 1;
         status_segments[status_n] = .{ .text = if (app.reconnecting) "offline — reconnecting…" else app.notice.items, .style = Palette.status_notice };
